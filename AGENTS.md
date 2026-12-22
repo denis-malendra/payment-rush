@@ -8,6 +8,8 @@ Payment Rush is an original, fictional banking-operations arcade game: keep the 
 - Browser direction: a responsive retro operations command center with readable typography, purposeful motion, clear feedback, and keyboard/touch controls.
 - Prioritize player comprehension, tension, responsiveness, fairness, and replayability over decorative effects or feature count.
 - This is entertainment, not financial software or professional training. Use fictional payments, virtual credits, generic systems, and original or properly licensed assets.
+- When implementing something new, consider implementation approach and impact on both game modes (terminal and browser).
+- When implementing something new, consider adjusting all dependencies, build scripts, CI/CD and release automation scripts and updating documentation, including `CONTRIBUTING.md`, `docs/RELEASE_CHECKLIST.md`, `CHANGELOG.md`, and others, also github documentation in `.github/` directory.
 
 ## 2. Read before changing code
 
