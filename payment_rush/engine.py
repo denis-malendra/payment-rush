@@ -19,19 +19,59 @@ MISSIONS = (
     ("Payment Specialist", "Balance multiple incoming channels.", 2),
     ("Fraud Analyst", "Repeated references and risk alerts take priority.", 3),
     ("Integration Engineer", "Check unknown API outcomes before retrying.", 4),
-    ("System Analyst", "Consumer lag and traffic surges strain the queue.", 5),
-    ("Incident Commander", "Restore gateways using backup routing.", 6),
-    ("Payment Architect", "Upgrade your capacity and processing speed.", 7),
-    ("CTO", "Survive every incident type at peak throughput.", 8),
+    ("System Analyst", "Consumer lag and traffic surges strain the broker.", 5),
+    ("Incident Commander", "Contain gateway outages with backup or circuit breakers.", 6),
+    ("Payment Architect", "Balance liquidity, reconciliation, audits and upgrades.", 7),
+    ("CTO", "Survive the multi-incident boss wave at peak throughput.", 8),
 )
+MISSION_OBJECTIVES = {
+    1: {"min_accuracy": 85.0, "max_avg_latency": 5.5, "min_availability": 95.0,
+        "summary": "Master urgent & regular routing"},
+    2: {"min_accuracy": 88.0, "max_avg_latency": 5.0, "min_availability": 95.0,
+        "summary": "Balance multi-channel traffic"},
+    3: {"min_accuracy": 90.0, "max_avg_latency": 5.0, "min_availability": 95.0,
+        "summary": "Block repeat references & review risk alerts"},
+    4: {"min_accuracy": 90.0, "max_avg_latency": 5.5, "min_availability": 92.0,
+        "summary": "Resolve unknown API outcomes safely"},
+    5: {"min_accuracy": 90.0, "max_avg_latency": 5.5, "min_availability": 90.0,
+        "summary": "Contain broker consumer lag & traffic surges"},
+    6: {"min_accuracy": 90.0, "max_avg_latency": 5.5, "min_availability": 88.0,
+        "summary": "Recover failed gateways via failover or circuit breaker"},
+    7: {"min_accuracy": 92.0, "max_avg_latency": 5.2, "min_availability": 90.0,
+        "summary": "Manage liquidity, reconciliation & clean audits"},
+    8: {"min_accuracy": 92.0, "max_avg_latency": 5.5, "min_availability": 85.0,
+        "summary": "Survive the CTO multi-incident boss wave"},
+}
+MODE_OBJECTIVES = {
+    "arcade": {"min_accuracy": 90.0, "max_avg_latency": 5.0, "min_availability": 90.0,
+               "summary": "Keep accuracy, latency and availability on target"},
+    "incident": {"min_accuracy": 88.0, "max_avg_latency": 5.5, "min_availability": 85.0,
+                 "summary": "Contain rapid & cascading infrastructure incidents"},
+    "daily": {"min_accuracy": 90.0, "max_avg_latency": 5.0, "min_availability": 90.0,
+              "summary": "Beat the daily shift SLA and accuracy targets"},
+    "survival": {"min_accuracy": 90.0, "max_avg_latency": 5.2, "min_availability": 88.0,
+                 "summary": "Sustain service health under endless pressure"},
+    "sandbox": {"min_accuracy": 85.0, "max_avg_latency": 6.0, "min_availability": 85.0,
+                "summary": "Practice routing, failover, breakers and recovery"},
+}
 UPGRADES = (
-    ("Processor", 220, "Faster processing"),
-    ("Queue", 180, "+4 queue slots"),
+    ("Processor", 220, "Faster processing & lower broker lag"),
+    ("Queue", 180, "+4 broker & queue slots"),
     ("Backup", 260, "Free/fast failover; shorter outages"),
-    ("Observability", 200, "Faster status checks and more SLA time"),
+    ("Observability", 200, "Faster status checks, reconciliation & SLA"),
 )
-EVENTS = ("gateway", "timeout", "surge", "lag", "database", "liquidity", "audit")
+EVENTS = ("gateway", "timeout", "surge", "lag", "database", "liquidity", "audit", "reconcile")
 SOURCES = ("MOB", "WEB", "ATM", "API")
+EVENT_DESCRIPTIONS = {
+    "gateway": "Gateway unavailable. F activates backup; B isolates lane.",
+    "timeout": "API acknowledgement lost. C checks UNKNOWN; R retries safely.",
+    "surge": "Peak traffic! More arrivals than usual.",
+    "lag": "Consumer lag: broker backlog slows standard processing.",
+    "database": "Review datastore unavailable. F activates backup; B isolates lane.",
+    "liquidity": "Settlement liquidity constrained; V rebalances capacity.",
+    "audit": "Audit wave: keep the routing log clean.",
+    "reconcile": "Ledger sync drift: use C to reconcile MISMATCH payments.",
+}
 
 @dataclass
 class Payment:
@@ -48,6 +88,7 @@ class Payment:
     route_used: Route | None = None
     outcome_settled: bool = False
     check_until: int = 0
+    from_dlq: bool = False
 
     @property
     def route(self):
@@ -60,6 +101,14 @@ class Flight:
     start: int
     due: int
     unknown: bool = False
+    via_backup: bool = False
+
+@dataclass
+class DlqItem:
+    payment: Payment
+    reason: str
+    added: int
+    expires: int
 
 class Game:
     """One run. Time is virtual, and each simulated operation is serialized."""
@@ -82,19 +131,44 @@ class Game:
         self.score = self.combo = self.best_combo = self.correct = self.wrong = self.missed = 0
         self.completed_value = self.approved = self.rejected = self.reviewed = 0
         self.recovered = self.checked = self.retries = self.failovers = self.incidents = self.total_latency = 0
+        self.breakers_tripped = self.dlq_recovered = self.reconciled = self.liquidity_rebalances = self.cascades = 0
         self.budget = 300 if mode != "sandbox" else 9999
         self.upgrades = [0, 0, 0, 0]
         self.queue, self.flights, self.log = [], [], []
+        self.dlq: list[DlqItem] = []
         self.references, self.settled_refs, self.closed_ids = [], set(), set()
         self.selection, self.serial = 0, 0
         self.next_arrival = self.interval
         self.next_incident = 80 if mode == "incident" else 180
         self.event, self.event_until, self.down_lane = "", 0, None
+        self.active_events: dict[str, int] = {}
+        self.event_started: dict[str, int] = {}
+        self.event_causes: dict[str, str] = {}
+        self.cascaded_from: set[str] = set()
+        self.boss_triggered = False
+        self.boss_active = False
         self.failover_until = 0
+        self.breaker_lane: Route | None = None
+        self.breaker_until = 0
+        self.breaker_cooldown_until = 0
+        self.liquidity = 100
+        self.max_liquidity = 100
+        self.outage_ticks = 0
+        self.peak_queue = 0
         self.audit_baseline = 0
         self.cooldowns = {r: 0 for r in LANES}
+        self.events: list[dict] = []
+        self.event_seq = 0
         self.message, self.message_type = "Select a payment; press 1-4 to send it.", "info"
         self.spawn()
+
+    def _emit(self, kind, **data):
+        self.event_seq += 1
+        entry = {"seq": self.event_seq, "tick": self.tick, "kind": kind}
+        entry.update(data)
+        self.events.append(entry)
+        if len(self.events) > 160:
+            del self.events[:-120]
 
     @property
     def time(self): return self.tick / TICKS
@@ -111,6 +185,11 @@ class Game:
         n = self.correct + self.wrong + self.missed
         return 100 * self.correct / n if n else 100.0
     @property
+    def availability(self):
+        if self.tick <= 0:
+            return 100.0
+        return max(0.0, 100.0 * (self.tick - self.outage_ticks) / self.tick)
+    @property
     def queue_limit(self): return 8 + 4 * self.upgrades[1]
     @property
     def selected(self):
@@ -123,6 +202,65 @@ class Game:
     def avg_latency(self): return self.total_latency / self.correct / TICKS if self.correct else 0
     @property
     def failover_cost(self): return 0 if self.upgrades[2] else 35
+    @property
+    def liquidity_rebalance_cost(self): return 25
+    @property
+    def broker_utilization(self):
+        return min(100, int(round(100 * len(self.queue) / max(1, self.queue_limit))))
+    @property
+    def broker_consumer_lag(self):
+        base = 18 if self.has_event("lag") else 0
+        pressure = 4 if len(self.queue) >= max(4, self.queue_limit - 2) else 0
+        reduced = max(0, base + pressure - self.upgrades[0] * 3) if (base or pressure) else 0
+        return reduced / TICKS
+    @property
+    def broker_status(self):
+        if self.has_event("lag") or self.broker_utilization >= 80:
+            return "CONGESTED"
+        if self.broker_utilization >= 55 or len(self.dlq) > 0:
+            return "BACKLOG"
+        return "HEALTHY"
+    @property
+    def liquidity_status(self):
+        if self.liquidity < 25:
+            return "CRITICAL"
+        if self.liquidity < 55 or self.has_event("liquidity"):
+            return "STRAINED"
+        return "HEALTHY"
+
+    def has_event(self, name):
+        return self.active_events.get(name, 0) > self.tick
+
+    def active_incidents(self):
+        """Return active incidents ordered with primary incident first."""
+        items = []
+        ordered = []
+        if self.event and self.has_event(self.event):
+            ordered.append(self.event)
+        for name in self.active_events:
+            if name not in ordered and self.active_events[name] > self.tick:
+                ordered.append(name)
+        for name in ordered:
+            until = self.active_events[name]
+            lane = self.down_lane.value if name in ("gateway", "database") and self.down_lane else None
+            items.append({
+                "event": name,
+                "remaining_ticks": max(0, until - self.tick),
+                "remaining_seconds": max(0, (until - self.tick + TICKS - 1) // TICKS),
+                "down_lane": lane,
+                "cause": self.event_causes.get(name),
+                "mitigated": bool(
+                    lane and (self.failover_until > self.tick or (self.breaker_lane and self.breaker_until > self.tick))
+                ),
+                "message": self._event_text(name),
+            })
+        return items
+
+    def _event_text(self, name):
+        if name == "gateway":
+            lane = self.down_lane.value if self.down_lane else "Standard"
+            return f"{lane} gateway DOWN. F activates backup; B isolates."
+        return EVENT_DESCRIPTIONS.get(name, f"{name} incident active.")
 
     def clamp(self): self.selection = max(0, min(self.selection, len(self.queue) - 1))
     def end_survival(self):
@@ -139,13 +277,31 @@ class Game:
             self.log.insert(0, (self.tick, kind, message))
             del self.log[100:]
 
-    def penalty(self, message, missed=False):
+    def _park_dlq(self, p, reason):
+        if p.reference in self.settled_refs:
+            return
+        if any(item.payment.id == p.id for item in self.dlq):
+            return
+        if len(self.dlq) >= 5:
+            self.dlq.pop(0)
+        self.dlq.append(DlqItem(p, reason, self.tick, self.tick + 120))
+        self._emit("dlq_added", payment_id=p.id, reference=p.reference, reason=reason, dlq_count=len(self.dlq))
+
+    def penalty(self, message, missed=False, payment=None):
         if self.mode != "sandbox": self.health = max(0, self.health - 1)
         self.score = max(0, self.score - 35)
         self.combo = 0
         if missed: self.missed += 1
         else: self.wrong += 1
         self.notify(message, "bad")
+        self._emit(
+            "penalty",
+            payment_id=payment.id if payment else None,
+            reference=payment.reference if payment else None,
+            reason=message,
+            missed=missed,
+            points=-35,
+        )
 
     def spawn(self):
         # Consume the same arrival sequence even when a queue is full.
@@ -160,19 +316,45 @@ class Game:
                     complex_rules and self.rng.random() < .20, dup, self.tick,
                     self.tick + max(80, self.deadline - (self.level - 1)*5) + self.upgrades[3]*25)
         if len(self.queue) >= self.queue_limit:
-            self.penalty("Queue overflow: a payment was lost.", True)
+            self.closed_ids.add(p.id)
+            self._park_dlq(p, "Queue overflow")
+            self.penalty("Queue overflow: a payment was lost.", True, payment=p)
             return
         self.queue.append(p)
+        self.peak_queue = max(self.peak_queue, len(self.queue))
+        self._emit(
+            "arrival",
+            payment_id=p.id,
+            reference=p.reference,
+            source=p.source,
+            urgent=p.urgent,
+            risk=p.risk,
+            duplicate=p.duplicate,
+        )
+
+    def _lane_down_active(self, lane):
+        if self.down_lane != lane:
+            return False
+        down_until = max(
+            self.active_events.get("gateway", 0),
+            self.active_events.get("database", 0),
+            self.event_until if self.event in ("gateway", "database") else 0,
+        )
+        return down_until > self.tick
 
     def available(self, lane):
         if lane == Route.REJECT: return True
+        if self.breaker_lane == lane and self.breaker_until > self.tick: return False
         if self.cooldowns[lane] > self.tick: return False
-        return not (self.down_lane == lane and self.event_until > self.tick and self.failover_until <= self.tick)
+        return not (self._lane_down_active(lane) and self.failover_until <= self.tick)
 
     def lane_state(self, lane):
-        if self.down_lane == lane and self.event_until > self.tick:
+        if self.breaker_lane == lane and self.breaker_until > self.tick:
+            return "ISOLATED"
+        if self._lane_down_active(lane):
             return "BACKUP" if self.failover_until > self.tick else "DOWN"
-        if self.event == "lag" and lane == Route.STANDARD: return "SLOW"
+        if self.has_event("lag") and lane == Route.STANDARD: return "SLOW"
+        if self.liquidity < 25 and lane in (Route.INSTANT, Route.STANDARD): return "SLOW"
         return "BUSY" if not self.available(lane) else "OPEN"
 
     def finish(self, p, route):
@@ -181,13 +363,18 @@ class Game:
         self.closed_ids.add(p.id)
         if route in (Route.INSTANT, Route.STANDARD):
             if p.reference in self.settled_refs:
-                self.penalty(f"{p.reference} already settled; duplicate prevented.")
+                self.penalty(f"{p.reference} already settled; duplicate prevented.", payment=p)
                 return
             self.settled_refs.add(p.reference)
             self.completed_value += p.cents
             self.approved += 1
-        elif route == Route.REJECT: self.rejected += 1
-        else: self.reviewed += 1
+            event_kind = "settled"
+        elif route == Route.REJECT:
+            self.rejected += 1
+            event_kind = "rejected"
+        else:
+            self.reviewed += 1
+            event_kind = "reviewed"
         self.correct += 1
         self.combo += 1
         self.best_combo = max(self.best_combo, self.combo)
@@ -196,6 +383,17 @@ class Game:
         self.score += points
         self.budget += 24
         self.notify(f"+{points}  #{p.reference} -> {route.value}  x{self.combo}", "good")
+        self._emit(
+            event_kind,
+            payment_id=p.id,
+            reference=p.reference,
+            source=p.source,
+            lane=route.value,
+            points=points,
+            combo=self.combo,
+            credits=24,
+            from_dlq=p.from_dlq,
+        )
 
     def remove_selected(self):
         p = self.queue.pop(self.selection)
@@ -206,15 +404,15 @@ class Game:
         p = self.selected
         if self.over or p is None: return False
         if p.state != "NEW":
-            self.notify("Use C to check UNKNOWN, then R to retry RETRY-ready payments.", "warn")
+            self.notify("Use C to check UNKNOWN/MISMATCH, then R to retry RETRY-ready payments.", "warn")
             return False
         if lane != p.route:
             self.remove_selected()
             self.closed_ids.add(p.id)
-            self.penalty(f"#{p.reference}: expected {p.route.value}.")
+            self.penalty(f"#{p.reference}: expected {p.route.value}.", payment=p)
             return False
         if not self.available(lane):
-            self.notify(f"{lane.value} unavailable. Select another payment or use F.", "warn")
+            self.notify(f"{lane.value} unavailable. Select another payment, F backup, or B breaker.", "warn")
             return False
         self.remove_selected()
         self.send(p, lane)
@@ -225,27 +423,54 @@ class Game:
             self.finish(p, lane)
             return
         latency = {Route.INSTANT: 12, Route.STANDARD: 19, Route.REVIEW: 16}[lane]
-        if self.event == "lag" and lane == Route.STANDARD: latency += 18
-        if self.event == "liquidity" and lane == Route.STANDARD: latency += 10
+        if self.has_event("lag") and lane == Route.STANDARD: latency += 18
+        if self.has_event("liquidity") and lane == Route.STANDARD: latency += 10
+        if lane in (Route.INSTANT, Route.STANDARD):
+            draw = (12 if lane == Route.INSTANT else 7) + (7 if self.has_event("liquidity") else 0)
+            self.liquidity = max(0, self.liquidity - draw)
+            if self.liquidity < 20:
+                latency += 6
         latency = max(5, latency - 4*self.upgrades[0])
         self.cooldowns[lane] = self.tick + max(3, 7 - self.upgrades[0]*2)
         p.route_used = lane
         # An acknowledgement can be lost; the outcome is determined once, before status checking.
         unknown = (not retry and lane in (Route.INSTANT, Route.STANDARD)
-                   and self.event == "timeout" and random.Random(f"{self.seed}:{p.id}:timeout").random() < .65)
+                   and self.has_event("timeout") and random.Random(f"{self.seed}:{p.id}:timeout").random() < .65)
         if unknown: p.outcome_settled = random.Random(f"{self.seed}:{p.id}:outcome").random() < .5
+        via_backup = bool(self._lane_down_active(lane) and self.failover_until > self.tick)
         p.state = "FLIGHT"
-        self.flights.append(Flight(p, lane, self.tick, self.tick+latency, unknown))
+        due = self.tick + latency
+        self.flights.append(Flight(p, lane, self.tick, due, unknown, via_backup))
         self.notify(f"#{p.reference} sent to {lane.value}. Awaiting response.")
+        self._emit(
+            "dispatched",
+            payment_id=p.id,
+            reference=p.reference,
+            source=p.source,
+            lane=lane.value,
+            retry=retry,
+            via_backup=via_backup,
+            start_tick=self.tick,
+            due_tick=due,
+        )
 
     def check(self):
         p = self.selected
-        if self.over or p is None or p.state != "UNKNOWN":
-            self.notify("Select an UNKNOWN payment before checking status.", "warn")
+        if self.over or p is None or p.state not in ("UNKNOWN", "MISMATCH"):
+            self.notify("Select an UNKNOWN or MISMATCH payment before checking status.", "warn")
             return False
         self.checked += 1
-        p.state, p.check_until = "CHECK", self.tick + max(2, 10 - self.upgrades[3]*4)
-        self.notify(f"Checking status for #{p.reference}...")
+        was_mismatch = p.state == "MISMATCH"
+        p.state = "RECONCILE" if was_mismatch else "CHECK"
+        p.check_until = self.tick + max(2, 10 - self.upgrades[3]*4)
+        self.notify(f"{'Reconciling ledger' if was_mismatch else 'Checking status'} for #{p.reference}...")
+        self._emit(
+            "check_started",
+            payment_id=p.id,
+            reference=p.reference,
+            reconcile=was_mismatch,
+            check_until=p.check_until,
+        )
         return True
 
     def retry(self):
@@ -254,7 +479,7 @@ class Game:
             self.notify("Retry blocked: status must first confirm NOT SETTLED.", "warn")
             return False
         if not self.available(p.route_used):
-            self.notify("Retry lane unavailable. Wait or fail over.", "warn")
+            self.notify("Retry lane unavailable. Wait, fail over (F), or isolate (B).", "warn")
             return False
         self.remove_selected()
         self.retries += 1
@@ -269,9 +494,92 @@ class Game:
             self.notify("Not enough credits for backup routing.", "warn")
             return False
         self.budget -= self.failover_cost
-        self.failover_until = self.event_until
+        down_until = max(
+            self.active_events.get("gateway", 0),
+            self.active_events.get("database", 0),
+            self.event_until,
+        )
+        self.failover_until = down_until
+        if self.breaker_lane == self.down_lane:
+            self.breaker_lane, self.breaker_until = None, 0
         self.failovers += 1
         self.notify(f"Backup activated: {self.down_lane.value} accepting traffic.", "good")
+        self._emit("failover_activated", lane=self.down_lane.value, cost=self.failover_cost, until_tick=down_until)
+        return True
+
+    def trip_breaker(self):
+        """Temporarily isolate a degraded lane for 0 credits, pausing SLA for buffered items."""
+        if self.over:
+            return False
+        if self.breaker_lane and self.breaker_until > self.tick:
+            self.notify(f"Circuit breaker already isolating {self.breaker_lane.value}.", "info")
+            return False
+        if self.breaker_cooldown_until > self.tick:
+            wait = (self.breaker_cooldown_until - self.tick + TICKS - 1) // TICKS
+            self.notify(f"Circuit breaker cooling down ({wait}s).", "warn")
+            return False
+        target = None
+        if self.down_lane and self._lane_down_active(self.down_lane) and self.failover_until <= self.tick:
+            target = self.down_lane
+        elif self.has_event("lag"):
+            target = Route.STANDARD
+        elif self.has_event("timeout"):
+            target = Route.INSTANT
+        if target is None:
+            self.notify("No degraded service requires a circuit breaker.", "info")
+            return False
+        self.breaker_lane = target
+        self.breaker_until = self.tick + 30
+        self.breaker_cooldown_until = self.tick + 55
+        self.breakers_tripped += 1
+        self.notify(f"Circuit breaker OPEN on {target.value}: traffic isolated, buffered SLAs held.", "good")
+        self._emit("breaker_tripped", lane=target.value, until_tick=self.breaker_until)
+        return True
+
+    def recover_dlq(self):
+        """Inspect and recover the oldest failed message from the Dead-Letter Queue."""
+        if self.over:
+            return False
+        if not self.dlq:
+            self.notify("Dead-letter queue is empty.", "info")
+            return False
+        if len(self.queue) >= self.queue_limit:
+            self.notify("Queue full: process a payment before recovering DLQ.", "warn")
+            return False
+        item = self.dlq.pop(0)
+        p = item.payment
+        if p.reference in self.settled_refs:
+            self.notify(f"DLQ #{p.reference} already settled; discarded safely.", "info")
+            return False
+        self.closed_ids.discard(p.id)
+        p.state = "NEW"
+        p.route_used = None
+        p.check_until = 0
+        p.from_dlq = True
+        p.deadline = self.tick + max(75, self.deadline // 2) + self.upgrades[3] * 15
+        self.queue.append(p)
+        self.peak_queue = max(self.peak_queue, len(self.queue))
+        self.dlq_recovered += 1
+        self.notify(f"Recovered #{p.reference} from DLQ. Route before grace SLA expires.", "good")
+        self._emit("dlq_recovered", payment_id=p.id, reference=p.reference, dlq_count=len(self.dlq))
+        return True
+
+    def rebalance_liquidity(self):
+        """Allocate virtual credits to restore settlement liquidity capacity."""
+        if self.over:
+            return False
+        if self.liquidity >= 90:
+            self.notify("Settlement liquidity is already healthy.", "info")
+            return False
+        cost = self.liquidity_rebalance_cost
+        if self.budget < cost:
+            self.notify("Not enough credits to rebalance liquidity.", "warn")
+            return False
+        self.budget -= cost
+        self.liquidity = self.max_liquidity
+        self.liquidity_rebalances += 1
+        self.notify("Liquidity rebalanced to 100% settlement capacity.", "good")
+        self._emit("liquidity_rebalanced", liquidity=self.liquidity, cost=cost)
         return True
 
     def upgrade(self, i):
@@ -284,82 +592,234 @@ class Game:
         self.budget -= cost
         self.upgrades[i] += 1
         self.notify(f"{UPGRADES[i][0]} upgraded to tier {self.upgrades[i]}.", "good")
+        self._emit("upgrade_purchased", index=i, name=UPGRADES[i][0], tier=self.upgrades[i], cost=cost)
         return True
+
+    def _activate_incident(self, name, duration, primary=True, cause=None, down_lane=None):
+        until = self.tick + duration
+        if name in ("gateway", "database") and self.upgrades[2]:
+            until -= 15
+        self.active_events[name] = max(self.active_events.get(name, 0), until)
+        self.event_started.setdefault(name, self.tick)
+        if cause:
+            self.event_causes[name] = cause
+        if primary:
+            self.event = name
+            self.event_until = until
+        if name == "gateway":
+            self.down_lane = down_lane or self.down_lane or self.event_rng.choice((Route.INSTANT, Route.STANDARD))
+            self.failover_until = 0
+        elif name == "database":
+            self.down_lane = Route.REVIEW
+            self.failover_until = 0
+        if name == "audit":
+            self.audit_baseline = self.wrong + self.missed
+        self.incidents += 1
+        self._emit(
+            "incident_cascaded" if cause else "incident_started",
+            event=name,
+            down_lane=self.down_lane.value if name in ("gateway", "database") and self.down_lane else None,
+            until_tick=until,
+            cause=cause,
+        )
 
     def start_event(self, event=None):
         if self.mode == "sandbox" and not self.sandbox_incidents: return
-        event_pool = EVENTS[:max(1, min(7, self.level+1))]
+        event_pool = EVENTS[:max(1, min(len(EVENTS), self.level+1))]
         if self.mode == "incident": event_pool = EVENTS
         if self.mode == "sandbox": event_pool = self.sandbox.get("events", EVENTS)
         if self.mode == "career":
-            event_pool = {4:("timeout",), 5:("lag","surge"), 6:("gateway","database"), 7:("liquidity","audit"), 8:EVENTS}.get(self.stage, ("gateway",))
-        self.event = event or self.event_rng.choice(event_pool)
-        self.incidents += 1
-        self.audit_baseline = self.wrong + self.missed
-        self.event_until = self.tick + (75 if self.mode == "incident" else 55)
+            event_pool = {
+                4: ("timeout",),
+                5: ("lag", "surge"),
+                6: ("gateway", "database"),
+                7: ("liquidity", "audit", "reconcile"),
+                8: EVENTS,
+            }.get(self.stage, ("gateway",))
+        chosen = event or self.event_rng.choice(event_pool)
+        duration = 75 if self.mode == "incident" else 55
+        if chosen in ("gateway", "database"):
+            self.failover_until, self.down_lane = 0, None
+        self._activate_incident(chosen, duration, primary=True)
+        self.notify(self._event_text(chosen), "warn")
+
+    def start_boss_wave(self):
+        """CTO Incident Boss Level: simultaneous surge, lag, gateway outage and timeouts."""
+        if self.boss_triggered or (self.mode == "sandbox" and not self.sandbox_incidents):
+            return
+        self.boss_triggered = True
+        self.boss_active = True
         self.failover_until, self.down_lane = 0, None
-        if self.event == "gateway": self.down_lane = self.event_rng.choice((Route.INSTANT, Route.STANDARD))
-        elif self.event == "database": self.down_lane = Route.REVIEW
-        if self.down_lane and self.upgrades[2]: self.event_until -= 15
-        text = {
-            "gateway": f"{self.down_lane.value if self.down_lane else ''} gateway DOWN. F activates backup.",
-            "timeout": "API acknowledgement lost. C checks UNKNOWN; R retries safely.",
-            "surge": "Peak traffic! More arrivals than usual.",
-            "lag": "Consumer lag: standard processing slower.",
-            "database": "Review datastore unavailable. F activates backup.",
-            "liquidity": "Settlement liquidity constrained; standard processing slower.",
-            "audit": "Audit wave: keep the routing log clean.",
-        }[self.event]
-        self.notify(text, "warn")
+        self._activate_incident("gateway", 55, primary=True, down_lane=Route.STANDARD)
+        self._activate_incident("surge", 55, primary=False, cause="boss_wave")
+        self._activate_incident("lag", 55, primary=False, cause="boss_wave")
+        self._activate_incident("timeout", 55, primary=False, cause="boss_wave")
+        self.notify("CTO BOSS WAVE: Surge + consumer lag + gateway down + API timeouts!", "warn")
+
+    def _check_cascades(self):
+        """Unmitigated service stress can cascade into a dependent incident."""
+        if self.mode == "sandbox" and not self.sandbox_incidents:
+            return
+        allow_cascade = (
+            self.mode == "incident"
+            or (self.mode == "career" and self.stage >= 5)
+            or (self.mode in ("arcade", "survival", "daily") and self.level >= 5)
+        )
+        if not allow_cascade or len(self.active_events) >= 2:
+            return
+        for name, started in list(self.event_started.items()):
+            if name in self.cascaded_from or not self.has_event(name):
+                continue
+            elapsed = self.tick - started
+            if name == "gateway" and elapsed >= 30 and self.failover_until <= self.tick and not (self.breaker_lane and self.breaker_until > self.tick):
+                self.cascaded_from.add(name)
+                if not self.has_event("lag"):
+                    self._activate_incident("lag", 40, primary=False, cause="gateway")
+                    self.cascades += 1
+                    self.cascaded_from.add("lag")
+                    self.notify("CASCADE: Unmitigated gateway outage triggered broker consumer lag!", "warn")
+                    return
+            elif name == "surge" and elapsed >= 30 and self.broker_utilization >= 50:
+                self.cascaded_from.add(name)
+                if not self.has_event("liquidity"):
+                    self._activate_incident("liquidity", 40, primary=False, cause="surge")
+                    self.cascades += 1
+                    self.cascaded_from.add("liquidity")
+                    self.notify("CASCADE: Traffic surge strained settlement liquidity!", "warn")
+                    return
+            elif name == "lag" and elapsed >= 35 and self.broker_utilization >= 60:
+                self.cascaded_from.add(name)
+                if not self.has_event("timeout"):
+                    self._activate_incident("timeout", 35, primary=False, cause="lag")
+                    self.cascades += 1
+                    self.cascaded_from.add("timeout")
+                    self.notify("CASCADE: Broker consumer lag caused API acknowledgement timeouts!", "warn")
+                    return
 
     def step(self):
         if self.over: return
         selected = self.selected
         self.tick += 1
-        if self.event and self.tick >= self.event_until:
+
+        # Regenerate virtual settlement liquidity steadily each tick.
+        regen = 1 if self.has_event("liquidity") else 2
+        self.liquidity = min(self.max_liquidity, self.liquidity + regen)
+
+        # Track unmitigated outage ticks for availability KPI.
+        if self.down_lane and self._lane_down_active(self.down_lane):
+            mitigated = self.failover_until > self.tick or (self.breaker_lane == self.down_lane and self.breaker_until > self.tick)
+            if not mitigated:
+                self.outage_ticks += 1
+
+        # Circuit breaker expiry and buffered SLA hold.
+        if self.breaker_lane and self.tick >= self.breaker_until:
+            released = self.breaker_lane.value
+            self.breaker_lane, self.breaker_until = None, 0
+            self.notify(f"Circuit breaker closed on {released}. Normal dispatch resumed.", "info")
+            self._emit("breaker_reset", lane=released)
+        elif self.breaker_lane and self.breaker_until > self.tick:
+            for p in self.queue:
+                target = p.route if p.state == "NEW" else p.route_used
+                if target == self.breaker_lane and p.state in ("NEW", "RETRY"):
+                    p.deadline += 1
+
+        # Expire finished DLQ entries.
+        self.dlq = [item for item in self.dlq if item.expires > self.tick]
+
+        # Resolve expired active incidents.
+        expired_events = [name for name, until in list(self.active_events.items()) if self.tick >= until]
+        for name in expired_events:
+            del self.active_events[name]
+            self.event_started.pop(name, None)
+            self.event_causes.pop(name, None)
+            self.cascaded_from.discard(name)
             self.recovered += 1
-            if self.event == "audit" and self.wrong + self.missed == self.audit_baseline:
+            if name == "audit" and self.wrong + self.missed == self.audit_baseline:
                 self.score += 200
                 self.budget += 50
                 self.notify("Clean audit! +200 points and 50 credits.", "good")
-            self.event, self.down_lane, self.failover_until = "", None, 0
-            if self.message != "Clean audit! +200 points and 50 credits.":
-                self.notify("Incident resolved. Normal operations resumed.", "good")
-        if self.tick >= self.next_incident:
+            self._emit("incident_resolved", event=name)
+        if expired_events:
+            if not (self.has_event("gateway") or self.has_event("database")):
+                self.down_lane, self.failover_until = None, 0
+            if self.event in expired_events or (self.event and not self.has_event(self.event)):
+                self.event, self.event_until = "", 0
+            if not self.active_events:
+                self.boss_active = False
+                if self.message != "Clean audit! +200 points and 50 credits.":
+                    self.notify("Incident resolved. Normal operations resumed.", "good")
+
+        # CTO Stage 8 Boss Wave trigger.
+        if self.mode == "career" and self.stage == 8 and not self.boss_triggered and self.tick == 240:
+            self.start_boss_wave()
+            self.next_incident = max(self.next_incident, self.tick + 120)
+        elif self.tick >= self.next_incident:
             if self.mode != "career" or self.stage >= 4: self.start_event()
             self.next_incident = self.tick + (130 if self.mode == "incident" else max(155, 235-self.level*7))
+
+        # Check for cascading incidents from unmitigated primary stress.
+        self._check_cascades()
+
         for f in self.flights[:]:
             if self.tick >= f.due:
                 self.flights.remove(f)
                 p = f.payment
+                reconcile_drift = (
+                    not f.unknown
+                    and f.lane in (Route.INSTANT, Route.STANDARD)
+                    and p.state == "FLIGHT"
+                    and (self.has_event("reconcile") or (self.has_event("audit") and self.level >= 7))
+                    and random.Random(f"{self.seed}:{p.id}:reconcile").random() < .45
+                )
                 if f.unknown:
                     if len(self.queue) >= self.queue_limit:
                         self.closed_ids.add(p.id)
-                        self.penalty(f"#{p.reference}: status response queue overflow.", True)
+                        self._park_dlq(p, "Status response overflow")
+                        self.penalty(f"#{p.reference}: status response queue overflow.", True, payment=p)
                     else:
                         p.state = "UNKNOWN"
-                        self.queue.insert(0,p)
+                        self.queue.insert(0, p)
                         self.selection += 1 if len(self.queue)>1 else 0
                         self.clamp()
                         self.notify(f"#{p.reference} outcome UNKNOWN. Select it and press C.", "warn")
+                        self._emit("unknown", payment_id=p.id, reference=p.reference, lane=f.lane.value)
+                elif reconcile_drift:
+                    if len(self.queue) >= self.queue_limit:
+                        self.finish(p, f.lane)
+                    else:
+                        p.state = "MISMATCH"
+                        p.outcome_settled = random.Random(f"{self.seed}:{p.id}:reconcile_outcome").random() < .6
+                        p.deadline = max(p.deadline, self.tick + 45)
+                        self.queue.insert(0, p)
+                        self.selection += 1 if len(self.queue)>1 else 0
+                        self.clamp()
+                        self.notify(f"#{p.reference} ledger MISMATCH. Select and press C to reconcile.", "warn")
+                        self._emit("mismatch", payment_id=p.id, reference=p.reference, lane=f.lane.value)
                 else:
                     self.finish(p, f.lane)
             elif self.tick >= f.payment.deadline:
                 self.flights.remove(f)
                 self.closed_ids.add(f.payment.id)
-                self.penalty(f"#{f.payment.reference}: processing SLA missed.", True)
+                self._park_dlq(f.payment, "In-flight SLA missed")
+                self.penalty(f"#{f.payment.reference}: processing SLA missed.", True, payment=f.payment)
         for p in self.queue[:]:
-            if p.state == "CHECK" and self.tick >= p.check_until:
+            if p.state in ("CHECK", "RECONCILE") and self.tick >= p.check_until:
+                was_reconcile = p.state == "RECONCILE"
+                if was_reconcile:
+                    self.reconciled += 1
+                    self._emit("reconciled", payment_id=p.id, reference=p.reference)
                 if p.outcome_settled:
                     self.queue.remove(p)
                     self.finish(p, p.route_used)
                     continue
                 p.state = "RETRY"
                 self.notify(f"#{p.reference} NOT SETTLED. Select and press R.", "good")
+                self._emit("retry_ready", payment_id=p.id, reference=p.reference, lane=p.route_used.value if p.route_used else None)
             if self.tick >= p.deadline:
                 self.queue.remove(p)
                 self.closed_ids.add(p.id)
-                self.penalty(f"#{p.reference} expired (SLA missed).", True)
+                self._park_dlq(p, "SLA expired")
+                self.penalty(f"#{p.reference} expired (SLA missed).", True, payment=p)
         self.clamp()
         if selected is not None and selected in self.queue:
             self.selection = self.queue.index(selected)
@@ -369,7 +829,7 @@ class Game:
         if self.tick >= self.next_arrival:
             self.spawn()
             factor = .89 ** (self.level-1)
-            if self.event == "surge": factor *= .64
+            if self.has_event("surge"): factor *= .64
             self.next_arrival = self.tick + max(7, int(self.interval*factor))
 
     def advance(self, seconds):
@@ -381,14 +841,106 @@ class Game:
             if self.over: break
             self.step()
 
+    def objectives_status(self):
+        cfg = MISSION_OBJECTIVES[self.stage] if self.mode == "career" else MODE_OBJECTIVES[self.mode]
+        acc_met = self.accuracy >= cfg["min_accuracy"]
+        lat_met = self.correct == 0 or self.avg_latency <= cfg["max_avg_latency"]
+        avail_met = self.availability >= cfg["min_availability"]
+        return [
+            {
+                "id": "accuracy",
+                "label": "Routing Accuracy",
+                "target": f">= {cfg['min_accuracy']:.0f}%",
+                "actual": f"{self.accuracy:.1f}%",
+                "met": acc_met,
+            },
+            {
+                "id": "latency",
+                "label": "Avg Settlement Latency",
+                "target": f"<= {cfg['max_avg_latency']:.1f}s",
+                "actual": f"{self.avg_latency:.1f}s",
+                "met": lat_met,
+            },
+            {
+                "id": "availability",
+                "label": "Service Availability",
+                "target": f">= {cfg['min_availability']:.0f}%",
+                "actual": f"{self.availability:.1f}%",
+                "met": avail_met,
+            },
+        ]
+
+    def shift_report(self):
+        """Structured end-of-shift operational KPIs, objectives and decision insights."""
+        objectives = self.objectives_status()
+        met_count = sum(1 for obj in objectives if obj["met"])
+        if self.health == 0 and self.mode != "sandbox":
+            grade = "D"
+        elif self.correct == 0:
+            grade = "C"
+        elif met_count == len(objectives) and self.wrong + self.missed == 0:
+            grade = "S"
+        elif met_count == len(objectives):
+            grade = "A"
+        elif met_count >= 2:
+            grade = "B"
+        else:
+            grade = "C"
+
+        throughput = (self.correct / (self.time / 60.0)) if self.time > 0 else 0.0
+        insights = []
+        if self.wrong == 0 and self.missed == 0 and self.correct > 0:
+            insights.append("Zero defects: every payment followed policy within SLA.")
+        if self.retries > 0:
+            insights.append(f"Idempotent retry discipline: {self.retries} confirmed retries without double settlement.")
+        if self.failovers > 0 or self.breakers_tripped > 0:
+            insights.append(f"Resilience actions: {self.failovers} failovers and {self.breakers_tripped} circuit breakers kept availability at {self.availability:.1f}%.")
+        if self.dlq_recovered > 0:
+            insights.append(f"Exception recovery: {self.dlq_recovered} payment(s) rescued from the dead-letter queue.")
+        if self.reconciled > 0:
+            insights.append(f"Ledger integrity: {self.reconciled} settlement mismatch(es) reconciled cleanly.")
+        if self.cascades > 0:
+            insights.append(f"{self.cascades} cascading incident(s) occurred; earlier failover or circuit breakers prevent chain reactions.")
+        if self.liquidity < 35:
+            insights.append("Settlement liquidity ended low; use Rebalance (V) during surges or liquidity incidents.")
+        if not insights:
+            insights.append("Steady shift operations. Use upgrades and contingency tools to boost throughput.")
+
+        cfg = MISSION_OBJECTIVES[self.stage] if self.mode == "career" else MODE_OBJECTIVES[self.mode]
+        return {
+            "grade": grade,
+            "summary": cfg["summary"],
+            "objectives": objectives,
+            "objectives_met": met_count,
+            "objectives_total": len(objectives),
+            "kpis": {
+                "accuracy": round(self.accuracy, 1),
+                "avg_latency": round(self.avg_latency, 2),
+                "availability": round(self.availability, 1),
+                "throughput_per_min": round(throughput, 1),
+                "peak_queue": self.peak_queue,
+                "liquidity_end": self.liquidity,
+                "breakers_tripped": self.breakers_tripped,
+                "dlq_recovered": self.dlq_recovered,
+                "reconciled": self.reconciled,
+                "liquidity_rebalances": self.liquidity_rebalances,
+                "cascades": self.cascades,
+                "boss_survived": bool(self.boss_triggered and self.won),
+            },
+            "insights": insights[:4],
+        }
+
     def auto_action(self):
         """A conservative tutorial/demo player: never bypass the routing rules."""
-        if self.down_lane and self.failover_until <= self.tick:
-            self.failover()
+        if self.down_lane and self._lane_down_active(self.down_lane) and self.failover_until <= self.tick:
+            if not self.failover():
+                self.trip_breaker()
+        if self.liquidity < 25 and self.budget >= self.liquidity_rebalance_cost:
+            self.rebalance_liquidity()
         # Prefer earliest deadline, not necessarily queue order.
         for p in sorted(self.queue, key=lambda x:x.deadline):
             self.selection = self.queue.index(p)
-            if p.state == "UNKNOWN": return self.check()
+            if p.state in ("UNKNOWN", "MISMATCH"): return self.check()
             if p.state == "RETRY" and self.available(p.route_used): return self.retry()
             if p.state == "NEW" and self.available(p.route): return self.route(p.route)
         return False
