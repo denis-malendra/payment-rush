@@ -1,110 +1,172 @@
-"""Text-only artwork and responsive game screen."""
-from .engine import Route, DIFFICULTIES
+"""Compact, ASCII-safe terminal command centre, 78x25 minimum."""
+from .engine import Route, LANES, MODES, MISSIONS, UPGRADES
+from .storage import ACHIEVEMENTS
+import re
 
-RESET = "\033[0m"
-COLORS = {"green": 92, "cyan": 96, "yellow": 93, "red": 91, "muted": 90, "white": 97}
 MIN_COLS, MIN_ROWS = 78, 25
+RESET = "\033[0m"
+PALETTES = {
+ "classic": {"accent":92,"info":96,"good":92,"warn":93,"bad":91,"muted":90,"text":97},
+ "matrix": {"accent":92,"info":32,"good":92,"warn":93,"bad":91,"muted":32,"text":97},
+ "amber": {"accent":93,"info":33,"good":92,"warn":93,"bad":91,"muted":90,"text":97},
+ "ice": {"accent":96,"info":94,"good":92,"warn":93,"bad":91,"muted":90,"text":97},
+}
+THEMES = tuple(PALETTES)
+NAMES={"arcade":"Arcade","career":"Career","survival":"Survival","incident":"Incident Commander",
+       "daily":"Daily Challenge","sandbox":"Sandbox"}
+DESCS={"arcade":"90-second shift with increasing pressure",
+       "career":"Eight missions, from operator to CTO",
+       "survival":"How long can you keep the bank alive?",
+       "incident":"Frequent API and infrastructure failures",
+       "daily":"Same UTC daily seed, normal difficulty, local score",
+       "sandbox":"Practice freely; no integrity losses or records"}
 
+def plain(line): return re.sub(r"\x1b\[[0-9;]*m","",line)
+def paint(text,kind,theme="classic",color=True):
+    return f"\033[{PALETTES[theme][kind]}m{text}{RESET}" if color else str(text)
+def bar(n,total,width=8):
+    k=max(0,min(width,int(n/max(1,total)*width)))
+    return "#"*k+"."*(width-k)
 
-def paint(text, color, enabled=True):
-    return f"\033[{COLORS[color]}m{text}{RESET}" if enabled else text
-
-
-def bar(value, total, width):
-    filled = max(0, min(width, int(value / total * width))) if total else 0
-    return "[" + "#" * filled + "." * (width - filled) + "]"
-
-
-def menu(difficulty, scores, color=True):
-    p = lambda t, c: paint(t, c, color)
+def menu(mode,diff,stage,profile,day,theme,color):
+    p=lambda t,c:paint(t,c,theme,color)
     return [
-        "",
-        p("  +--------------------------------------------------------------------+", "green"),
-        p("  |  P A Y M E N T   R U S H                     OPERATIONS / v0.1.0   |", "green"),
-        p("  +--------------------------------------------------------------------+", "green"),
-        "",
-        "  Route payments. Beat the clock. Keep the system alive.",
-        "  " + "-" * 70,
-        "  SELECT DIFFICULTY",
-        *[p(f"  {i}.  {name.upper():<8}  Best score: {scores.get(name, 0):>6}", "green" if name == difficulty else "muted")
-          for i, name in enumerate(DIFFICULTIES, 1)],
-        "",
-        "  ROUTING POLICY (apply top to bottom)",
-        "  REPEAT reference -> 4 REJECT    Risk alert -> 3 REVIEW",
-        "  Urgent payment   -> 1 INSTANT   Regular    -> 2 STANDARD",
-        "",
-        "  Arrow keys / W,S: select a payment | 1-4: route it",
-        "  P: pause  |  Q: quit  |  90-second shift",
-        "",
-        p("  ENTER / SPACE  Start shift", "green"),
-        "  Q  Exit",
+      p("  PAYMENT RUSH    /    OPERATIONS ARCADE", "accent"),
+      "  Keep payments moving. Stay calm when production fails.",
+      "-"*76,
+      p("  SELECT MODE", "info"),
+      *[p(f"  {i+1} {NAMES[m]:<20} {DESCS[m]}","accent" if m==mode else "text") for i,m in enumerate(MODES)],
+      "-"*76,
+      f"  Difficulty: {('normal (fixed)' if mode=='daily' else diff.upper())}   [D] change difficulty",
+      f"  Career: {stage}/8  {MISSIONS[stage-1][0]}   [J/K] select unlocked mission",
+      f"  {MISSIONS[stage-1][1]}",
+      f"  Best today ({day} UTC): {profile['daily'].get(day,0):,}",
+      f"  Achievements: {len(profile['achievements'])}/{len(ACHIEVEMENTS)}    Theme: {theme}",
+      "",
+      "  [H] Guide   [A] Achievements   [L] Records   [T] Theme",
+      p("  [ENTER] Start shift      [Q] Quit","accent"),
+      "  All payments are fictional. No connection to banking systems.",
     ]
 
+def help_screen(theme,color):
+    p=lambda t,c:paint(t,c,theme,color)
+    return [p("  HOW TO PLAY / QUICK GUIDE","accent"),"-"*76,
+      "  Every row is a fictional payment. Move with arrows or W/S.",
+      "  Route by the FIRST matching condition:",
+      p("  4 REJECT    Repeated reference (even if it is also risky/urgent)","warn"),
+      "  3 REVIEW    Risk alert (even if urgent)",
+      "  1 INSTANT   Urgent with no risk/repeat",
+      "  2 STANDARD  All other new payments",
+      "",
+      "  SLA is the time left before a payment expires. Watch the queue.",
+      "  Bright moving dots in lanes show payments being processed.",
+      "  A wrong choice or missed deadline costs integrity and breaks your combo.",
+      "",
+      p("  UNKNOWN: C checks status. RETRY: R reuses the original transaction.","info"),
+      "  Never blindly retry an unknown payment. A successful outcome is final.",
+      "  DOWN: F activates backup routing (costs credits).",
+      "  U opens upgrades; buy faster processors, queue slots and monitoring.",
+      "  A opens the audit log; P pauses. Q returns to menu.",
+      "  Try Sandbox first: no integrity loss and no recorded scores.",
+      "",
+      p("  [ENTER] Return to menu","accent")]
 
-def game_screen(g, best, paused=False, color=True):
-    p = lambda t, c: paint(t, c, color)
-    remaining = max(0, g.SHIFT_SECONDS - g.time)
-    score = f"SCORE {g.score:06d}  BEST {max(best, g.score):06d}  LEVEL {g.level}/4"
-    time = f"{int(remaining + .999):02d}s"
-    lives = bar(g.health, g.rules.health, g.rules.health)
-    lines = [
-        p(" PAYMENT RUSH  /  OPERATIONS DESK", "green") + " " * 13 + p(f"{g.difficulty.upper():>8}   {time} LEFT", "white"),
-        "-" * 76,
-        p(score, "cyan") + "    " + p(f"INTEGRITY {lives}", "green" if g.health > 2 else "red"),
-        f" SHIFT {bar(remaining, g.SHIFT_SECONDS, 21)}  "
-        f"ACCURACY {g.accuracy:5.1f}%  COMBO x{g.combo:<2}  QUEUE {len(g.queue)}/{g.rules.queue_limit}",
-        "-" * 76,
-        " ROUTING CHANNELS",
+def _flow(g,lane,p):
+    cells=["."]*15
+    for f in g.flights:
+        if f.lane==lane:
+            pos=min(14,max(0,int(14*(g.tick-f.start)/max(1,f.due-f.start))))
+            cells[pos]="*" if cells[pos]=="." else "+"
+    status=g.lane_state(lane)
+    c="bad" if status=="DOWN" else "warn" if status in ("BUSY","SLOW") else "good"
+    return " ".join((p(" [HUB]","muted"), p("".join(cells),"info"),
+                    p(f"> {lane.value:<8} [{status:<6}]",c)))
+
+def game_screen(g,paused,theme,color,demo=False):
+    p=lambda t,c:paint(t,c,theme,color)
+    remaining="ENDLESS" if g.remaining is None else f"{(g.remaining+9)//10:02d}s LEFT"
+    health="PRACTICE" if g.mode=="sandbox" else "["+bar(g.health,g.max_health,g.max_health)+"]"
+    lines=[
+      p(f" PAYMENT RUSH   {NAMES[g.mode].upper():<20} STAGE {g.level}/8", "accent")
+       + f"   {remaining:>11}" + (" DEMO" if demo else ""),
+      "-"*76,
+      p(f" SCORE {g.score:06d}  COMBO x{g.combo:<3}  ACCURACY {g.accuracy:5.1f}%","info")
+       + "    "+p(f"INTEGRITY {health}","good" if g.health>2 else "bad"),
+      f" CREDITS {g.budget:>5}  QUEUE {len(g.queue):>2}/{g.queue_limit:<2}  IN FLIGHT {g.in_transit:<2}  AVG {g.avg_latency:4.1f}s",
+      "-"*76,
+      p(" NETWORK","info")+"    MOBILE / WEB / ATM / API -> PAYMENT HUB",
+      *[_flow(g,lane,p) for lane in LANES],
+      "-"*76,
+      " INCOMING PAYMENTS  /  UP-DOWN / W-S to select; * retry or check",
+      "    REF     SRC    AMOUNT(CR)    PRIORITY  RISK  REPEAT   STATE     SLA",
     ]
-    lane_parts = []
-    for i, route in enumerate((Route.INSTANT, Route.STANDARD, Route.REVIEW, Route.REJECT), 1):
-        offline = g.outage_route == route and g.time < g.outage_until
-        status = "DOWN" if offline else ("BUSY" if not g.available(route) else "OPEN")
-        lane_parts.append(p(f"{i} {route.value:<8} {status:<4}", "red" if offline else ("yellow" if status == "BUSY" else "green")))
-    lines.append(" " + " | ".join(lane_parts))
-    lines.extend(["-" * 76, " INCOMING PAYMENTS  /  select with arrows or W/S",
-                  "    REFERENCE     AMOUNT (CR)     PRIORITY    RISK   REPEAT      SLA"])
-    for i in range(8):
-        if i >= len(g.queue):
-            lines.append("    " + "-" * 9 if i == 0 else "")
+    start=max(0,min(g.selection-2,len(g.queue)-6))
+    for i in range(start,start+6):
+        if i>=len(g.queue):
+            lines.append("    -- queue clear --" if i==0 else "")
             continue
-        tx = g.queue[i]
-        ttl = max(0, tx.deadline - g.time)
-        selection = i == g.selection
-        prefix = " >  " if selection else "    "
-        row = (f"{prefix}{tx.reference:<12}  {tx.cents/100:>10,.2f}       "
-               f"{'URGENT' if tx.priority else 'REGULAR':<8}    "
-               f"{'YES' if tx.alert else '-':<3}    {'YES' if tx.duplicate else '-':<3}   "
-               f"{bar(ttl, tx.deadline-tx.created, 5)} {int(ttl + .999):2d}s")
-        lines.append(p(row, "red" if ttl < 3 else ("cyan" if selection else "white")))
-    msgcolor = {"info": "cyan", "bad": "red", "good": "green", "warn": "yellow"}[g.message_type]
-    if paused:
-        lines.append(p(" PAUSED - press P to resume (simulation stopped)", "yellow"))
-    else:
-        lines.append(p(" " + g.message[:74], msgcolor))
-    lines += ["-" * 76, " POLICY: REPEAT > RISK ALERT > URGENT > REGULAR",
-              " 4 REJECT     3 REVIEW       1 INSTANT    2 STANDARD",
-              " [Up/Down] Select    [1-4] Route    [P] Pause    [Q] Quit to menu"]
+        tx=g.queue[i]
+        ttl=max(0,(tx.deadline-g.tick+9)//10)
+        state=tx.state
+        row=f" {'>' if i==g.selection else ' '}  {tx.reference:<6}  {tx.source:<3} {tx.cents/100:>12,.2f}    {'URGENT' if tx.urgent else 'REGULAR':<7}   {'YES' if tx.risk else '-':<3}   {'YES' if tx.duplicate else '-':<3}    {state:<7}    {ttl:>2}s"
+        lines.append(p(row,"bad" if ttl<=3 else "warn" if state in ("UNKNOWN","RETRY") else "accent" if i==g.selection else "text"))
+    lines.append(f" Showing {start+1 if g.queue else 0}-{min(start+6,len(g.queue))} of {len(g.queue)}   Approved {g.approved} | Review {g.reviewed} | Reject {g.rejected}")
+    event = f" INCIDENT: {g.event.upper()}  {max(0,(g.event_until-g.tick+9)//10)}s"
+    lines.append(p(" PAUSED - press P to resume" if paused else event if g.event else (" SURVIVAL: X ends run and saves your score." if g.mode=="survival" else " INFRASTRUCTURE: NORMAL"),"warn" if paused or g.event else "good"))
+    lines.append(p(" "+g.message[:74],g.message_type))
+    lines += ["-"*76,
+      " [1] Instant [2] Standard [3] Review [4] Reject  |  Policy: repeat > risk",
+      " [C] Check [R] Retry [F] Backup [U] Shop [A] Log [P] Pause [?] Help [Q] Quit"]
     return lines
 
+def upgrades(g,theme,color):
+    p=lambda t,c:paint(t,c,theme,color)
+    lines=[p(" INFRASTRUCTURE SHOP / SIMULATION PAUSED","accent"),"-"*76,
+      f" Available credits: {g.budget:,}"," Choose a number to purchase an upgrade.", ""]
+    for i,(name,base,desc) in enumerate(UPGRADES):
+        max_tier = 1 if i==2 else 2
+        tier=g.upgrades[i]
+        price="MAX" if tier==max_tier else f"{base*(tier+1)} CR"
+        lines += [p(f" {i+1} {name:<16} Tier {tier}/{max_tier}       {price}","good" if tier==max_tier else "text"),f"     {desc}",""]
+    lines += [p(" "+g.message[:74],g.message_type)," [ENTER / U / Q] Return to shift"]
+    return lines
 
-def results(g, score_saved, color=True):
-    p = lambda t, c: paint(t, c, color)
-    won = g.health > 0 and g.time >= g.SHIFT_SECONDS
-    return [
-        "",
-        p(" SHIFT COMPLETE" if won else " SYSTEM OFFLINE", "green" if won else "red"),
-        " " + "-" * 58,
-        "",
-        p(f" FINAL SCORE       {g.score:>8}", "cyan"),
-        f" Correct routes    {g.correct:>8}",
-        f" Incorrect routes  {g.wrong:>8}",
-        f" Missed payments   {g.missed:>8}",
-        f" Accuracy          {g.accuracy:>7.1f}%",
-        f" Best combo        {g.best_combo:>8}",
-        f" Integrity left    {g.health:>8}",
-        "",
-        " Local best score saved." if score_saved else " Could not save local score.",
-        "",
-        p(" R  Retry shift    ENTER  Main menu    Q  Exit", "green"),
-    ]
+def audit(g,theme,color):
+    p=lambda t,c:paint(t,c,theme,color)
+    return [p(" AUDIT LOG / LAST 16 EVENTS / SIMULATION PAUSED","accent"),"-"*76,
+      *[p(f" {t/10:6.1f}s {kind.upper():<5} {msg[:60]}",kind) for t,kind,msg in g.log[:16]],
+      "", " [ENTER / A / Q] Return to shift"]
+
+def achievements(profile,theme,color):
+    p=lambda t,c:paint(t,c,theme,color)
+    return [p(" ACHIEVEMENTS / LOCAL PROFILE","accent"),"-"*76,
+      *[p(f" {'[X]' if k in profile['achievements'] else '[ ]'} {title:<19} {desc[:47]}","accent" if k in profile["achievements"] else "muted")
+        for k,(title,desc) in ACHIEVEMENTS.items()],
+      "",f" Runs: {profile['stats']['runs']}   Correct routes: {profile['stats']['correct']}"," [ENTER] Return to menu"]
+
+def records(profile,theme,color):
+    p=lambda t,c:paint(t,c,theme,color)
+    keys=sorted(profile["best"], key=lambda k:profile["best"][k], reverse=True)
+    return [p(" PERSONAL RECORDS / LOCAL ONLY","accent"),"-"*76,
+        *[f" {k.replace(":", " / ").upper():<35} {profile['best'][k]:>10,}" for k in keys[:15]],
+        "  No records yet." if not keys else "",
+        f" Career cleared: {len(profile['career_completed'])}/8   Missions unlocked: {profile['career_unlocked']}",
+        " [ENTER] Return to menu"]
+
+def results(g,new,save_status,theme,color,demo=False):
+    p=lambda t,c:paint(t,c,theme,color)
+    title="SHIFT COMPLETE" if g.won else "SHIFT ENDED / INTEGRITY LOST" if g.health==0 else "RUN ENDED"
+    return [p(" "+title,"good" if g.won else "warn"),"-"*76,
+      p(f" SCORE {g.score:,}      {g.accuracy:.1f}% accuracy     BEST COMBO x{g.best_combo}","accent"),
+      f" Time: {g.time:.1f}s     Integrity left: {g.health}     Stage: {g.level}",
+      f" Approved: {g.approved}    Review: {g.reviewed}     Rejected: {g.rejected}",
+      f" Correct: {g.correct}    Wrong: {g.wrong}    Missed: {g.missed}",
+      f" Unresolved at finish: {len(g.queue)+g.in_transit} (not counted as errors)",
+      f" Fictional processed value: {g.completed_value/100:,.2f} CR",
+      f" Incidents resolved: {g.recovered}   Checks: {g.checked}    Retries: {g.retries}",
+      f" Failovers: {g.failovers}    Upgrades: {sum(g.upgrades)}   Seed: {g.seed}",
+      "",p(" ACHIEVEMENTS UNLOCKED","info"),
+      *[p("  + "+ACHIEVEMENTS[k][0],"good") for k in new[:6]],
+      "  No new achievements." if not new else "",
+      "",save_status,
+      " [R] Replay seed   [ENTER] Main menu   [Q] Exit"]
