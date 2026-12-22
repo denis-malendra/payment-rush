@@ -37,6 +37,7 @@
       <div class="panel-top">
         <span id="status" role="status">Ready to load</span>
         <div class="panel-tools">
+          <button id="save-toggle" type="button" aria-pressed="true" title="Toggle local browser saving (no server or cookies)">💾 Save On</button>
           <button id="sound-toggle" type="button" aria-pressed="true" title="Toggle synthesized sound effects (M)">🔊 SFX On</button>
           <button id="music-toggle" type="button" aria-pressed="false" title="Toggle subtle retro synth pulse">♪ Pulse Off</button>
           <button id="view-toggle" type="button" aria-pressed="false" title="Switch between Command Center and Classic ASCII Terminal">⌨ ASCII View</button>
@@ -97,7 +98,7 @@
             <div class="menu-secondary-btns">
               <button id="menu-help-btn" type="button">Guide <kbd>H</kbd></button>
               <button id="menu-ach-btn" type="button">Achievements <kbd>A</kbd></button>
-              <button id="menu-rec-btn" type="button">Records <kbd>L</kbd></button>
+              <button id="menu-rec-btn" type="button">Records &amp; History <kbd>L</kbd></button>
             </div>
           </div>
           <p class="disclaimer">All payments and credits are fictional. Powered by the authoritative Python 10 Hz simulation engine.</p>
@@ -427,18 +428,40 @@
           </div>
         </div>
 
-        <!-- Personal Records View -->
+        <!-- Personal Records & Browser Run History View -->
         <div id="view-records" class="view-pane overlay-pane" hidden>
           <div class="overlay-head">
             <div>
-              <h2>Personal Records · Session Only</h2>
+              <h2 id="rec-heading">Personal Records &amp; Run History</h2>
               <p id="rec-career" class="overlay-sub"></p>
             </div>
+            <button type="button" id="clear-history-btn" class="btn-danger">Clear saved data</button>
           </div>
-          <table class="data-table" aria-label="Session personal records">
-            <thead><tr><th>Mode / Difficulty / Mission</th><th class="num">Best Score</th></tr></thead>
-            <tbody id="rec-table-body"></tbody>
-          </table>
+          <div class="records-section">
+            <h3>Personal Best Records</h3>
+            <table class="data-table" aria-label="Personal best records">
+              <thead><tr><th>Mode / Difficulty / Mission</th><th class="num">Best Score</th></tr></thead>
+              <tbody id="rec-table-body"></tbody>
+            </table>
+          </div>
+          <div class="records-section">
+            <h3 id="rec-history-heading">Recent Shift History</h3>
+            <div class="history-table-wrap">
+              <table class="data-table" id="rec-history-table" aria-label="Recent shift history">
+                <thead>
+                  <tr>
+                    <th>Date (UTC)</th>
+                    <th>Mode</th>
+                    <th class="num">Score</th>
+                    <th class="num">Accuracy</th>
+                    <th>Grade</th>
+                    <th>Outcome</th>
+                  </tr>
+                </thead>
+                <tbody id="rec-history-body"></tbody>
+              </table>
+            </div>
+          </div>
           <div class="overlay-footer">
             <button type="button" class="btn-start" data-key="enter">Main menu <kbd>ENTER</kbd></button>
           </div>
@@ -451,7 +474,7 @@
         <div id="actions" class="actions" aria-label="Classic terminal game controls"></div>
       </div>
 
-      <p class="note">Keyboard, mouse and touch controls supported. Scores and career progress remain in memory for this tab only and reset on refresh. The simulation pauses when the tab is hidden.</p>
+      <p class="note">Keyboard, mouse and touch controls supported. Scores, career progress, achievements and run history are saved locally in this browser only (no accounts, cookies or uploads). Pause saving or clear saved data anytime. The simulation pauses when the tab is hidden.</p>
     </section>
 
     <section id="terminal-panel" hidden>

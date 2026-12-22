@@ -7,6 +7,7 @@
 - Live SVG network topology (`MOBILE`, `WEB`, `ATM`, `API` -> `PAYMENT HUB` -> `INSTANT`, `STANDARD`, `REVIEW`) with smoothly interpolated 60 fps payment packets decoupled from the 10 Hz simulation ticks.
 - Animated Payment Lifecycle tracker (`SRC -> HUB -> LANE`), live SLA progress bars, gateway failure/isolation states, glowing backup bypass rerouting, floating score rewards (`+150`), escalating combo intensity tiers, achievement/mission unlock toasts, and optional subtle CRT monitor glow (respecting `prefers-reduced-motion`).
 - Pure Web Audio API synthesized retro sound effects and optional ambient synth pulse, muteable via UI controls or `M`.
+- Local per-browser **Records & Run History** (`localStorage`): automatically persists each user's recent shift history (last 50 finished runs with UTC timestamp, mode, score, accuracy, grade, and outcome), personal bests, career progress, achievements, and theme across page refreshes, with a toolbar toggle to pause saving and a two-click **Clear saved data** control (local-only; zero accounts, cookies, or uploads).
 - Stable keyed DOM queue reconciliation and direct click/tap payment selection instead of rebuilding the screen every 75 ms.
 - Added an optimized `cover.webp` (88% smaller than `cover.png`) served via `<picture>` with PNG fallback.
 

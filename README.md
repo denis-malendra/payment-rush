@@ -46,7 +46,7 @@ Illustrative terminal layout; live lanes display moving ASCII packets.
 | [Open browser game](https://denis-malendra.github.io/payment-rush/#online) | [PowerShell launcher](https://denis-malendra.github.io/payment-rush/#terminal) or [GitHub Releases](https://github.com/denis-malendra/payment-rush/releases) |
 | Payment Rush 2.0 Command Center: live SVG network, moving packets, SLA bars, audio, plus Classic ASCII toggle. | Original standalone ASCII terminal game; use Python 3.10+ for the portable launcher or a native release. |
 
-The browser and PowerShell links become available after GitHub Pages is enabled and deployed. Online play runs the **same Python simulation** via Pyodide in the browser, with all six game modes and session-only records, achievements and career progress. There is no game server, login, telemetry, browser profile file or install. The browser fetches the game and pinned Python runtime assets (the runtime from jsDelivr) and may cache these like any website. Closing or refreshing the tab resets online progress.
+The browser and PowerShell links become available after GitHub Pages is enabled and deployed. Online play runs the **same Python simulation** via Pyodide in the browser, with all six game modes and local per-browser records, run history (last 50 finished shifts), achievements, theme, and career progress saved via `localStorage` on your device. There is no game server, login, telemetry, cookies, or data upload. You can pause local browser saving or clear all saved browser data anytime from the toolbar or Records & History screen. The browser fetches the game and pinned Python runtime assets (the runtime from jsDelivr) and may cache these like any website.
 
 The PowerShell launcher downloads the same portable game and verifies its SHA-256 against the deployed checksum before running it. It cleans up the temporary package afterward; the original terminal game still retains its usual local profile. No remote scripts are piped into PowerShell.
 
@@ -191,7 +191,7 @@ Ten ticks = one second; interval must be 8–100. Valid events: gateway, timeout
 
 Records, career progress, achievements and selected theme are saved locally in `profile.json`. v0.1 scores migrate automatically into the new Arcade records. Set `PAYMENT_RUSH_DATA_DIR` to choose another folder. Default: Windows `%LOCALAPPDATA%/payment-rush`; macOS/Linux `$XDG_DATA_HOME/payment-rush` or `~/.local/share/payment-rush`.
 
-The standalone terminal edition needs no online service, network calls, account or telemetry. The browser edition needs internet to initially load its static assets and keeps its profile only in memory. Online leaderboard and multiplayer are not included.
+The standalone terminal edition needs no online service, network calls, account or telemetry. The browser edition needs internet to initially load its static assets and saves each player's validated profile and shift history locally in their own browser (`localStorage`), with a toolbar toggle to pause saving and a Clear Saved Data button in Records & History. No cookies, accounts, telemetry, or server uploads are used. Online leaderboard and multiplayer are not included.
 
 ## Browser development and deployment
 

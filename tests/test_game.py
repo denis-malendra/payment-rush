@@ -413,6 +413,27 @@ class ProfileTests(unittest.TestCase):
         record_run(p,g,"2026-12-22")
         self.assertEqual(p["daily"]["2026-12-22"],800)
         self.assertIn("daily",p["achievements"])
+        self.assertEqual(len(p["history"]),1)
+        self.assertEqual(p["history"][0]["mode"],"daily")
+        self.assertEqual(p["history"][0]["score"],800)
+
+    def test_history_validation_migration_and_limit(self):
+        from payment_rush.storage import validate_profile, HISTORY_LIMIT
+        # Legacy v1.0 profile without history migrates cleanly.
+        legacy={"best":{"arcade:normal":1200},"career_unlocked":2,"career_completed":[1],"theme":"matrix"}
+        migrated=validate_profile(legacy)
+        self.assertEqual(migrated["best"]["arcade:normal"],1200)
+        self.assertEqual(migrated["history"],[])
+        # Invalid history entries are ignored, valid ones retained and bounded.
+        p=fresh()
+        for i in range(HISTORY_LIMIT+5):
+            g=Game("survival",seed=i)
+            g.ended=True; g.score=100+i
+            record_run(p,g,timestamp=f"2026-12-22T12:{i%60:02d}:00Z")
+        self.assertEqual(len(p["history"]),HISTORY_LIMIT)
+        self.assertEqual(p["history"][0]["score"],100+HISTORY_LIMIT+4)
+        sanitized=validate_profile({"history":[{"mode":"bad"},p["history"][0]]})
+        self.assertEqual(len(sanitized["history"]),1)
 
     def test_scenario_validation(self):
         with tempfile.TemporaryDirectory() as d:

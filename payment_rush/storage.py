@@ -1,4 +1,5 @@
-"""Validated, local-only player profile; migrates best scores from v0.1."""
+"""Validated, local-only player profile and run history; migrates best scores from v0.1."""
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -17,88 +18,202 @@ ACHIEVEMENTS = {
     "survivor": ("Survivor", "Survive at least 3 minutes in survival mode."),
     "daily": ("Daily Operator", "Complete a daily challenge."),
 }
-COUNTERS = ("runs","correct","risk","failovers","retries","incidents")
+COUNTERS = ("runs", "correct", "risk", "failovers", "retries", "incidents")
+HISTORY_LIMIT = 50
+VALID_GRADES = ("S", "A", "B", "C", "D")
+
 
 def data_dir():
     override = os.environ.get("PAYMENT_RUSH_DATA_DIR")
-    if override: return Path(override)
+    if override:
+        return Path(override)
     if os.name == "nt":
         return Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "payment-rush"
-    return Path(os.environ.get("XDG_DATA_HOME") or (Path.home()/".local/share")) / "payment-rush"
+    return Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local/share")) / "payment-rush"
+
 
 def fresh():
-    return {"best": {}, "career_unlocked": 1, "career_completed": [], "daily": {},
-            "achievements": [], "stats": {key:0 for key in COUNTERS}, "theme": "classic"}
+    return {
+        "best": {},
+        "career_unlocked": 1,
+        "career_completed": [],
+        "daily": {},
+        "achievements": [],
+        "stats": {key: 0 for key in COUNTERS},
+        "theme": "classic",
+        "history": [],
+    }
+
 
 def _read(path):
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
-    except (OSError, ValueError): return {}
+    except (OSError, ValueError):
+        return {}
 
-def _num(v,default=0): return v if type(v) is int and v >= 0 else default
+
+def _num(v, default=0):
+    return v if type(v) is int and v >= 0 else default
+
+
+def _float(v, default=0.0, hi=100000.0):
+    if type(v) in (int, float) and 0.0 <= float(v) <= hi:
+        return round(float(v), 1)
+    return default
+
+
+def _validate_history_entry(entry):
+    if not isinstance(entry, dict):
+        return None
+    mode = entry.get("mode")
+    diff = entry.get("difficulty")
+    if mode not in MODES or diff not in DIFFICULTIES:
+        return None
+    ts = entry.get("timestamp")
+    if not isinstance(ts, str) or not (10 <= len(ts) <= 32):
+        ts = ""
+    stage = _num(entry.get("stage"), 1)
+    stage = max(1, min(8, stage))
+    grade = entry.get("grade") if entry.get("grade") in VALID_GRADES else "C"
+    return {
+        "timestamp": ts,
+        "mode": mode,
+        "difficulty": diff,
+        "stage": stage,
+        "score": _num(entry.get("score"), 0),
+        "accuracy": _float(entry.get("accuracy"), 0.0, 100.0),
+        "availability": _float(entry.get("availability"), 100.0, 100.0),
+        "best_combo": _num(entry.get("best_combo"), 0),
+        "duration_seconds": _float(entry.get("duration_seconds"), 0.0, 86400.0),
+        "grade": grade,
+        "won": bool(entry.get("won", False)),
+        "seed": _num(entry.get("seed"), 0),
+    }
+
+
+def validate_profile(raw, legacy_scores=None):
+    """Sanitize and migrate untrusted profile JSON (disk or browser localStorage)."""
+    p = fresh()
+    if isinstance(legacy_scores, dict):
+        for k, v in legacy_scores.items():
+            if k in DIFFICULTIES:
+                p["best"]["arcade:" + k] = _num(v)
+    if not isinstance(raw, dict):
+        return p
+    best = raw.get("best")
+    if isinstance(best, dict):
+        for k, v in best.items():
+            if isinstance(k, str) and k.split(":")[0] in MODES and len(k) < 80:
+                p["best"][k] = max(p["best"].get(k, 0), _num(v))
+    career = raw.get("career_completed", [])
+    if isinstance(career, list):
+        p["career_completed"] = sorted({i for i in career if type(i) is int and 1 <= i <= 8})
+    p["career_unlocked"] = max(
+        1,
+        min(8, _num(raw.get("career_unlocked"), 1), max(p["career_completed"], default=0) + 1),
+    )
+    daily = raw.get("daily")
+    if isinstance(daily, dict):
+        p["daily"] = {k: _num(v) for k, v in sorted(daily.items())[-90:] if isinstance(k, str) and len(k) == 10}
+    achievements = raw.get("achievements", [])
+    if isinstance(achievements, list):
+        p["achievements"] = [k for k in ACHIEVEMENTS if k in achievements]
+    stats = raw.get("stats")
+    if isinstance(stats, dict):
+        p["stats"] = {k: _num(stats.get(k)) for k in COUNTERS}
+    if raw.get("theme") in ("classic", "matrix", "amber", "ice"):
+        p["theme"] = raw["theme"]
+    history = raw.get("history", [])
+    if isinstance(history, list):
+        cleaned = []
+        for item in history[:HISTORY_LIMIT]:
+            valid = _validate_history_entry(item)
+            if valid is not None:
+                cleaned.append(valid)
+        p["history"] = cleaned
+    return p
+
 
 def load_profile(directory=None):
     directory = Path(directory) if directory is not None else data_dir()
-    raw = _read(directory/"profile.json")
-    p = fresh()
-    for k,v in _read(directory/"scores.json").items():
-        if k in DIFFICULTIES: p["best"]["arcade:"+k] = _num(v)
-    best = raw.get("best")
-    if isinstance(best,dict):
-        for k,v in best.items():
-            if isinstance(k,str) and k.split(":")[0] in MODES and len(k)<80:
-                p["best"][k] = max(p["best"].get(k,0),_num(v))
-    career = raw.get("career_completed",[])
-    if isinstance(career,list):
-        p["career_completed"] = sorted({i for i in career if type(i) is int and 1<=i<=8})
-    p["career_unlocked"] = max(1,min(8,_num(raw.get("career_unlocked"),1), max(p["career_completed"],default=0)+1))
-    daily = raw.get("daily")
-    if isinstance(daily,dict):
-        p["daily"] = {k:_num(v) for k,v in sorted(daily.items())[-90:] if isinstance(k,str) and len(k)==10}
-    achievements = raw.get("achievements",[])
-    if isinstance(achievements,list):
-        p["achievements"] = [k for k in ACHIEVEMENTS if k in achievements]
-    stats = raw.get("stats")
-    if isinstance(stats,dict):
-        p["stats"] = {k:_num(stats.get(k)) for k in COUNTERS}
-    if raw.get("theme") in ("classic","matrix","amber","ice"): p["theme"] = raw["theme"]
-    return p
+    return validate_profile(_read(directory / "profile.json"), _read(directory / "scores.json"))
 
-def save_profile(profile,directory=None):
+
+def save_profile(profile, directory=None):
     directory = Path(directory) if directory is not None else data_dir()
     temp = None
     try:
-        directory.mkdir(parents=True,exist_ok=True)
-        with tempfile.NamedTemporaryFile(mode="w",encoding="utf-8",dir=directory,delete=False) as out:
+        directory.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, delete=False) as out:
             temp = Path(out.name)
-            json.dump(profile,out,indent=2)
-        os.replace(temp,directory/"profile.json")
+            json.dump(profile, out, indent=2)
+        os.replace(temp, directory / "profile.json")
         return True
-    except OSError: return False
+    except OSError:
+        return False
     finally:
         if temp:
-            try: temp.unlink(missing_ok=True)
-            except OSError: pass
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError:
+                pass
 
-def record_run(profile,g,day=None):
+
+def record_run(profile, g, day=None, timestamp=None):
     """Call once for a completed/failed run; do not record demos/sandbox."""
-    if g.mode=="sandbox" or not g.over: return []
-    key = f"{g.mode}:{g.difficulty}" + (f":{g.stage}" if g.mode=="career" else "")
-    if g.mode=="daily" and day:
-        profile["daily"][day] = max(g.score,profile["daily"].get(day,0))
-    profile["best"][key] = max(g.score,profile["best"].get(key,0))
-    if g.mode=="career" and g.won:
-        if g.stage not in profile["career_completed"]: profile["career_completed"].append(g.stage)
-        profile["career_unlocked"] = max(profile["career_unlocked"],min(8,g.stage+1))
+    if g.mode == "sandbox" or not g.over:
+        return []
+    key = f"{g.mode}:{g.difficulty}" + (f":{g.stage}" if g.mode == "career" else "")
+    if g.mode == "daily" and day:
+        profile["daily"][day] = max(g.score, profile["daily"].get(day, 0))
+    profile["best"][key] = max(g.score, profile["best"].get(key, 0))
+    if g.mode == "career" and g.won:
+        if g.stage not in profile["career_completed"]:
+            profile["career_completed"].append(g.stage)
+        profile["career_unlocked"] = max(profile["career_unlocked"], min(8, g.stage + 1))
     stats = profile["stats"]
-    for k,v in {"runs":1,"correct":g.correct,"risk":g.reviewed+g.rejected,
-                "failovers":g.failovers,"retries":g.retries,"incidents":g.recovered}.items():
-        stats[k]+=v
-    checks = {"first_shift":g.won,"perfect":g.won and g.wrong+g.missed==0,"combo":g.best_combo>=20,
-              "fraud":stats["risk"]>=25,"firefighter":stats["failovers"]>=5,"safe_retry":stats["retries"]>=5,
-              "architect":sum(g.upgrades)>=4,"cto":len(set(profile["career_completed"]))==8,
-              "survivor":g.mode=="survival" and g.tick>=1800,"daily":g.mode=="daily" and g.won}
-    new = [key for key,yes in checks.items() if yes and key not in profile["achievements"]]
+    for k, v in {
+        "runs": 1,
+        "correct": g.correct,
+        "risk": g.reviewed + g.rejected,
+        "failovers": g.failovers,
+        "retries": g.retries,
+        "incidents": g.recovered,
+    }.items():
+        stats[k] += v
+
+    report = g.shift_report()
+    ts = timestamp or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    history = profile.setdefault("history", [])
+    history.insert(0, {
+        "timestamp": ts,
+        "mode": g.mode,
+        "difficulty": g.difficulty,
+        "stage": g.stage if g.mode == "career" else g.level,
+        "score": g.score,
+        "accuracy": round(g.accuracy, 1),
+        "availability": round(g.availability, 1),
+        "best_combo": g.best_combo,
+        "duration_seconds": round(g.time, 1),
+        "grade": report["grade"],
+        "won": bool(g.won),
+        "seed": g.seed,
+    })
+    del history[HISTORY_LIMIT:]
+
+    checks = {
+        "first_shift": g.won,
+        "perfect": g.won and g.wrong + g.missed == 0,
+        "combo": g.best_combo >= 20,
+        "fraud": stats["risk"] >= 25,
+        "firefighter": stats["failovers"] >= 5,
+        "safe_retry": stats["retries"] >= 5,
+        "architect": sum(g.upgrades) >= 4,
+        "cto": len(set(profile["career_completed"])) == 8,
+        "survivor": g.mode == "survival" and g.tick >= 1800,
+        "daily": g.mode == "daily" and g.won,
+    }
+    new = [k for k, yes in checks.items() if yes and k not in profile["achievements"]]
     profile["achievements"].extend(new)
     return new

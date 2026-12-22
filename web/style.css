@@ -1692,6 +1692,54 @@ button[aria-pressed="true"] {
   font-size: 12.5px;
 }
 
+.records-section {
+  margin-bottom: 14px;
+}
+
+.records-section h3 {
+  margin: 0 0 7px;
+  font: 700 13px/1.2 var(--mono);
+  color: var(--cyan);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.history-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  max-height: 280px;
+  overflow-y: auto;
+  border-radius: 8px;
+}
+
+.mini-grade {
+  display: inline-block;
+  min-width: 24px;
+  text-align: center;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font: 800 11.5px/1 var(--mono);
+  background: var(--accent-dim);
+  color: var(--accent);
+}
+
+.mini-grade.grade-B { background: #103240; color: var(--cyan); }
+.mini-grade.grade-C { background: #362910; color: var(--amber); }
+.mini-grade.grade-D { background: var(--red-dim); color: var(--red); }
+
+.outcome-pill {
+  font: 700 11px/1 var(--mono);
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #132830;
+  color: var(--muted);
+}
+
+.outcome-pill.won {
+  background: #144030;
+  color: var(--accent);
+}
+
 /* ================= Classic ASCII View & Terminal Panel ================= */
 
 .screen {
@@ -1877,6 +1925,13 @@ section#terminal-panel p {
   .telemetry-strip {
     justify-content: flex-start;
     gap: 6px 10px;
+  }
+
+  #rec-history-table th:first-child,
+  #rec-history-table td:first-child,
+  #rec-history-table th:nth-child(4),
+  #rec-history-table td:nth-child(4) {
+    display: none;
   }
 }
 
