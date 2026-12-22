@@ -1,4 +1,5 @@
 """Interactive Linux/macOS test: actual ANSI screen, keyboard, resize and menus."""
+import errno
 import os
 import subprocess
 import sys
@@ -31,7 +32,8 @@ class TerminalSmokeTest(unittest.TestCase):
                 if select.select([master],[],[],.1)[0]:
                     try: output+=os.read(master,65536)
                     except OSError: break
-                    if text in output: return
+                    marker=output.find(text)
+                    if marker >= 0 and b"\x1b[J" in output[marker+len(text):]: return
             self.fail(f"Expected {text!r}, received {output[-1800:]!r}")
         def key(k): os.write(master,k)
         try:
@@ -54,7 +56,21 @@ class TerminalSmokeTest(unittest.TestCase):
             key(b"l");expect(b"PERSONAL RECORDS")
             key(b"\r");expect(b"SELECT MODE")
             key(b"q")
-            self.assertEqual(process.wait(timeout=5),0)
+            deadline=time.monotonic()+5
+            output=b""
+            while time.monotonic()<deadline:
+                if select.select([master],[],[],.1)[0]:
+                    try: chunk=os.read(master,65536)
+                    except OSError as exc:
+                        if exc.errno != errno.EIO: raise
+                        break
+                    if not chunk: break
+                    output=(output+chunk)[-1800:]
+                elif process.poll() is not None:
+                    break
+            code=process.wait(timeout=max(0,deadline-time.monotonic()))
+            self.assertEqual(code,0,output)
+            self.assertIn(b"\x1b[?1049l",output)
         finally:
             if process.poll() is None:process.kill();process.wait()
             os.close(master)

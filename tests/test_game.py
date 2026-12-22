@@ -339,3 +339,74 @@ class UITests(unittest.TestCase):
             for screen in screens:
                 self.assertLessEqual(len(screen),ui.MIN_ROWS)
                 self.assertLess(max(map(lambda ln:len(ui.plain(ln)),screen)),ui.MIN_COLS)
+
+    def test_results_table_preserves_metrics_and_controls(self):
+        g=Game(seed=337453283)
+        g.tick=g.duration
+        g.score=10718
+        g.correct,g.best_combo=61,61
+        g.approved,g.reviewed,g.rejected=37,12,12
+        g.health=5
+        g.completed_value=17405690
+        g.recovered,g.checked,g.retries,g.failovers=4,1,1,1
+        expected=[
+            ("METRIC", "VALUE", "METRIC", "VALUE"),
+            ("Score", "10,718", "Accuracy", "100.0%"),
+            ("Best combo", "x61", "Time", "90.0s"),
+            ("Stage", "8", "Integrity left", "5"),
+            ("Approved", "37", "Correct", "61"),
+            ("Review", "12", "Wrong", "0"),
+            ("Rejected", "12", "Missed", "0"),
+            ("Unresolved", "1", "Processed value", "174,056.90 CR"),
+            ("Incidents resolved", "4", "Checks", "1"),
+            ("Failovers", "1", "Retries", "1"),
+            ("Upgrades", "0", "Seed", "337453283"),
+        ]
+        for theme in ui.THEMES:
+            for color in (False,True):
+                lines=[ui.plain(line) for line in ui.results(
+                    g,[],"Practice/demo: scores not recorded.",theme,color,True)]
+                self.assertIn("SHIFT COMPLETE",lines[0])
+                rows=[line for line in lines if line.startswith("|")]
+                self.assertEqual([tuple(cell.strip() for cell in row.split("|")[1:-1])
+                                  for row in rows],expected)
+                divider_positions=[i for i,c in enumerate(rows[0]) if c=="|"]
+                for row in rows:
+                    self.assertEqual([i for i,c in enumerate(row) if c=="|"],divider_positions)
+                self.assertIn("not counted as errors","\n".join(lines))
+                self.assertIn("No new achievements.","\n".join(lines))
+                self.assertEqual(lines[-2],"Practice/demo: scores not recorded.")
+                self.assertIn("[R] Replay seed",lines[-1])
+                self.assertIn("[ENTER] Main menu",lines[-1])
+                self.assertIn("[Q] Exit",lines[-1])
+
+    def test_results_with_all_achievements_fit_minimum(self):
+        from payment_rush.storage import ACHIEVEMENTS
+        g=Game(seed=2**32-1)
+        for theme in ui.THEMES:
+            lines=[ui.plain(line) for line in ui.results(
+                g,list(ACHIEVEMENTS),"Local profile saved.",theme,True)]
+            self.assertLessEqual(len(lines),ui.MIN_ROWS)
+            self.assertLess(max(map(len,lines)),ui.MIN_COLS)
+            for title,_ in ACHIEVEMENTS.values():
+                self.assertIn("+ "+title,"\n".join(lines))
+            self.assertEqual(lines[-2],"Local profile saved.")
+            self.assertIn("[Q] Exit",lines[-1])
+
+    def test_records_table_empty_and_ranked(self):
+        p=fresh()
+        empty=ui.records(p,"classic",False)
+        self.assertIn("No records yet.","\n".join(empty))
+        p["best"].update({"arcade:normal":10718,"survival:hard":5122,"career:normal:8":9500})
+        lines=ui.records(p,"classic",False)
+        rows=[tuple(cell.strip() for cell in line.split("|")[1:-1])
+              for line in lines if line.startswith("|")]
+        self.assertEqual(rows,[("MODE / DIFFICULTY / MISSION","BEST SCORE"),
+                               ("ARCADE / NORMAL","10,718"),("CAREER / NORMAL / 8","9,500"),
+                               ("SURVIVAL / HARD","5,122")])
+        p["best"].update({f"career:{diff}:{stage}":stage for diff in DIFFICULTIES for stage in range(1,9)})
+        lines=[ui.plain(line) for line in ui.records(p,"classic",True)]
+        self.assertEqual(sum(line.startswith("|") for line in lines),16)
+        self.assertLessEqual(len(lines),ui.MIN_ROWS)
+        self.assertLess(max(map(len,lines)),ui.MIN_COLS)
+        self.assertIn("[ENTER] Return to menu",lines[-1])
