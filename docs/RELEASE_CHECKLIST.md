@@ -9,7 +9,8 @@
 - [ ] Verify source launch and packaged control behavior on macOS Terminal (Intel / Apple Silicon as applicable).
 - [ ] Verify Linux terminal on x64 and ARM64 where available.
 - [ ] At 78x25: start Arcade, route a transaction, pause and wait, resume, open shop, buy upgrade, open audit, resize smaller, restore size, quit, and confirm the prompt/cursor is restored.
-- [ ] Try Incident Commander: gateway down -> failover, API UNKNOWN -> check -> no duplicate; observe SLA expiry and result.
+- [ ] Try Incident Commander & Career Stage 8 (CTO Boss Wave): gateway down -> failover (`F`) or circuit breaker (`B`), API UNKNOWN -> check (`C`) -> no duplicate, ledger MISMATCH -> reconcile (`C`), DLQ recovery (`E`), liquidity rebalance (`V`); observe SLA expiry and end-of-shift operational report.
+- [ ] Browser edition (`dist/web` + Playwright `tests/browser_smoke.cjs`): verify WebP cover loads, Command Center SVG topology & smooth packet animations, SLA bars, muteable Web Audio SFX, Classic ASCII toggle, desktop & mobile (390×844) gameplay with zero horizontal scroll, reduced-motion support, hidden-tab pause, and memory-only profile (`localStorage.length + sessionStorage.length === 0`).
 - [ ] Complete Career mission 1, reopen process, verify next mission, local best, theme and achievements persist.
 - [ ] Daily fixed normal difficulty and same UTC-day seed; sandbox/demo do not record scores.
 - [ ] Review docs/README and confirm archive names/permissions.

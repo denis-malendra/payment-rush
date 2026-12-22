@@ -44,7 +44,7 @@ Illustrative terminal layout; live lanes display moving ASCII packets.
 | Play online | Play in terminal |
 |---|---|
 | [Open browser game](https://denis-malendra.github.io/payment-rush/#online) | [PowerShell launcher](https://denis-malendra.github.io/payment-rush/#terminal) or [GitHub Releases](https://github.com/denis-malendra/payment-rush/releases) |
-| No Python or install. Keyboard and on-screen controls. | Original standalone terminal game; use Python 3.10+ for the portable launcher or a native release. |
+| Payment Rush 2.0 Command Center: live SVG network, moving packets, SLA bars, audio, plus Classic ASCII toggle. | Original standalone ASCII terminal game; use Python 3.10+ for the portable launcher or a native release. |
 
 The browser and PowerShell links become available after GitHub Pages is enabled and deployed. Online play runs the **same Python simulation** via Pyodide in the browser, with all six game modes and session-only records, achievements and career progress. There is no game server, login, telemetry, browser profile file or install. The browser fetches the game and pinned Python runtime assets (the runtime from jsDelivr) and may cache these like any website. Closing or refreshing the tab resets online progress.
 
@@ -100,13 +100,17 @@ A correct action sends a payment through an animated processing lane. The paymen
 
 | Key | Meaning |
 |---|---|
-| C | Check an UNKNOWN payment |
+| C | Check an UNKNOWN payment or reconcile a ledger MISMATCH |
 | R | Retry only a confirmed NOT SETTLED payment |
 | F | Activate backup for a failed gateway |
+| B | Trip a free circuit breaker to isolate a degraded lane and hold buffered SLAs |
+| E | Recover a failed/expired payment from the Dead-Letter Queue (DLQ) |
+| V | Rebalance virtual settlement liquidity back to 100% (25 credits) |
 | U | Shop (pauses the simulation) |
-| A | Recent audit log (pauses the simulation) |
+| A | Recent audit log & live operational KPIs (pauses the simulation) |
 | P | Pause/resume |
 | ? | In-shift guide |
+| M | Toggle synthesized sound effects (browser edition) |
 | X | End a Survival run and record your score (demo displays results only) |
 | Q | End a shift early and show unsaved results; exit from menu/results |
 
@@ -133,10 +137,12 @@ In Career, use J/K to choose an unlocked mission. Press D to cycle difficulty (D
 2. Payment Specialist — faster traffic and decision rules.
 3. Fraud Analyst — reject repeat references and review suspicious flags.
 4. Integration Engineer — API timeouts and unknown outcomes.
-5. System Analyst — consumer lag and transaction surges.
-6. Incident Commander — gateway and database failures.
-7. Payment Architect — settlement congestion, clean audits, upgrade strategy.
-8. CTO — all events, peak load.
+5. System Analyst — message broker consumer lag and transaction surges.
+6. Incident Commander — gateway/database failures, failover and circuit breakers.
+7. Payment Architect — settlement liquidity, ledger reconciliation, clean audits and upgrade strategy.
+8. CTO — multi-incident boss wave (surge + consumer lag + gateway outage + API timeouts) at peak load.
+
+Every mode tracks live **Mission Objectives** (accuracy, average latency, and service availability targets) and concludes with an **End-of-Shift Operational Report** grading operational decisions alongside the scoreboard table.
 
 ### Upgrades and scoring
 
@@ -148,12 +154,14 @@ Credits purchase two tiers of processing speed, queue size or observability, and
 
 | Event | Simulation |
 |---|---|
-| Gateway / review datastore failure | One lane is down; F activates backup |
+| Gateway / review datastore failure | One lane is down; F activates backup, B trips a free circuit breaker |
 | API acknowledgement loss | C checks status, R retries only if confirmed safe |
-| Traffic surge | Faster arrival intervals |
-| Consumer lag | Slower standard lane |
-| Settlement liquidity constraint | Longer standard processing |
+| Traffic surge | Faster arrival intervals (can cascade into liquidity strain) |
+| Consumer lag | Broker backlog slows standard processing (can cascade into API timeouts) |
+| Settlement liquidity constraint | Faster liquidity drain and slower standard processing; V rebalances capacity |
+| Ledger reconciliation drift | Payments surface as MISMATCH; C reconciles without double settlement |
 | Audit wave | Bonus for no errors or misses during the audit |
+| Cascading incidents & Boss wave | Unmitigated outages trigger dependent failures; Stage 8 CTO combines multiple simultaneous incidents |
 
 Actions are simulated locally. No real credentials, payment data, banking connections, telemetry, or money are involved.
 
@@ -177,7 +185,7 @@ Custom scenario JSON (Sandbox only):
 {"interval_ticks": 18, "incidents": true, "events": ["timeout", "gateway"]}
 ```
 
-Ten ticks = one second; interval must be 8–100. Valid events: gateway, timeout, surge, lag, database, liquidity, audit. Sample files are in `scenarios/`.
+Ten ticks = one second; interval must be 8–100. Valid events: gateway, timeout, surge, lag, database, liquidity, audit, reconcile. Sample files are in `scenarios/` (including `scenarios/cto-boss.json`).
 
 ## Profile and privacy
 
