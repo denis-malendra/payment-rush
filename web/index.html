@@ -5,6 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Keep the bank alive. Play Payment Rush in your browser or terminal.">
   <title>Payment Rush | Play</title>
+  <meta property="og:title" content="Payment Rush — Keep the bank alive.">
+  <meta property="og:description" content="Every payment counts. Play the banking operations arcade in your browser.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://denis-malendra.github.io/payment-rush/">
+  <meta property="og:image" content="https://denis-malendra.github.io/payment-rush/cover.png">
+  <meta property="og:image:width" content="1672">
+  <meta property="og:image:height" content="941">
+  <meta property="og:image:alt" content="Retro Payment Rush arcade cover with a payment hub, operator and failing gateway.">
   <link rel="stylesheet" href="style.css">
   <script defer src="app.js"></script>
 </head>
@@ -14,19 +22,10 @@
       <a class="brand" href="./">PAYMENT<span>RUSH</span></a>
       <a href="https://github.com/denis-malendra/payment-rush">Source on GitHub ↗</a>
     </header>
-    <section class="intro">
-      <div>
-        <p class="eyebrow">PAYMENT OPERATIONS ARCADE</p>
-        <h1>Keep the bank alive.<br><span>Every payment counts.</span></h1>
-        <p>Race payment deadlines, resolve incidents, and keep production running.</p>
-      </div>
-      <div class="hub" aria-hidden="true">
-        <div>● ● ● &nbsp; MOBILE / WEB / ATM / API</div>
-        <div class="route">━━━━━ [ PAYMENT HUB ] ━━━━━</div>
-        <div class="route green">↗ INSTANT &nbsp;&nbsp; ● ONLINE</div>
-        <div class="route amber">→ STANDARD &nbsp; ! GATEWAY DOWN</div>
-        <div class="route green">↘ REVIEW &nbsp;&nbsp;&nbsp; ● ONLINE</div>
-      </div>
+    <section class="intro" aria-labelledby="cover-title">
+      <h1 class="visually-hidden" id="cover-title">Payment Rush</h1>
+      <img class="cover" src="cover.png" width="1672" height="941" fetchpriority="high"
+        alt="Keep the bank alive. Every payment counts. Retro arcade artwork depicting a payment operations hub, a failing gateway and a countdown.">
     </section>
     <nav class="choices" aria-label="Choose how to play">
       <button id="online" class="choice primary" type="button"><strong>▶ Play Online</strong><small>In your browser · No installation</small></button>
