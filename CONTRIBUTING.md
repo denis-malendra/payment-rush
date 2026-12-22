@@ -2,12 +2,24 @@
 
 Bug reports, balance feedback, scenario JSON, accessibility improvements and new arcade mechanics are welcome.
 
-1. Fork the repo and create a feature branch.
-2. Run `python -m unittest discover -s tests -v`.
-3. Include tests for gameplay rule changes and verify a minimum 78x25 terminal.
-4. Open a PR describing the problem, the player-facing result, and your test environment.
+1. Fork the repo and create a feature branch (e.g. `codex/<short-purpose>`).
+2. Run the Python regression suite and headless smoke:
+   ```sh
+   python -m unittest discover -s tests -v
+   python -m payment_rush --headless-demo --seed 42
+   ```
+3. For browser changes, build and validate the static site and Playwright smoke tests (desktop + mobile):
+   ```sh
+   python scripts/build_web.py
+   python dist/web/payment-rush.pyz --headless-demo --seed 42
+   node --check dist/web/app.js
+   node tests/browser_smoke.cjs
+   ```
+4. Include tests for gameplay rule changes and verify both the browser UI (desktop + mobile, reduced motion) and the minimum 78×25 terminal.
+5. Keep generated build products (`dist/`, `release-assets/`) and temporary `.patch` files out of tracked source.
+6. Open a PR describing the problem, the player-facing result, and your test environment.
 
-Keep runtime dependencies minimal. Never use real banking data, credentials, personal information, internal bank rules, real integration endpoints or proprietary assets. New rules must be generic, fictional and understandable to casual players. No hidden telemetry or external network access.
+Keep the Python engine authoritative and runtime dependencies minimal. For browser visual changes, use the versioned structured JSON state/event interface (`schema_version: 2`) rather than parsing ANSI strings, and never reveal hidden payment outcomes in animations. Never use real banking data, credentials, personal information, internal bank rules, real integration endpoints or proprietary assets. New rules must be generic, fictional and understandable to casual players. No hidden telemetry, cookies, browser storage persistence, or external network access without explicit approval.
 
 For technical security issues use GitHub's private security reporting if enabled; do not post secrets publicly.
 

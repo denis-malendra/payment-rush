@@ -1,0 +1,5 @@
+{
+  "interval_ticks": 16,
+  "incidents": true,
+  "events": ["gateway", "timeout", "surge", "lag", "liquidity", "reconcile"]
+}

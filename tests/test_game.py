@@ -276,6 +276,102 @@ class EngineTests(unittest.TestCase):
                 g.advance(.1)
             self.assertTrue(g.won,(stage,g.message))
 
+    def test_circuit_breaker_isolates_lane_and_holds_sla(self):
+        g=self.game()
+        g.start_event("gateway")
+        lane=g.down_lane
+        p=payment(urgent=lane==Route.INSTANT,deadline=50)
+        g.queue=[p]
+        prev_budget=g.budget
+        self.assertTrue(g.trip_breaker())
+        self.assertEqual(g.budget,prev_budget)
+        self.assertEqual(g.lane_state(lane),"ISOLATED")
+        self.assertFalse(g.available(lane))
+        g.advance(1.5)
+        self.assertGreater(p.deadline,50)
+        self.assertEqual(g.breakers_tripped,1)
+        g.advance(2.0)
+        self.assertIsNone(g.breaker_lane)
+
+    def test_dlq_parks_and_recovers_without_double_settlement(self):
+        g=self.game()
+        p=payment(deadline=5)
+        g.queue=[p]
+        g.advance(.5)
+        self.assertEqual(g.missed,1)
+        self.assertEqual(len(g.dlq),1)
+        self.assertTrue(g.recover_dlq())
+        self.assertEqual(len(g.dlq),0)
+        self.assertEqual(len(g.queue),1)
+        self.assertTrue(g.queue[0].from_dlq)
+        self.assertEqual(g.dlq_recovered,1)
+        self.assertTrue(g.route(Route.STANDARD))
+        g.advance(2.5)
+        self.assertEqual(g.approved,1)
+        self.assertEqual(g.completed_value,10000)
+
+    def test_reconciliation_mismatch_check_and_resolve(self):
+        g=self.game()
+        p=payment()
+        p.state,p.route_used,p.outcome_settled="MISMATCH",Route.STANDARD,True
+        g.queue=[p]
+        self.assertFalse(g.retry())
+        self.assertTrue(g.check())
+        self.assertEqual(p.state,"RECONCILE")
+        g.advance(1.1)
+        self.assertEqual(g.reconciled,1)
+        self.assertEqual(g.approved,1)
+        self.assertEqual(g.completed_value,10000)
+
+    def test_liquidity_drain_and_rebalance(self):
+        g=self.game()
+        g.start_event("liquidity")
+        for i in range(1,8):
+            g.queue=[payment(i,urgent=True,deadline=400)]
+            g.cooldowns[Route.INSTANT]=0
+            g.route(Route.INSTANT)
+        self.assertLess(g.liquidity,90)
+        prev=g.budget
+        self.assertTrue(g.rebalance_liquidity())
+        self.assertEqual(g.liquidity,g.max_liquidity)
+        self.assertEqual(g.budget,prev-g.liquidity_rebalance_cost)
+        self.assertEqual(g.liquidity_rebalances,1)
+        self.assertFalse(g.rebalance_liquidity())
+
+    def test_cascading_incident_from_unmitigated_gateway(self):
+        g=self.game(mode="career",stage=6)
+        g.start_event("gateway")
+        g.advance(3.2)
+        self.assertTrue(g.has_event("lag"))
+        self.assertEqual(g.cascades,1)
+        self.assertGreaterEqual(len(g.active_incidents()),2)
+
+    def test_cto_stage_8_boss_wave(self):
+        g=Game("career","normal",45,stage=8)
+        saw_boss=False
+        for _ in range(600):
+            if g.boss_active:
+                saw_boss=True
+                self.assertGreaterEqual(len(g.active_incidents()),3)
+            g.auto_action()
+            g.advance(.1)
+        self.assertTrue(saw_boss)
+        self.assertTrue(g.won)
+        rep=g.shift_report()
+        self.assertTrue(rep["kpis"]["boss_survived"])
+        self.assertIn(rep["grade"],("S","A","B","C"))
+
+    def test_broker_telemetry_and_shift_report(self):
+        g=self.game()
+        g.queue=[payment(i) for i in range(1,7)]
+        self.assertEqual(g.broker_status,"BACKLOG")
+        g.start_event("lag")
+        self.assertEqual(g.broker_status,"CONGESTED")
+        self.assertGreater(g.broker_consumer_lag,0)
+        rep=g.shift_report()
+        self.assertEqual(rep["objectives_total"],3)
+        self.assertTrue(rep["insights"])
+
 class ProfileTests(unittest.TestCase):
     def test_migration_and_corrupt_file(self):
         with tempfile.TemporaryDirectory() as d:

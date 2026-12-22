@@ -63,12 +63,11 @@ def help_screen(theme,color):
       "  Bright moving dots in lanes show payments being processed.",
       "  A wrong choice or missed deadline costs integrity and breaks your combo.",
       "",
-      p("  UNKNOWN: C checks status. RETRY: R reuses the original transaction.","info"),
+      p("  UNKNOWN/MISMATCH: C checks/reconciles. RETRY: R reuses original ref.","info"),
       "  Never blindly retry an unknown payment. A successful outcome is final.",
-      "  DOWN: F activates backup routing (costs credits).",
-      "  U opens upgrades; buy faster processors, queue slots and monitoring.",
-      "  A opens the audit log; P pauses. Q ends the run and shows results.",
-      "  X finishes Survival and records the score (except in demo).",
+      "  DOWN: F activates backup (credits); B trips free circuit breaker.",
+      "  E recovers dead-letter queue (DLQ); V rebalances settlement liquidity.",
+      "  U opens shop; A opens audit/KPIs; P pauses; Q ends shift; X saves Survival.",
       "  Try Sandbox first: no integrity loss and no recorded scores.",
       "",
       p("  [ENTER] Return to menu","accent")]
@@ -80,9 +79,9 @@ def _flow(g,lane,p):
             pos=min(14,max(0,int(14*(g.tick-f.start)/max(1,f.due-f.start))))
             cells[pos]="*" if cells[pos]=="." else "+"
     status=g.lane_state(lane)
-    c="bad" if status=="DOWN" else "warn" if status in ("BUSY","SLOW") else "good"
+    c="bad" if status=="DOWN" else "warn" if status in ("BUSY","SLOW","ISOLATED") else "good"
     return " ".join((p(" [HUB]","muted"), p("".join(cells),"info"),
-                    p(f"> {lane.value:<8} [{status:<6}]",c)))
+                    p(f"> {lane.value:<8} [{status:<8}]",c)))
 
 def _clock(seconds):
     minutes, seconds = divmod(seconds, 60)
@@ -93,8 +92,8 @@ def _game_controls(g, paused, demo, p):
     gameplay = [
         "[1] Instant", "[2] Standard", "[3] Review", "[4] Reject",
         "Policy: repeat > risk > urgent", "[UP/DOWN] or [W/S] Select",
-        ("[X] Finish demo" if demo else "[X] Finish and save") if g.mode == "survival" else "",
-        "",
+        ("[X] Finish demo" if demo else "[X] Finish and save") if g.mode == "survival" else "[B] Breaker  [E] DLQ  [V] Liquidity",
+        "[B] Breaker  [E] DLQ  [V] Liquidity" if g.mode == "survival" else "",
     ]
     menu = [
         "[C] Check status", "[R] Retry payment", "[F] Gateway backup",
@@ -130,7 +129,7 @@ def game_screen(g,paused,theme,color,demo=False,rows=MIN_ROWS):
     lines += [
       p(f" SCORE {g.score:06d}  COMBO x{g.combo:<3}  ACCURACY {g.accuracy:5.1f}%","info")
        + "    "+p(f"INTEGRITY {health}","good" if g.health>2 else "bad"),
-      f" CREDITS {g.budget:>5}  QUEUE {len(g.queue):>2}/{g.queue_limit:<2}  IN FLIGHT {g.in_transit:<2}  AVG {g.avg_latency:4.1f}s",
+      f" CREDITS {g.budget:>5}  QUEUE {len(g.queue):>2}/{g.queue_limit:<2}  FLIGHT {g.in_transit:<2}  AVG {g.avg_latency:4.1f}s  LIQ {g.liquidity:>3}%  DLQ {len(g.dlq)}",
       p(" NETWORK","info")+"    MOBILE / WEB / ATM / API -> PAYMENT HUB",
       *[_flow(g,lane,p) for lane in LANES],
     ]
@@ -148,13 +147,20 @@ def game_screen(g,paused,theme,color,demo=False,rows=MIN_ROWS):
         ttl=max(0,(tx.deadline-g.tick+TICKS-1)//TICKS)
         state=tx.state
         row=f" {'>' if i==g.selection else ' '}  {tx.reference:<6}  {tx.source:<3} {tx.cents/100:>12,.2f}    {'URGENT' if tx.urgent else 'REGULAR':<7}   {'YES' if tx.risk else '-':<3}   {'YES' if tx.duplicate else '-':<3}    {state:<7}    {ttl:>2}s"
-        lines.append(p(row,"bad" if ttl<=3 else "warn" if state in ("UNKNOWN","RETRY") else "accent" if i==g.selection else "text"))
+        lines.append(p(row,"bad" if ttl<=3 else "warn" if state in ("UNKNOWN","RETRY","MISMATCH") else "accent" if i==g.selection else "text"))
     lines.append(f" Showing {start+1 if g.queue else 0}-{min(start+queue_rows,len(g.queue))} of {len(g.queue)}   Approved {g.approved} | Review {g.reviewed} | Reject {g.rejected}")
-    event = f" INCIDENT: {g.event.upper()}  {max(0,(g.event_until-g.tick+TICKS-1)//TICKS)}s"
+    incidents = g.active_incidents()
+    if incidents:
+        lead = incidents[0]
+        extra = f" (+{len(incidents)-1} active)" if len(incidents) > 1 else ""
+        prefix = "BOSS WAVE: " if g.boss_active else "INCIDENT: "
+        event = f" {prefix}{lead['event'].upper()} {lead['remaining_seconds']}s{extra}"
+    else:
+        event = ""
     normal = " INFRASTRUCTURE: NORMAL"
     if g.mode=="survival":
         normal = " SURVIVAL: X ends demo (no scores recorded)." if demo else " SURVIVAL: X ends run and saves your score."
-    lines.append(p(" PAUSED - press P to resume" if paused else event if g.event else normal,"warn" if paused or g.event else "good"))
+    lines.append(p(" PAUSED - press P to resume" if paused else event if incidents else normal,"warn" if paused or incidents else "good"))
     lines.append(p(" "+g.message[:74],g.message_type))
     return lines + ["-"*76] + _game_controls(g, paused, demo, p)
 
@@ -172,8 +178,11 @@ def upgrades(g,theme,color):
 
 def audit(g,theme,color):
     p=lambda t,c:paint(t,c,theme,color)
-    return [p(" AUDIT LOG / LAST 16 EVENTS / SIMULATION PAUSED","accent"),"-"*76,
-      *[p(f" {t/10:6.1f}s {kind.upper():<5} {msg[:60]}",kind) for t,kind,msg in g.log[:16]],
+    rep = g.shift_report()
+    summary = f" GRADE {rep['grade']} | AVAIL {g.availability:5.1f}% | BROKER {g.broker_status} | LIQ {g.liquidity}% | DLQ {len(g.dlq)}"
+    return [p(" AUDIT LOG & LIVE KPIs / SIMULATION PAUSED","accent"),"-"*76,
+      p(summary[:75], "info"),
+      *[p(f" {t/10:6.1f}s {kind.upper():<5} {msg[:60]}",kind) for t,kind,msg in g.log[:15]],
       "", " [ENTER / A / Q] Return to shift"]
 
 def achievements(profile,theme,color):

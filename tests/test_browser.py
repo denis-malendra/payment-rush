@@ -97,6 +97,65 @@ class BrowserSessionTests(unittest.TestCase):
         s.key("q")
         self.assertEqual(s.profile["stats"]["runs"], 0)
 
+    def test_structured_schema_v2_and_no_hidden_outcome_leak(self):
+        s = BrowserSession()
+        menu = self.frame(s)
+        self.assertEqual(menu["schema_version"], 2)
+        self.assertEqual(menu["view"]["mode"], "arcade")
+        s.key("enter")
+        g = s.g
+        g.start_event("timeout")
+        # Force an UNKNOWN payment and an in-flight payment
+        p = g.queue[0]
+        p.state, p.route_used, p.outcome_settled = "UNKNOWN", Route.STANDARD, True
+        g.spawn()
+        frame = self.frame(s)
+        self.assertEqual(frame["schema_version"], 2)
+        view = frame["view"]
+        self.assertIn("broker", view)
+        self.assertIn("liquidity", view)
+        self.assertIn("lanes", view)
+        self.assertIn("objectives", view)
+        for q in view["queue"]:
+            self.assertNotIn("outcome_settled", q)
+        for f in view["flights"]:
+            self.assertNotIn("unknown", f)
+            self.assertNotIn("outcome_settled", f)
+
+    def test_event_stream_drains_once_without_duplicates(self):
+        s = BrowserSession()
+        s.key("enter")
+        first = self.frame(s)
+        self.assertTrue(any(e["kind"] == "arrival" for e in first["events"]))
+        second = self.frame(s)
+        self.assertEqual(second["events"], [])
+
+    def test_select_payment_by_stable_id(self):
+        s = BrowserSession()
+        s.key("enter")
+        s.g.spawn()
+        s.g.spawn()
+        target = s.g.queue[-1]
+        self.assertTrue(s.select_payment(target.id))
+        self.assertEqual(s.g.selected.id, target.id)
+        self.assertFalse(s.select_payment(999999))
+
+    def test_browser_ops_keys_and_results_report(self):
+        s = BrowserSession()
+        s.key("enter")
+        s.g.start_event("gateway")
+        s.key("b")
+        self.assertIsNotNone(s.g.breaker_lane)
+        s.g.liquidity = 40
+        s.key("v")
+        self.assertEqual(s.g.liquidity, 100)
+        s.key("q")
+        res = self.frame(s)
+        self.assertEqual(res["state"], "results")
+        self.assertIn("report", res["view"])
+        self.assertIn("grade", res["view"]["report"])
+        self.assertEqual(len(res["view"]["table_rows"]), 10)
+
 
 if __name__ == "__main__":
     unittest.main()

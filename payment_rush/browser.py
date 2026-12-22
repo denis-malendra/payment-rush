@@ -1,10 +1,20 @@
-"""Nonblocking, in-memory browser adapter for the existing Python game and UI."""
+"""Nonblocking, in-memory browser adapter for the Python game engine and UI."""
 from datetime import datetime, timezone
 import json
-from .engine import DIFFICULTIES, MODES, UPGRADES
+from .engine import (
+    DIFFICULTIES,
+    LANES,
+    MISSIONS,
+    MISSION_OBJECTIVES,
+    MODES,
+    TICKS,
+    UPGRADES,
+)
 from .__main__ import ROUTES, make_game
-from .storage import fresh, record_run
+from .storage import ACHIEVEMENTS, fresh, record_run
 from . import ui
+
+SCHEMA_VERSION = 2
 
 
 def utc_day():
@@ -23,6 +33,13 @@ class BrowserSession:
         self.paused = False
         self.new = []
         self.save_status = ""
+        self._event_cursor = 0
+        self._session_events = []
+
+    def _push_session_event(self, kind, **data):
+        entry = {"seq": f"s-{len(self._session_events)+1}-{self.g.tick if self.g else 0}", "kind": kind}
+        entry.update(data)
+        self._session_events.append(entry)
 
     def start(self, replay=False):
         if replay:
@@ -32,9 +49,12 @@ class BrowserSession:
             self.day = self.session_day = utc_day()
             self.g = make_game(self.mode, self.diff, self.stage, None, {}, self.session_day)
         self.paused, self.state = False, "game"
+        self._event_cursor = 0
+        self._session_events = []
 
     def finish(self, abandoned=False):
         self.new = []
+        prev_unlocked = self.profile["career_unlocked"]
         if self.g.mode == "sandbox":
             self.save_status = "Practice: scores not recorded."
         elif abandoned:
@@ -42,6 +62,17 @@ class BrowserSession:
         else:
             self.new = record_run(self.profile, self.g, self.session_day)
             self.save_status = "Score recorded for this browser session."
+            for key in self.new:
+                title, desc = ACHIEVEMENTS[key]
+                self._push_session_event("achievement_unlocked", id=key, title=title, desc=desc)
+            if self.profile["career_unlocked"] > prev_unlocked:
+                stage = self.profile["career_unlocked"]
+                self._push_session_event(
+                    "mission_unlocked",
+                    stage=stage,
+                    title=MISSIONS[stage - 1][0],
+                    desc=MISSIONS[stage - 1][1],
+                )
         self.state = "results"
 
     def tick(self, dt):
@@ -49,6 +80,20 @@ class BrowserSession:
             self.g.advance(max(0, min(float(dt), .25)))
             if self.g.over:
                 self.finish()
+
+    def select_payment(self, payment_id):
+        """Select a queued payment directly by its stable integer ID."""
+        if self.state != "game" or self.paused or self.g is None:
+            return False
+        try:
+            target_id = int(payment_id)
+        except (TypeError, ValueError):
+            return False
+        for i, p in enumerate(self.g.queue):
+            if p.id == target_id:
+                self.g.selection = i
+                return True
+        return False
 
     def key(self, key):
         key = str(key).lower()
@@ -98,6 +143,12 @@ class BrowserSession:
                     self.g.retry()
                 elif key == "f":
                     self.g.failover()
+                elif key == "b":
+                    self.g.trip_breaker()
+                elif key == "e":
+                    self.g.recover_dlq()
+                elif key == "v":
+                    self.g.rebalance_liquidity()
                 if self.g.over:
                     self.finish()
         elif self.state == "shop":
@@ -116,8 +167,274 @@ class BrowserSession:
                     self.stage = min(self.profile["career_unlocked"], self.g.stage+1)
                 self.state = "menu"
 
+    def _drain_events(self):
+        out = []
+        if self.g is not None:
+            for ev in self.g.events:
+                if ev["seq"] > self._event_cursor:
+                    out.append(ev)
+                    self._event_cursor = ev["seq"]
+        if self._session_events:
+            out.extend(self._session_events)
+            self._session_events = []
+        return out
+
+    def _game_snapshot(self):
+        g = self.g
+        if g is None:
+            return None
+        selected = g.selected
+        lanes = {}
+        for lane in LANES:
+            st = g.lane_state(lane)
+            is_down = g._lane_down_active(lane)
+            breaker_rem = max(0, (g.breaker_until - g.tick + TICKS - 1) // TICKS) if g.breaker_lane == lane and g.breaker_until > g.tick else 0
+            lanes[lane.value] = {
+                "state": st,
+                "available": g.available(lane),
+                "cooldown_ticks": max(0, g.cooldowns[lane] - g.tick),
+                "is_down": is_down,
+                "via_backup": bool(is_down and g.failover_until > g.tick),
+                "isolated": st == "ISOLATED",
+                "breaker_remaining_seconds": breaker_rem,
+            }
+        # Never expose hidden outcome_settled or flight.unknown flags to the browser UI.
+        queue = []
+        for idx, tx in enumerate(g.queue):
+            rem_ticks = max(0, tx.deadline - g.tick)
+            total_sla = max(1, tx.deadline - tx.created)
+            queue.append({
+                "id": tx.id,
+                "reference": tx.reference,
+                "source": tx.source,
+                "cents": tx.cents,
+                "urgent": tx.urgent,
+                "risk": tx.risk,
+                "duplicate": tx.duplicate,
+                "state": tx.state,
+                "from_dlq": tx.from_dlq,
+                "created_tick": tx.created,
+                "deadline_tick": tx.deadline,
+                "remaining_ticks": rem_ticks,
+                "remaining_seconds": max(0, (rem_ticks + TICKS - 1) // TICKS),
+                "total_sla_ticks": total_sla,
+                "selected": idx == g.selection,
+                "check_until_tick": tx.check_until if tx.state in ("CHECK", "RECONCILE") else 0,
+            })
+        flights = [
+            {
+                "payment_id": f.payment.id,
+                "reference": f.payment.reference,
+                "source": f.payment.source,
+                "lane": f.lane.value,
+                "start_tick": f.start,
+                "due_tick": f.due,
+                "via_backup": f.via_backup,
+                "deadline_tick": f.payment.deadline,
+            }
+            for f in g.flights
+        ]
+        dlq_items = [
+            {
+                "id": item.payment.id,
+                "reference": item.payment.reference,
+                "source": item.payment.source,
+                "reason": item.reason,
+                "remaining_seconds": max(0, (item.expires - g.tick + TICKS - 1) // TICKS),
+            }
+            for item in g.dlq
+        ]
+        upgrades = []
+        for i, (name, base, desc) in enumerate(UPGRADES):
+            max_tier = 1 if i == 2 else 2
+            tier = g.upgrades[i]
+            cost = None if tier == max_tier else base * (tier + 1)
+            upgrades.append({
+                "index": i,
+                "key": str(i + 1),
+                "name": name,
+                "desc": desc,
+                "tier": tier,
+                "max_tier": max_tier,
+                "cost": cost,
+                "can_afford": cost is not None and g.budget >= cost,
+            })
+        can_failover = bool(g.down_lane and g.failover_until <= g.tick and g.budget >= g.failover_cost)
+        can_breaker = bool(
+            not (g.breaker_lane and g.breaker_until > g.tick)
+            and g.breaker_cooldown_until <= g.tick
+            and (
+                (g.down_lane and g._lane_down_active(g.down_lane) and g.failover_until <= g.tick)
+                or g.has_event("lag")
+                or g.has_event("timeout")
+            )
+        )
+        return {
+            "mode": g.mode,
+            "mode_name": ui.NAMES[g.mode],
+            "difficulty": g.difficulty,
+            "stage": g.stage,
+            "level": g.level,
+            "seed": g.seed,
+            "tick": g.tick,
+            "ticks_per_second": TICKS,
+            "remainder": round(g.remainder, 4),
+            "elapsed_seconds": g.tick // TICKS,
+            "remaining_ticks": g.remaining,
+            "remaining_seconds": None if g.remaining is None else (g.remaining + TICKS - 1) // TICKS,
+            "paused": self.paused,
+            "boss_active": g.boss_active,
+            "metrics": {
+                "score": g.score,
+                "combo": g.combo,
+                "best_combo": g.best_combo,
+                "accuracy": round(g.accuracy, 1),
+                "availability": round(g.availability, 1),
+                "health": g.health,
+                "max_health": g.max_health,
+                "budget": g.budget,
+                "queue_len": len(g.queue),
+                "queue_limit": g.queue_limit,
+                "in_transit": g.in_transit,
+                "avg_latency": round(g.avg_latency, 1),
+                "approved": g.approved,
+                "reviewed": g.reviewed,
+                "rejected": g.rejected,
+                "correct": g.correct,
+                "wrong": g.wrong,
+                "missed": g.missed,
+                "failover_cost": g.failover_cost,
+                "liquidity_rebalance_cost": g.liquidity_rebalance_cost,
+            },
+            "broker": {
+                "status": g.broker_status,
+                "utilization": g.broker_utilization,
+                "consumer_lag": round(g.broker_consumer_lag, 1),
+                "depth": len(g.queue) + len(g.flights),
+                "capacity": g.queue_limit + 4,
+                "dlq_count": len(g.dlq),
+                "dlq_items": dlq_items,
+            },
+            "liquidity": {
+                "value": g.liquidity,
+                "max": g.max_liquidity,
+                "status": g.liquidity_status,
+                "rebalance_cost": g.liquidity_rebalance_cost,
+            },
+            "lanes": lanes,
+            "incidents": g.active_incidents(),
+            "queue": queue,
+            "flights": flights,
+            "objectives": g.objectives_status(),
+            "message": {"text": g.message, "kind": g.message_type},
+            "upgrades": upgrades,
+            "audit_log": [
+                {"time_seconds": round(t / TICKS, 1), "kind": kind, "message": msg}
+                for t, kind, msg in g.log[:24]
+            ],
+            "controls": {
+                "can_route": bool(selected and selected.state == "NEW"),
+                "can_check": bool(selected and selected.state in ("UNKNOWN", "MISMATCH")),
+                "can_retry": bool(selected and selected.state == "RETRY"),
+                "can_failover": can_failover,
+                "can_breaker": can_breaker,
+                "can_dlq": bool(g.dlq and len(g.queue) < g.queue_limit),
+                "can_rebalance": bool(g.liquidity < 90 and g.budget >= g.liquidity_rebalance_cost),
+            },
+        }
+
+    def _view_payload(self):
+        state = self.state
+        if state == "menu":
+            return {
+                "mode": self.mode,
+                "difficulty": self.diff,
+                "effective_difficulty": "normal" if self.mode == "daily" else self.diff,
+                "stage": self.stage,
+                "career_unlocked": self.profile["career_unlocked"],
+                "career_completed": list(self.profile["career_completed"]),
+                "day": self.day,
+                "daily_best": self.profile["daily"].get(self.day, 0),
+                "theme": self.theme,
+                "themes": list(ui.THEMES),
+                "modes": [
+                    {"key": str(i + 1), "id": m, "name": ui.NAMES[m], "desc": ui.DESCS[m], "selected": m == self.mode}
+                    for i, m in enumerate(MODES)
+                ],
+                "missions": [
+                    {
+                        "stage": idx,
+                        "name": name,
+                        "desc": desc,
+                        "objective": MISSION_OBJECTIVES[idx]["summary"],
+                        "unlocked": idx <= self.profile["career_unlocked"],
+                        "completed": idx in self.profile["career_completed"],
+                        "selected": idx == self.stage,
+                    }
+                    for name, desc, idx in MISSIONS
+                ],
+                "achievements_unlocked": len(self.profile["achievements"]),
+                "achievements_total": len(ACHIEVEMENTS),
+                "runs": self.profile["stats"]["runs"],
+            }
+        if state in ("game", "shop", "audit", "gamehelp"):
+            return self._game_snapshot()
+        if state == "results":
+            g = self.g
+            title = "SHIFT COMPLETE" if g.won else "SHIFT ENDED / INTEGRITY LOST" if g.health == 0 else "RUN ENDED"
+            table_rows = [
+                ("Score", f"{g.score:,}", "Accuracy", f"{g.accuracy:.1f}%"),
+                ("Best combo", f"x{g.best_combo}", "Time", f"{g.time:.1f}s"),
+                ("Stage", str(g.level), "Integrity left", str(g.health)),
+                ("Approved", str(g.approved), "Correct", str(g.correct)),
+                ("Review", str(g.reviewed), "Wrong", str(g.wrong)),
+                ("Rejected", str(g.rejected), "Missed", str(g.missed)),
+                ("Unresolved", str(len(g.queue) + g.in_transit), "Processed value", f"{g.completed_value/100:,.2f} CR"),
+                ("Incidents resolved", str(g.recovered), "Checks", str(g.checked)),
+                ("Failovers", str(g.failovers), "Retries", str(g.retries)),
+                ("Upgrades", str(sum(g.upgrades)), "Seed", str(g.seed)),
+            ]
+            return {
+                "title": title,
+                "won": g.won,
+                "health": g.health,
+                "mode": g.mode,
+                "mode_name": ui.NAMES[g.mode],
+                "difficulty": g.difficulty,
+                "stage": g.stage,
+                "level": g.level,
+                "seed": g.seed,
+                "save_status": self.save_status,
+                "table_rows": table_rows,
+                "report": g.shift_report(),
+                "new_achievements": [
+                    {"id": k, "title": ACHIEVEMENTS[k][0], "desc": ACHIEVEMENTS[k][1]}
+                    for k in self.new
+                ],
+            }
+        if state == "achievements":
+            return {
+                "items": [
+                    {"id": k, "title": title, "desc": desc, "unlocked": k in self.profile["achievements"]}
+                    for k, (title, desc) in ACHIEVEMENTS.items()
+                ],
+                "runs": self.profile["stats"]["runs"],
+                "correct": self.profile["stats"]["correct"],
+            }
+        if state == "records":
+            keys = sorted(self.profile["best"], key=lambda k: self.profile["best"][k], reverse=True)
+            return {
+                "rows": [
+                    {"key": k, "label": k.replace(":", " / ").upper(), "score": self.profile["best"][k]}
+                    for k in keys[:15]
+                ],
+                "career_completed": len(self.profile["career_completed"]),
+                "career_unlocked": self.profile["career_unlocked"],
+            }
+        return {"return_to": "menu"}
+
     def frame(self):
-        """JSON wire format: rendered terminal lines and touch-friendly key actions."""
+        """Versioned JSON wire format: structured game state/events plus ASCII terminal lines."""
         state, theme, g = self.state, self.theme, self.g
         if state == "menu":
             self.day = utc_day()
@@ -133,7 +450,8 @@ class BrowserSession:
             actions = [("up","↑ Select",False),("down","↓ Select",False),
                        ("1","Instant",False),("2","Standard",False),("3","Review",False),
                        ("4","Reject",False),("c","Check",False),("r","Retry",False),
-                       ("f","Backup",False),("u","Shop",False),("a","Audit",False),
+                       ("f","Backup",False),("b","Breaker",False),("e","DLQ",False),
+                       ("v","Liquidity",False),("u","Shop",False),("a","Audit",False),
                        ("p","Resume" if self.paused else "Pause",False),("?","Help",False),
                        ("q","End shift",False)]
             if g.mode == "survival":
@@ -159,4 +477,13 @@ class BrowserSession:
                 lines = ui.records(self.profile, theme, True)
             actions = [("enter","Return to shift" if state in ("audit","gamehelp") else "Main menu",False)]
         lines = [line.replace("LOCAL PROFILE","BROWSER SESSION").replace("LOCAL ONLY","SESSION ONLY") for line in lines]
-        return json.dumps({"state":state,"lines":lines,"actions":actions})
+        return json.dumps({
+            "schema_version": SCHEMA_VERSION,
+            "state": state,
+            "theme": theme,
+            "paused": self.paused,
+            "lines": lines,
+            "actions": actions,
+            "view": self._view_payload(),
+            "events": self._drain_events(),
+        })

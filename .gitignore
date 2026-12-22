@@ -9,3 +9,4 @@ release-assets/
 *.pyz
 .coverage
 .pytest_cache/
+*.patch

@@ -144,6 +144,9 @@ def play(args,sandbox):
                         elif key=="c": g.check()
                         elif key=="r": g.retry()
                         elif key=="f": g.failover()
+                        elif key=="b": g.trip_breaker()
+                        elif key=="e": g.recover_dlq()
+                        elif key=="v": g.rebalance_liquidity()
                         if g.over:
                             finalize()
                             break
