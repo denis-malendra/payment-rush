@@ -2,6 +2,7 @@
 from .engine import Route, LANES, MODES, MISSIONS, UPGRADES
 from .storage import ACHIEVEMENTS
 import re
+from textwrap import wrap
 
 MIN_COLS, MIN_ROWS = 78, 25
 RESET = "\033[0m"
@@ -144,29 +145,73 @@ def achievements(profile,theme,color):
         for k,(title,desc) in ACHIEVEMENTS.items()],
       "",f" Runs: {profile['stats']['runs']}   Correct routes: {profile['stats']['correct']}"," [ENTER] Return to menu"]
 
+def _table(headers, rows, widths, p, right=(), highlighted=()):
+    """Render a compact ASCII table; align cells before applying ANSI colors."""
+    border = "+" + "+".join("-" * (width + 2) for width in widths) + "+"
+
+    def row_lines(values):
+        cells = [wrap(str(value), width) or [""] for value, width in zip(values, widths)]
+        for i in range(max(map(len, cells))):
+            fields = []
+            for j, (cell, width) in enumerate(zip(cells, widths)):
+                value = cell[i] if i < len(cell) else ""
+                fields.append(value.rjust(width) if j in right else value.ljust(width))
+            yield "| " + " | ".join(fields) + " |"
+
+    lines = [border, *[p(line, "info") for line in row_lines(headers)], border]
+    for i, row in enumerate(rows):
+        lines.extend(p(line, "accent") if i in highlighted else line for line in row_lines(row))
+    return lines + [border]
+
+
 def records(profile,theme,color):
     p=lambda t,c:paint(t,c,theme,color)
     keys=sorted(profile["best"], key=lambda k:profile["best"][k], reverse=True)
-    return [p(" PERSONAL RECORDS / LOCAL ONLY","accent"),"-"*76,
-        *[f" {k.replace(":", " / ").upper():<35} {profile['best'][k]:>10,}" for k in keys[:15]],
-        "  No records yet." if not keys else "",
+    rows = [(k.replace(":", " / ").upper(), f"{profile['best'][k]:,}") for k in keys[:15]]
+    if not rows:
+        rows = [("No records yet.", "-")]
+    return [p(" PERSONAL RECORDS / LOCAL ONLY","accent"),
+        *_table(("MODE / DIFFICULTY / MISSION", "BEST SCORE"), rows, (49, 18), p, right=(1,)),
+        "",
         f" Career cleared: {len(profile['career_completed'])}/8   Missions unlocked: {profile['career_unlocked']}",
         " [ENTER] Return to menu"]
+
 
 def results(g,new,save_status,theme,color,demo=False):
     p=lambda t,c:paint(t,c,theme,color)
     title="SHIFT COMPLETE" if g.won else "SHIFT ENDED / INTEGRITY LOST" if g.health==0 else "RUN ENDED"
-    return [p(" "+title,"good" if g.won else "warn"),"-"*76,
-      p(f" SCORE {g.score:,}      {g.accuracy:.1f}% accuracy     BEST COMBO x{g.best_combo}","accent"),
-      f" Time: {g.time:.1f}s     Integrity left: {g.health}     Stage: {g.level}",
-      f" Approved: {g.approved}    Review: {g.reviewed}     Rejected: {g.rejected}",
-      f" Correct: {g.correct}    Wrong: {g.wrong}    Missed: {g.missed}",
-      f" Unresolved at finish: {len(g.queue)+g.in_transit} (not counted as errors)",
-      f" Fictional processed value: {g.completed_value/100:,.2f} CR",
-      f" Incidents resolved: {g.recovered}   Checks: {g.checked}    Retries: {g.retries}",
-      f" Failovers: {g.failovers}    Upgrades: {sum(g.upgrades)}   Seed: {g.seed}",
-      "",p(" ACHIEVEMENTS UNLOCKED","info"),
-      *[p("  + "+ACHIEVEMENTS[k][0],"good") for k in new[:6]],
-      "  No new achievements." if not new else "",
-      "",save_status,
-      " [R] Replay seed   [ENTER] Main menu   [Q] Exit"]
+    rows = [
+        ("Score", f"{g.score:,}", "Accuracy", f"{g.accuracy:.1f}%"),
+        ("Best combo", f"x{g.best_combo}", "Time", f"{g.time:.1f}s"),
+        ("Stage", g.level, "Integrity left", g.health),
+        ("Approved", g.approved, "Correct", g.correct),
+        ("Review", g.reviewed, "Wrong", g.wrong),
+        ("Rejected", g.rejected, "Missed", g.missed),
+        ("Unresolved", len(g.queue)+g.in_transit, "Processed value", f"{g.completed_value/100:,.2f} CR"),
+        ("Incidents resolved", g.recovered, "Checks", g.checked),
+        ("Failovers", g.failovers, "Retries", g.retries),
+        ("Upgrades", sum(g.upgrades), "Seed", g.seed),
+    ]
+    lines = [
+        p(" "+title, "good" if g.won else "warn"),
+        *_table(("METRIC", "VALUE", "METRIC", "VALUE"), rows, (18, 13, 18, 14), p,
+                right=(1, 3), highlighted=(0, 1)),
+        " Unresolved at finish: not counted as errors. Processed value is fictional.",
+        "",
+        p(" ACHIEVEMENTS UNLOCKED", "info"),
+    ]
+    if new:
+        titles = ["+ " + ACHIEVEMENTS[k][0] for k in new]
+        # Two per row leave room for every achievement and the controls on 78x25.
+        achievement_rows = [
+            p("  " + f"{titles[i]:<34}" + (titles[i+1] if i+1 < len(titles) else ""), "good")
+            for i in range(0, len(titles), 2)
+        ]
+        available = max(0, MIN_ROWS - len(lines) - 2)
+        if len(achievement_rows) > available and available:
+            shown = (available - 1) * 2
+            achievement_rows = achievement_rows[:available-1] + [f"  + {len(titles)-shown} more (see Achievements)"]
+        lines.extend(achievement_rows[:available])
+    else:
+        lines.append("  No new achievements.")
+    return lines + [save_status, " [R] Replay seed   [ENTER] Main menu   [Q] Exit"]
