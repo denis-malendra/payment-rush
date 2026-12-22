@@ -1,12 +1,39 @@
 # Payment Rush
 
-A real-time banking arcade game for your terminal. Route fictional payments, survive service incidents, and keep the system running for a 90-second shift.
+**Keep the bank alive. Every payment counts.**
 
-No banking credentials, APIs, real money, telemetry or network access are used.
+A fast, original terminal arcade game inspired by payment operations. Route fictional transfers, race deadlines, resolve API timeouts, fail over services, and spend virtual credits on infrastructure. No banking knowledge required.
 
-## Quick start
+![License: MIT](https://img.shields.io/badge/license-MIT-green) ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue) ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
 
-Requires Python 3.10+ and an interactive terminal at least **78 columns by 25 rows**. No third-party packages are needed for gameplay.
+```text
+ PAYMENT RUSH   INCIDENT COMMANDER   STAGE 4/8      49s LEFT
+----------------------------------------------------------------------------
+ SCORE 004250  COMBO x14   ACCURACY 100.0%    INTEGRITY [#####]
+ CREDITS   804  QUEUE  4/8   IN FLIGHT 2   AVG  2.3s
+----------------------------------------------------------------------------
+ NETWORK    MOBILE / WEB / ATM / API -> PAYMENT HUB
+ [HUB] .....*......... > INSTANT  [OPEN  ]
+ [HUB] ............... > STANDARD [DOWN  ]
+ [HUB] ..........*.... > REVIEW   [OPEN  ]
+----------------------------------------------------------------------------
+ INCOMING PAYMENTS  /  UP-DOWN / W-S to select; * retry or check
+    REF     SRC    AMOUNT(CR)    PRIORITY  RISK  REPEAT   STATE     SLA
+ >  000045  API       2,400.00    URGENT    -     -      UNKNOWN    10s
+    000046  MOB         120.00    REGULAR   YES   -      NEW        12s
+    000047  WEB         501.10    REGULAR   -     YES    NEW         9s
+
+ INCIDENT: GATEWAY  4s
+ Standard gateway DOWN. F activates backup.
+ [1] Instant [2] Standard [3] Review [4] Reject
+ [C] Check [R] Retry [F] Backup [U] Shop [A] Log [P] Pause [?] Help [Q] Quit
+```
+
+Illustrative terminal layout; live lanes display moving ASCII packets.
+
+## Play now
+
+**From source:** Python 3.10+; no gameplay dependencies; no internet after download.
 
 ```sh
 git clone https://github.com/denis-malendra/payment-rush.git
@@ -14,76 +41,146 @@ cd payment-rush
 python -m payment_rush
 ```
 
-On macOS/Linux, use `python3` if `python` is unavailable. On Windows, `py -3 -m payment_rush` also works if the Python launcher is installed.
+On Windows use `py -3 -m payment_rush` if you have the Python launcher. On macOS/Linux use `python3 -m payment_rush` if `python` is unavailable.
 
-Optional installation into your Python environment:
+Optional Python package installation:
 
 ```sh
 python -m pip install .
 payment-rush
 ```
 
-The planned standalone packages are built by GitHub Actions for Windows, macOS and Linux. Once a build succeeds, download the corresponding executable from the workflow's artifacts and extract it before running. Only execute binaries you trust. No Python installation is needed for a successfully frozen executable.
+**Portable download:** after a successful release, run `python payment-rush.pyz` (or `py -3 payment-rush.pyz`).
 
-## How to play
+**Native executables:** when CI has published a release, see [Releases](https://github.com/denis-malendra/payment-rush/releases). Select the archive matching your OS and CPU.
 
-Every payment has a reference, amount in fictional credits (CR), priority, risk flag, repeated-reference flag and deadline.
-
-The rule order matters:
-
-| Key | Route | Rule |
+| OS | Asset suffix | Run after extraction |
 |---|---|---|
-| 4 | Reject | Repeated reference (even if urgent or risky) |
+| Windows x64 | `windows-x64.zip` | `.\payment-rush.exe` |
+| macOS Intel | `macos-intel.tar.gz` | `./payment-rush` |
+| macOS Apple Silicon | `macos-arm64.tar.gz` | `./payment-rush` |
+| Linux x64 | `linux-x64.tar.gz` | `./payment-rush` |
+| Linux ARM64 | `linux-arm64.tar.gz` | `./payment-rush` |
+
+The CI workflow creates these assets and SHA-256 files after tests. The packaged builds are not code-signed or notarized. If your OS blocks a binary, use the Python source or portable version instead of bypassing protection. Verify SHA-256 against the matching published file (e.g. `Get-FileHash .\asset.zip -Algorithm SHA256` in PowerShell, `shasum -a 256 asset.tar.gz` on macOS, or `sha256sum asset.tar.gz` on Linux).
+
+Requires a modern ANSI-capable interactive terminal of at least **78 columns × 25 rows**. PowerShell ISE and redirected output are not supported. An undersized screen pauses the simulation. Native Windows and macOS interactive behavior must be checked before stamping the first stable release.
+
+## How to play in one minute
+
+Select a mode and press Enter. Arrow keys or W/S select the payment; apply the **first matching rule**:
+
+| Key | Action | Rule |
+|---|---|---|
+| 4 | Reject | Repeated reference overrides every other flag |
 | 3 | Review | Risk alert |
 | 1 | Instant | Urgent payment |
-| 2 | Standard | Everything else |
+| 2 | Standard | Regular payment |
 
-Select a difficulty using 1–3 from the menu and press Enter to begin.
+A correct action sends a payment through an animated processing lane. The payment must complete before its SLA expires. Review and reject are scored as correct disposition but do not count as settled value.
 
-- **Up / Down**, **W / S** — select a payment in the queue.
-- **1–4** — send it to the correct channel.
-- **P** — pause/resume.
-- **Q** — abandon the active shift and return to menu; quit from menu/results.
-- **R** — retry from results.
+| Key | Meaning |
+|---|---|
+| C | Check an UNKNOWN payment |
+| R | Retry only a confirmed NOT SETTLED payment |
+| F | Activate backup for a failed gateway |
+| U | Shop (pauses the simulation) |
+| A | Recent audit log (pauses the simulation) |
+| P | Pause/resume |
+| ? | In-shift guide |
+| X | End a Survival run and record your score |
+| Q | Abandon a shift to menu; exit from menu/results |
 
-Correct routing earns 100 points plus speed and combo bonuses. An incorrect route, expired payment or overflow costs one integrity point and 25 score points (minimum zero); it resets your combo. Each processing channel has a brief cooldown. Incidents temporarily take channels offline: switch to another transaction and wait for recovery.
+**Never retry an UNKNOWN payment.** Once its status check finishes, a settled payment completes without a repeat submission; an unsettled payment moves to RETRY and uses the same reference. This simplified game mechanic teaches the idea of idempotency, not a real payment retry policy.
 
-Four difficulty stages run during the shift; arrival frequency increases and deadlines tighten. Exhaust integrity and the shift ends early. Reach 90 seconds with integrity remaining to complete the shift. Remaining queue items at shift end are not counted as errors. Completed and failed shifts record local best scores by difficulty; abandoned shifts do not.
+## Six modes
 
-## CLI options
+| Mode | Goal |
+|---|---|
+| Arcade | 90 seconds of increasing traffic and incidents |
+| Career | Eight 60-second missions; complete one to unlock the next |
+| Survival | Endless escalating pressure; end with X or exhaust integrity |
+| Incident Commander | More frequent and unpredictable incidents |
+| Daily Challenge | UTC-day seed, fixed normal difficulty, local daily best |
+| Sandbox | Unlimited practice; no integrity losses, no recorded scores |
+
+In Career, use J/K to choose an unlocked mission. Press D to cycle difficulty (Daily Challenge is always normal). Three difficulty choices adjust arrivals, deadlines, and integrity. Press T to switch palette (Classic, Matrix, Amber, Ice). Press A for achievements or L for personal records from the main menu.
+
+### Career progression
+
+1. Junior Operator — regular and urgent payments.
+2. Payment Specialist — faster traffic and decision rules.
+3. Fraud Analyst — reject repeat references and review suspicious flags.
+4. Integration Engineer — API timeouts and unknown outcomes.
+5. System Analyst — consumer lag and transaction surges.
+6. Incident Commander — gateway and database failures.
+7. Payment Architect — settlement congestion, clean audits, upgrade strategy.
+8. CTO — all events, peak load.
+
+### Upgrades and scoring
+
+Successful dispositions give 100 points, a remaining-SLA bonus, a combo bonus and 24 virtual credits. An error/expired/overflowed payment loses 35 points (floored at zero), one integrity point, and the combo. The Sandbox preserves integrity; it still displays mistakes.
+
+Credits purchase two tiers of processing speed, queue size or observability, and one backup tier. A failover costs 35 credits unless backup capacity is purchased. Clean audit incidents award a bonus. Unresolved payments at a timed shift's finish are displayed separately, not silently counted as successful. This is intentionally a forgiving arcade boundary.
+
+### Incidents
+
+| Event | Simulation |
+|---|---|
+| Gateway / review datastore failure | One lane is down; F activates backup |
+| API acknowledgement loss | C checks status, R retries only if confirmed safe |
+| Traffic surge | Faster arrival intervals |
+| Consumer lag | Slower standard lane |
+| Settlement liquidity constraint | Longer standard processing |
+| Audit wave | Bonus for no errors or misses during the audit |
+
+Actions are simulated locally. No real credentials, payment data, banking connections, telemetry, or money are involved.
+
+## CLI and custom challenges
 
 ```sh
-python -m payment_rush --difficulty hard
-python -m payment_rush --seed 42
+python -m payment_rush --mode incident --difficulty hard
+python -m payment_rush --demo --seed 42
+python -m payment_rush --headless-demo --mode career --stage 8 --seed 42
+python -m payment_rush --theme matrix
 python -m payment_rush --no-color
+python -m payment_rush --mode sandbox --scenario scenarios/incident-drill.json
 python -m payment_rush --version
 ```
 
-The game requires modern ANSI-capable terminals. Windows Terminal (PowerShell or CMD), Terminal.app on macOS and standard Linux terminals are intended targets. PowerShell ISE and redirected output are not supported. The simulation pauses automatically if the terminal is resized below the minimum.
+`--demo` is visual autoplay and does not record scores. `--headless-demo` is a fast non-interactive JSON smoke run; Survival/Sandbox previews stop after 90 virtual seconds. `--seed` repeats the deterministic sequence (Daily ignores it). Arrival/event RNGs are separate from payment status outcomes. Decisions still change the state of a run.
 
-Best scores are stored under the local application data directory on Windows or `$XDG_DATA_HOME/payment-rush/scores.json` (default `~/.local/share/payment-rush/scores.json`) on macOS/Linux. Override the directory with `PAYMENT_RUSH_DATA_DIR`.
+Custom scenario JSON (Sandbox only):
+
+```json
+{"interval_ticks": 18, "incidents": true, "events": ["timeout", "gateway"]}
+```
+
+Ten ticks = one second; interval must be 8–100. Valid events: gateway, timeout, surge, lag, database, liquidity, audit. Sample files are in `scenarios/`.
+
+## Profile and privacy
+
+Records, career progress, achievements and selected theme are saved locally in `profile.json`. v0.1 scores migrate automatically into the new Arcade records. Set `PAYMENT_RUSH_DATA_DIR` to choose another folder. Default: Windows `%LOCALAPPDATA%/payment-rush`; macOS/Linux `$XDG_DATA_HOME/payment-rush` or `~/.local/share/payment-rush`.
+
+No online service, network calls, accounts or telemetry are needed. Online leaderboard and multiplayer are intentionally not part of v1.0.
 
 ## Development
 
 ```sh
 python -m unittest discover -s tests -v
+python scripts/build_portable.py
+python dist/payment-rush.pyz --headless-demo --seed 42
+
+# Native executable on the current operating system:
+python -m pip install -r requirements-build.txt
+python -m PyInstaller --clean --noconfirm --onefile --name payment-rush run_game.py
 ```
 
-- `engine.py`: deterministic simulation, routing, incidents and scoring.
-- `terminal.py`: cross-platform keyboard input, resizing and ANSI output.
-- `ui.py`: menus, dashboard and results.
-- `storage.py`: local best scores.
+The Python source is dependency-free at runtime. PyInstaller is only a build dependency.
 
-This is an original game inspired by payment-processing concepts, not a financial system, a real payment processor or a compliance training product. Rules are intentionally simplified for entertainment.
+- [Game architecture and design](docs/DESIGN.md)
+- [Release and acceptance checklist](docs/RELEASE_CHECKLIST.md)
+- [Contributing](CONTRIBUTING.md)
+- [Changelog](CHANGELOG.md)
 
-## Roadmap
-
-- [x] Offline single-player gameplay
-- [x] Three difficulty levels, four escalating shift stages
-- [x] Local high scores and no-color mode
-- [x] Deterministic seeds and automated tests
-- [ ] Validate standalone builds across all three operating systems
-- [ ] Daily challenges and more event types
-- [ ] Optional online leaderboard
-
-Licensed under MIT.
+MIT licensed. The project is entertainment inspired by banking/IT concepts, not financial software or professional training.

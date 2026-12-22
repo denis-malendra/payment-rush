@@ -1,0 +1,5 @@
+{
+  "interval_ticks": 18,
+  "incidents": true,
+  "events": ["timeout", "gateway", "database", "lag", "surge"]
+}
