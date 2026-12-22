@@ -41,6 +41,17 @@ Illustrative terminal layout; live lanes display moving ASCII packets.
 
 ## Play now
 
+| Play online | Play in terminal |
+|---|---|
+| [Open browser game](https://denis-malendra.github.io/payment-rush/#online) | [PowerShell launcher](https://denis-malendra.github.io/payment-rush/#terminal) or [GitHub Releases](https://github.com/denis-malendra/payment-rush/releases) |
+| No Python or install. Keyboard and on-screen controls. | Original standalone terminal game; use Python 3.10+ for the portable launcher or a native release. |
+
+The browser and PowerShell links become available after GitHub Pages is enabled and deployed. Online play runs the **same Python simulation** via Pyodide in the browser, with all six game modes and session-only records, achievements and career progress. There is no game server, login, telemetry, browser profile file or install. The browser fetches the game and pinned Python runtime assets (the runtime from jsDelivr) and may cache these like any website. Closing or refreshing the tab resets online progress.
+
+The PowerShell launcher downloads the same portable game and verifies its SHA-256 against the deployed checksum before running it. It cleans up the temporary package afterward; the original terminal game still retains its usual local profile. No remote scripts are piped into PowerShell.
+
+### Local / terminal play
+
 **From source:** Python 3.10+; no gameplay dependencies; no internet after download.
 
 ```sh
@@ -172,7 +183,20 @@ Ten ticks = one second; interval must be 8–100. Valid events: gateway, timeout
 
 Records, career progress, achievements and selected theme are saved locally in `profile.json`. v0.1 scores migrate automatically into the new Arcade records. Set `PAYMENT_RUSH_DATA_DIR` to choose another folder. Default: Windows `%LOCALAPPDATA%/payment-rush`; macOS/Linux `$XDG_DATA_HOME/payment-rush` or `~/.local/share/payment-rush`.
 
-No online service, network calls, accounts or telemetry are needed. Online leaderboard and multiplayer are intentionally not part of v1.0.
+The standalone terminal edition needs no online service, network calls, account or telemetry. The browser edition needs internet to initially load its static assets and keeps its profile only in memory. Online leaderboard and multiplayer are not included.
+
+## Browser development and deployment
+
+The website is built from the same package as the terminal edition:
+
+```sh
+python scripts/build_web.py
+python -m http.server 8000 --directory dist/web
+```
+
+Open http://localhost:8000. Pyodide is loaded only when opening Play Online.
+
+To publish: in the GitHub repository select Settings → Pages → Build and deployment → Source: GitHub Actions. Run the **Build and deploy browser game** workflow on main (or merge a change into main after enabling Pages). The default project URL is https://denis-malendra.github.io/payment-rush/. The workflow tests the Python game, builds the browser assets and portable archive, and deploys a static Pages artifact.
 
 ## Development
 
