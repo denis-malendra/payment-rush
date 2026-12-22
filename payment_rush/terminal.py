@@ -1,0 +1,109 @@
+"""ANSI rendering + nonblocking keyboard input on Windows and POSIX."""
+import os
+import shutil
+import sys
+import time
+
+ESC = "\033"
+CLEAR = ESC + "[H" + ESC + "[2J"
+
+
+class Terminal:
+    def __init__(self):
+        self.buffer = b""
+        self.escape_since = None
+        self.original = None
+
+    def __enter__(self):
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            raise RuntimeError("An interactive terminal is required.")
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+            self.kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            self.kernel.GetStdHandle.argtypes = [wintypes.DWORD]
+            self.kernel.GetStdHandle.restype = wintypes.HANDLE
+            self.kernel.GetConsoleMode.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+            self.kernel.SetConsoleMode.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+            self.handle = self.kernel.GetStdHandle(-11 & 0xFFFFFFFF)
+            mode = wintypes.DWORD()
+            if not self.kernel.GetConsoleMode(self.handle, ctypes.byref(mode)):
+                raise RuntimeError("Could not read Windows console mode.")
+            self.original = mode.value
+            if not self.kernel.SetConsoleMode(self.handle, mode.value | 0x0004 | 0x0001):
+                raise RuntimeError("ANSI output unavailable; try Windows Terminal.")
+        else:
+            import termios
+            import tty
+            self.fd = sys.stdin.fileno()
+            self.original = termios.tcgetattr(self.fd)
+            tty.setcbreak(self.fd)
+        sys.stdout.write(ESC + "[?1049h" + ESC + "[?25l")
+        sys.stdout.flush()
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            sys.stdout.write(ESC + "[0m" + ESC + "[?25h" + ESC + "[?1049l")
+            sys.stdout.flush()
+        finally:
+            if os.name == "nt":
+                self.kernel.SetConsoleMode(self.handle, self.original)
+            else:
+                import termios
+                termios.tcsetattr(self.fd, termios.TCSADRAIN, self.original)
+
+    @staticmethod
+    def size():
+        return shutil.get_terminal_size((80, 24))
+
+    def draw(self, lines):
+        # Rewrite the visible screen without clearing between frames.
+        size = self.size()
+        frame = [CLEAR if getattr(self, "last_size", None) != size else ESC + "[H"]
+        for i, line in enumerate(lines[:size.lines]):
+            frame.extend((line, ESC + "[0m" + ESC + "[K"))
+            if i < size.lines - 1:
+                frame.append("\r\n")
+        frame.append(ESC + "[J")
+        sys.stdout.write("".join(frame))
+        sys.stdout.flush()
+        self.last_size = size
+
+    def keys(self):
+        if os.name == "nt":
+            import msvcrt
+            keys = []
+            while msvcrt.kbhit():
+                c = msvcrt.getwch()
+                if c in ("\x00", "\xe0"):
+                    c = {"H": "up", "P": "down"}.get(msvcrt.getwch(), "")
+                keys.append(c.lower())
+            return keys
+        import select
+        while select.select([self.fd], [], [], 0)[0]:
+            data = os.read(self.fd, 128)
+            if not data:
+                raise EOFError
+            self.buffer += data
+        keys = []
+        while self.buffer:
+            if self.buffer.startswith(b"\x1b[A"):
+                keys.append("up")
+                self.buffer = self.buffer[3:]
+            elif self.buffer.startswith(b"\x1b[B"):
+                keys.append("down")
+                self.buffer = self.buffer[3:]
+            elif self.buffer.startswith(b"\x1b"):
+                if self.escape_since is None:
+                    self.escape_since = time.monotonic()
+                if self.buffer in (b"\x1b", b"\x1b[") and time.monotonic() - self.escape_since < 0.05:
+                    break
+                self.buffer = self.buffer[1:]
+                self.escape_since = None
+                keys.append("\x1b")
+            else:
+                keys.append(chr(self.buffer[0]).lower())
+                self.buffer = self.buffer[1:]
+                self.escape_since = None
+        return keys
