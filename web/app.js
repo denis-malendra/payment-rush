@@ -1121,7 +1121,8 @@ function renderResultsView(v) {
 
 function renderAchievementsView(v) {
   showView("achievements");
-  byId("ach-stats").textContent = `Session runs: ${v.runs} · Correct routes: ${v.correct}`;
+  const scope = v.persistence_enabled ? "Saved locally in this browser" : "Saving paused (session only)";
+  byId("ach-stats").textContent = `Finished runs: ${v.runs} · Correct routes: ${v.correct} · ${scope}`;
   const grid = byId("ach-grid");
   grid.replaceChildren();
   v.items.forEach(item => {
@@ -1132,6 +1133,22 @@ function renderAchievementsView(v) {
     const small = document.createElement("small");
     small.textContent = item.desc;
     card.append(strong, small);
+    if (item.progress) {
+      const prog = document.createElement("div");
+      prog.className = "ach-progress";
+      const track = document.createElement("div");
+      track.className = "ach-progress-track";
+      const fill = document.createElement("div");
+      fill.className = "ach-progress-fill";
+      const pct = Math.min(100, Math.round((item.progress.current / Math.max(1, item.progress.target)) * 100));
+      fill.style.width = `${pct}%`;
+      track.append(fill);
+      const label = document.createElement("span");
+      label.className = "ach-progress-label";
+      label.textContent = `${item.progress.current}/${item.progress.target}`;
+      prog.append(track, label);
+      card.append(prog);
+    }
     grid.append(card);
   });
 }

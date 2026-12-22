@@ -11,7 +11,7 @@ from .engine import (
     UPGRADES,
 )
 from .__main__ import ROUTES, make_game
-from .storage import ACHIEVEMENTS, fresh, record_run, validate_profile
+from .storage import ACHIEVEMENTS, achievement_progress, fresh, record_run, validate_profile
 from . import ui
 
 SCHEMA_VERSION = 2
@@ -452,11 +452,19 @@ class BrowserSession:
                 ],
             }
         if state == "achievements":
+            progress = achievement_progress(self.profile)
             return {
                 "items": [
-                    {"id": k, "title": title, "desc": desc, "unlocked": k in self.profile["achievements"]}
+                    {
+                        "id": k,
+                        "title": title,
+                        "desc": desc,
+                        "unlocked": k in self.profile["achievements"],
+                        "progress": progress[k],
+                    }
                     for k, (title, desc) in ACHIEVEMENTS.items()
                 ],
+                "persistence_enabled": self.persistence_enabled,
                 "runs": self.profile["stats"]["runs"],
                 "correct": self.profile["stats"]["correct"],
             }

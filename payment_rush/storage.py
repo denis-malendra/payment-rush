@@ -217,3 +217,25 @@ def record_run(profile, g, day=None, timestamp=None):
     new = [k for k, yes in checks.items() if yes and k not in profile["achievements"]]
     profile["achievements"].extend(new)
     return new
+
+
+def achievement_progress(profile):
+    """Return dynamic progress counters for cumulative achievements."""
+    stats = profile.get("stats", {})
+    career_done = len(set(profile.get("career_completed", [])))
+    unlocked = set(profile.get("achievements", []))
+    cumulative = {
+        "fraud": (stats.get("risk", 0), 25),
+        "firefighter": (stats.get("failovers", 0), 5),
+        "safe_retry": (stats.get("retries", 0), 5),
+        "cto": (career_done, 8),
+    }
+    out = {}
+    for key in ACHIEVEMENTS:
+        if key in cumulative:
+            cur, target = cumulative[key]
+            cur = target if key in unlocked else min(cur, target)
+            out[key] = {"current": cur, "target": target}
+        else:
+            out[key] = None
+    return out
