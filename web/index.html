@@ -13,8 +13,8 @@
   <meta property="og:image:width" content="1672">
   <meta property="og:image:height" content="941">
   <meta property="og:image:alt" content="Retro Payment Rush arcade cover with a payment hub, operator and failing gateway.">
-  <link rel="stylesheet" href="style.css">
-  <script defer src="app.js"></script>
+  <link rel="stylesheet" href="style.css?v=2">
+  <script defer src="app.js?v=2"></script>
 </head>
 <body>
   <main>
@@ -22,10 +22,9 @@
       <a class="brand" href="./">PAYMENT<span>RUSH</span></a>
       <a href="https://github.com/denis-malendra/payment-rush">Source on GitHub ↗</a>
     </header>
-    <section class="intro" aria-labelledby="cover-title">
-      <h1 class="visually-hidden" id="cover-title">Payment Rush</h1>
+    <section class="intro" aria-label="Payment Rush">
       <img class="cover" src="cover.png" width="1672" height="941" fetchpriority="high"
-        alt="Keep the bank alive. Every payment counts. Retro arcade artwork depicting a payment operations hub, a failing gateway and a countdown.">
+        alt="Payment Rush — Keep the bank alive. Every payment counts. Retro arcade artwork depicting a payment operations hub, a failing gateway and a countdown.">
     </section>
     <nav class="choices" aria-label="Choose how to play">
       <button id="online" class="choice primary" type="button"><strong>▶ Play Online</strong><small>In your browser · No installation</small></button>
@@ -41,8 +40,10 @@
       <h2>Play in Terminal</h2>
       <p>With Python 3.10+ already installed, paste this command into PowerShell. It downloads the portable game into a temporary directory, starts it, and removes that package when you exit. You can review the command before running it.</p>
       <pre id="powershell" class="command"></pre>
-      <button id="copy-command" type="button">Copy PowerShell command</button>
-      <span id="copy-status" role="status"></span>
+      <div class="copy-row">
+        <button id="copy-command" type="button">Copy PowerShell command</button>
+        <span id="copy-status" role="status"></span>
+      </div>
       <p>Don't have Python? Download a native build for Windows, macOS or Linux when available.</p>
       <a class="link-button" href="https://github.com/denis-malendra/payment-rush/releases">GitHub Releases ↗</a>
       <p class="note">Native builds may be unsigned. Follow the repository's checksum and platform guidance. Played locally, the game stores its normal personal profile on your device.</p>
