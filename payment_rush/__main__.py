@@ -66,11 +66,13 @@ def play(args,sandbox):
     if demo:
         g=make_game(mode,diff,args.stage,args.seed,sandbox,day)
         state="game"
-    def finalize():
+    def finalize(abandoned=False):
         nonlocal state,new,save_status
         new=[]
         if demo or g.mode=="sandbox":
             save_status="Practice/demo: scores not recorded."
+        elif abandoned:
+            save_status="Shift ended early. Score not recorded."
         else:
             new=record_run(profile,g,session_day)
             save_status="Local profile saved." if save_profile(profile) else "Profile could not be saved."
@@ -125,12 +127,14 @@ def play(args,sandbox):
                     if key in ("\r","\n","q","\x1b"): state="menu"
                 elif state=="game":
                     if key=="q":
-                        state="menu"
+                        g.ended=True
+                        finalize(abandoned=True)
+                        break
                     elif key=="p": paused=not paused
                     elif key=="u" and not demo: state="shop"
                     elif key=="a": state="audit"
                     elif key=="?": state="gamehelp"
-                    elif key=="x" and g.mode=="survival" and not demo:
+                    elif key=="x" and g.mode=="survival":
                         if g.end_survival(): finalize()
                         break
                     elif not paused and not demo:
@@ -164,7 +168,7 @@ def play(args,sandbox):
             elif state=="achievements": lines=ui.achievements(profile,theme,color)
             elif state=="records": lines=ui.records(profile,theme,color)
             elif state=="gamehelp": lines=ui.help_screen(theme,color)[:-1]+[" [ENTER] Return to shift"]
-            elif state=="game": lines=ui.game_screen(g,paused,theme,color,demo)
+            elif state=="game": lines=ui.game_screen(g,paused,theme,color,demo,rows=size.lines)
             elif state=="shop": lines=ui.upgrades(g,theme,color)
             elif state=="audit": lines=ui.audit(g,theme,color)
             else: lines=ui.results(g,new,save_status,theme,color,demo)

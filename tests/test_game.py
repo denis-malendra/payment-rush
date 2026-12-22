@@ -1,11 +1,13 @@
 import json
+import os
 import random
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from payment_rush.engine import Game, Payment, Route, MODES, DIFFICULTIES, EVENTS
 from payment_rush.storage import fresh, load_profile, save_profile, record_run
-from payment_rush.__main__ import daily_seed, read_scenario, make_game
+from payment_rush.__main__ import daily_seed, read_scenario, make_game, main
 from payment_rush import ui
 
 def payment(id=1,urgent=False,risk=False,duplicate=False,deadline=200,ref=None):
@@ -410,3 +412,115 @@ class UITests(unittest.TestCase):
         self.assertLessEqual(len(lines),ui.MIN_ROWS)
         self.assertLess(max(map(len,lines)),ui.MIN_COLS)
         self.assertIn("[ENTER] Return to menu",lines[-1])
+
+
+    def test_game_clock_for_timed_and_endless_modes(self):
+        for mode, seconds in (("arcade",90),("career",60),("incident",90),("daily",90)):
+            g=Game(mode,seed=1)
+            self.assertIn(f"TIME LEFT {seconds//60:02d}:{seconds%60:02d}",
+                          ui.game_screen(g,False,"classic",False)[0])
+            g.advance(2)
+            self.assertIn(f"TIME LEFT {(seconds-2)//60:02d}:{(seconds-2)%60:02d}",
+                          ui.game_screen(g,True,"classic",False)[0])
+            g.tick=g.duration
+            self.assertIn("TIME LEFT 00:00",ui.game_screen(g,False,"classic",False)[0])
+        for mode in ("survival","sandbox"):
+            g=Game(mode,seed=1)
+            g.tick=653
+            self.assertIsNone(g.remaining)
+            self.assertIn("ELAPSED 01:05",ui.game_screen(g,False,"classic",False)[0])
+
+    def test_game_controls_vertical_and_responsive_queue(self):
+        g=Game("survival",seed=1)
+        g.budget=9999
+        g.upgrade(1)
+        g.upgrade(1)
+        for _ in range(13): g.spawn()
+        g.selection=10
+        for height in range(ui.MIN_ROWS,33):
+            for demo in (False,True):
+                for color in (False,True):
+                    lines=[ui.plain(line) for line in ui.game_screen(
+                        g,False,"classic",color,demo,rows=height)]
+                    self.assertLessEqual(len(lines),height)
+                    self.assertLess(max(map(len,lines)),ui.MIN_COLS)
+                    controls=lines[-9:]
+                    self.assertIn("GAMEPLAY",controls[0])
+                    self.assertIn("MENU",controls[0])
+                    for i,key in enumerate("1234",1):
+                        self.assertTrue(controls[i].lstrip().startswith(f"[{key}]"))
+                    for i,key in enumerate("CRFUAP?Q",1):
+                        self.assertTrue(controls[i][38:].lstrip().startswith(f"[{key}]"))
+                    self.assertIn("[X] Finish demo" if demo else "[X] Finish and save",controls[7])
+                    self.assertTrue(any(line.lstrip().startswith(">") and
+                                        g.selected.reference in line for line in lines))
+                    visible=min(6,height-22)
+                    self.assertEqual(sum(line.startswith((" >  ","    0")) for line in lines),visible)
+
+
+class ApplicationResultsTests(unittest.TestCase):
+    def run_application(self, args, keys, game=None):
+        """Exercise the real input/state loop without an OS-specific terminal."""
+        frames=[]
+        profile=fresh()
+        class FakeTerminal:
+            def __enter__(self): return self
+            def __exit__(self,*exc): pass
+            def size(self): return os.terminal_size((78,25))
+            def keys(self): return next(inputs)
+            def draw(self,lines): frames.append("\n".join(map(ui.plain,lines)))
+        inputs=iter(keys)
+        with patch("payment_rush.__main__.Terminal",FakeTerminal), \
+             patch("payment_rush.__main__.load_profile",return_value=profile), \
+             patch("payment_rush.__main__.save_profile",return_value=True) as saved, \
+             patch("payment_rush.__main__.time.sleep"):
+            if game is None:
+                self.assertEqual(main(["--no-color",*args]),0)
+            else:
+                with patch("payment_rush.__main__.make_game",return_value=game):
+                    self.assertEqual(main(["--no-color",*args]),0)
+            return frames,profile,saved.call_count
+
+    def assert_scoreboard(self,frames):
+        results=[frame for frame in frames if "SCOREBOARD" in frame]
+        self.assertTrue(results)
+        self.assertIn("| METRIC",results[-1])
+        self.assertIn("[ENTER] Main menu",results[-1])
+        return results[-1]
+
+    def test_quit_shows_unsaved_scoreboard_then_menu(self):
+        frames,profile,saves=self.run_application([], [["\r"],["q"],["\r"],["q"]])
+        self.assertIn("Score not recorded",self.assert_scoreboard(frames))
+        self.assertIn("SELECT MODE",frames[-1])
+        self.assertEqual(profile["best"],{})
+        self.assertEqual(saves,0)
+
+    def test_survival_finish_shows_and_saves_scoreboard(self):
+        frames,profile,saves=self.run_application(
+            ["--mode","survival"], [["\r"],["x"],["q"]])
+        self.assertIn("Local profile saved",self.assert_scoreboard(frames))
+        self.assertIn("survival:normal",profile["best"])
+        self.assertEqual(saves,1)
+
+    def test_survival_demo_finish_shows_scoreboard_without_save(self):
+        frames,profile,saves=self.run_application(
+            ["--mode","survival","--demo"], [[],["x"],["q"]])
+        self.assertIn("ELAPSED",frames[0])
+        self.assertIn("Practice/demo: scores not recorded",self.assert_scoreboard(frames))
+        self.assertEqual(profile["best"],{})
+        self.assertEqual(saves,0)
+
+    def test_sandbox_quit_shows_scoreboard_without_save(self):
+        frames,profile,saves=self.run_application(
+            ["--mode","sandbox"], [["\r"],["q"],["q"]])
+        self.assertIn("Practice/demo: scores not recorded",self.assert_scoreboard(frames))
+        self.assertEqual(profile["best"],{})
+        self.assertEqual(saves,0)
+
+    def test_timed_completion_shows_and_saves_scoreboard(self):
+        g=Game(seed=1)
+        g.tick=g.duration
+        frames,profile,saves=self.run_application([], [["\r"],[],["q"]],g)
+        self.assertIn("SHIFT COMPLETE",self.assert_scoreboard(frames))
+        self.assertIn("arcade:normal",profile["best"])
+        self.assertEqual(saves,1)

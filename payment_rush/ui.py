@@ -1,5 +1,5 @@
 """Compact, ASCII-safe terminal command centre, 78x25 minimum."""
-from .engine import Route, LANES, MODES, MISSIONS, UPGRADES
+from .engine import Route, LANES, MODES, MISSIONS, UPGRADES, TICKS
 from .storage import ACHIEVEMENTS
 import re
 from textwrap import wrap
@@ -67,7 +67,8 @@ def help_screen(theme,color):
       "  Never blindly retry an unknown payment. A successful outcome is final.",
       "  DOWN: F activates backup routing (costs credits).",
       "  U opens upgrades; buy faster processors, queue slots and monitoring.",
-      "  A opens the audit log; P pauses. Q returns to menu.",
+      "  A opens the audit log; P pauses. Q ends the run and shows results.",
+      "  X finishes Survival and records the score (except in demo).",
       "  Try Sandbox first: no integrity loss and no recorded scores.",
       "",
       p("  [ENTER] Return to menu","accent")]
@@ -83,42 +84,79 @@ def _flow(g,lane,p):
     return " ".join((p(" [HUB]","muted"), p("".join(cells),"info"),
                     p(f"> {lane.value:<8} [{status:<6}]",c)))
 
-def game_screen(g,paused,theme,color,demo=False):
+def _clock(seconds):
+    minutes, seconds = divmod(seconds, 60)
+    return f"{minutes:02d}:{seconds:02d}"
+
+def _game_controls(g, paused, demo, p):
+    """Two side-by-side vertical lists, with all actions visible at 78x25."""
+    gameplay = [
+        "[1] Instant", "[2] Standard", "[3] Review", "[4] Reject",
+        "Policy: repeat > risk > urgent", "[UP/DOWN] or [W/S] Select",
+        ("[X] Finish demo" if demo else "[X] Finish and save") if g.mode == "survival" else "",
+        "",
+    ]
+    menu = [
+        "[C] Check status", "[R] Retry payment", "[F] Gateway backup",
+        "[U] Infrastructure shop", "[A] Audit log",
+        "[P] Resume" if paused else "[P] Pause", "[?] Help", "[Q] End shift / results",
+    ]
+    width = 37
+    lines = [p(f" {'GAMEPLAY (AUTO)' if demo else 'GAMEPLAY':<{width}} MENU", "info")]
+    for i, (action, tool) in enumerate(zip(gameplay, menu)):
+        # Pad before coloring so the columns are aligned in every theme.
+        lines.append(p(f" {action:<{width}}", "muted" if demo and i < 6 else "text")
+                     + p(" " + tool, "muted" if demo and i < 4 else "text"))
+    return lines
+
+def game_screen(g,paused,theme,color,demo=False,rows=MIN_ROWS):
     p=lambda t,c:paint(t,c,theme,color)
-    remaining="ENDLESS" if g.remaining is None else f"{(g.remaining+9)//10:02d}s LEFT"
+    if g.remaining is None:
+        clock = "ELAPSED " + _clock(g.tick // TICKS)
+        clock_kind = "info"
+    else:
+        seconds = (g.remaining + TICKS - 1) // TICKS
+        clock = "TIME LEFT " + _clock(seconds)
+        clock_kind = "warn" if seconds <= 10 else "info"
     health="PRACTICE" if g.mode=="sandbox" else "["+bar(g.health,g.max_health,g.max_health)+"]"
+    # Small terminals retain the entire control panel and scroll the queue.
+    # Larger ones recover the six visible payment rows and divider spacing.
+    queue_rows = min(6, max(3, rows - 22))
     lines=[
       p(f" PAYMENT RUSH   {NAMES[g.mode].upper():<20} STAGE {g.level}/8", "accent")
-       + f"   {remaining:>11}" + (" DEMO" if demo else ""),
-      "-"*76,
+       + "   " + p(clock, clock_kind) + (" DEMO" if demo else ""),
+    ]
+    if rows >= 29: lines.append("-"*76)
+    lines += [
       p(f" SCORE {g.score:06d}  COMBO x{g.combo:<3}  ACCURACY {g.accuracy:5.1f}%","info")
        + "    "+p(f"INTEGRITY {health}","good" if g.health>2 else "bad"),
       f" CREDITS {g.budget:>5}  QUEUE {len(g.queue):>2}/{g.queue_limit:<2}  IN FLIGHT {g.in_transit:<2}  AVG {g.avg_latency:4.1f}s",
-      "-"*76,
       p(" NETWORK","info")+"    MOBILE / WEB / ATM / API -> PAYMENT HUB",
       *[_flow(g,lane,p) for lane in LANES],
-      "-"*76,
-      " INCOMING PAYMENTS  /  UP-DOWN / W-S to select; * retry or check",
+    ]
+    if rows >= 30: lines.append("-"*76)
+    lines += [
+      p(" INCOMING PAYMENTS","info")+"  /  UP-DOWN / W-S to select; * retry or check",
       "    REF     SRC    AMOUNT(CR)    PRIORITY  RISK  REPEAT   STATE     SLA",
     ]
-    start=max(0,min(g.selection-2,len(g.queue)-6))
-    for i in range(start,start+6):
+    start=max(0,min(g.selection-queue_rows//2,len(g.queue)-queue_rows))
+    for i in range(start,start+queue_rows):
         if i>=len(g.queue):
             lines.append("    -- queue clear --" if i==0 else "")
             continue
         tx=g.queue[i]
-        ttl=max(0,(tx.deadline-g.tick+9)//10)
+        ttl=max(0,(tx.deadline-g.tick+TICKS-1)//TICKS)
         state=tx.state
         row=f" {'>' if i==g.selection else ' '}  {tx.reference:<6}  {tx.source:<3} {tx.cents/100:>12,.2f}    {'URGENT' if tx.urgent else 'REGULAR':<7}   {'YES' if tx.risk else '-':<3}   {'YES' if tx.duplicate else '-':<3}    {state:<7}    {ttl:>2}s"
         lines.append(p(row,"bad" if ttl<=3 else "warn" if state in ("UNKNOWN","RETRY") else "accent" if i==g.selection else "text"))
-    lines.append(f" Showing {start+1 if g.queue else 0}-{min(start+6,len(g.queue))} of {len(g.queue)}   Approved {g.approved} | Review {g.reviewed} | Reject {g.rejected}")
-    event = f" INCIDENT: {g.event.upper()}  {max(0,(g.event_until-g.tick+9)//10)}s"
-    lines.append(p(" PAUSED - press P to resume" if paused else event if g.event else (" SURVIVAL: X ends run and saves your score." if g.mode=="survival" else " INFRASTRUCTURE: NORMAL"),"warn" if paused or g.event else "good"))
+    lines.append(f" Showing {start+1 if g.queue else 0}-{min(start+queue_rows,len(g.queue))} of {len(g.queue)}   Approved {g.approved} | Review {g.reviewed} | Reject {g.rejected}")
+    event = f" INCIDENT: {g.event.upper()}  {max(0,(g.event_until-g.tick+TICKS-1)//TICKS)}s"
+    normal = " INFRASTRUCTURE: NORMAL"
+    if g.mode=="survival":
+        normal = " SURVIVAL: X ends demo (no scores recorded)." if demo else " SURVIVAL: X ends run and saves your score."
+    lines.append(p(" PAUSED - press P to resume" if paused else event if g.event else normal,"warn" if paused or g.event else "good"))
     lines.append(p(" "+g.message[:74],g.message_type))
-    lines += ["-"*76,
-      " [1] Instant [2] Standard [3] Review [4] Reject  |  Policy: repeat > risk",
-      " [C] Check [R] Retry [F] Backup [U] Shop [A] Log [P] Pause [?] Help [Q] Quit"]
-    return lines
+    return lines + ["-"*76] + _game_controls(g, paused, demo, p)
 
 def upgrades(g,theme,color):
     p=lambda t,c:paint(t,c,theme,color)
@@ -193,7 +231,7 @@ def results(g,new,save_status,theme,color,demo=False):
         ("Upgrades", sum(g.upgrades), "Seed", g.seed),
     ]
     lines = [
-        p(" "+title, "good" if g.won else "warn"),
+        p(" "+title+" / SCOREBOARD", "good" if g.won else "warn"),
         *_table(("METRIC", "VALUE", "METRIC", "VALUE"), rows, (18, 13, 18, 14), p,
                 right=(1, 3), highlighted=(0, 1)),
         " Unresolved at finish: not counted as errors. Processed value is fictional.",

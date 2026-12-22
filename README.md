@@ -7,7 +7,7 @@ A fast, original terminal arcade game inspired by payment operations. Route fict
 ![License: MIT](https://img.shields.io/badge/license-MIT-green) ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue) ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
 
 ```text
- PAYMENT RUSH   INCIDENT COMMANDER   STAGE 4/8      49s LEFT
+ PAYMENT RUSH   INCIDENT COMMANDER   STAGE 4/8   TIME LEFT 00:49
 ----------------------------------------------------------------------------
  SCORE 004250  COMBO x14   ACCURACY 100.0%    INTEGRITY [#####]
  CREDITS   804  QUEUE  4/8   IN FLIGHT 2   AVG  2.3s
@@ -25,8 +25,16 @@ A fast, original terminal arcade game inspired by payment operations. Route fict
 
  INCIDENT: GATEWAY  4s
  Standard gateway DOWN. F activates backup.
- [1] Instant [2] Standard [3] Review [4] Reject
- [C] Check [R] Retry [F] Backup [U] Shop [A] Log [P] Pause [?] Help [Q] Quit
+----------------------------------------------------------------------------
+ GAMEPLAY                              MENU
+ [1] Instant                           [C] Check status
+ [2] Standard                          [R] Retry payment
+ [3] Review                            [F] Gateway backup
+ [4] Reject                            [U] Infrastructure shop
+ Policy: repeat > risk > urgent        [A] Audit log
+ [UP/DOWN] or [W/S] Select              [P] Pause
+                                       [?] Help
+                                       [Q] End shift / results
 ```
 
 Illustrative terminal layout; live lanes display moving ASCII packets.
@@ -88,8 +96,8 @@ A correct action sends a payment through an animated processing lane. The paymen
 | A | Recent audit log (pauses the simulation) |
 | P | Pause/resume |
 | ? | In-shift guide |
-| X | End a Survival run and record your score |
-| Q | Abandon a shift to menu; exit from menu/results |
+| X | End a Survival run and record your score (demo displays results only) |
+| Q | End a shift early and show unsaved results; exit from menu/results |
 
 **Never retry an UNKNOWN payment.** Once its status check finishes, a settled payment completes without a repeat submission; an unsettled payment moves to RETRY and uses the same reference. This simplified game mechanic teaches the idea of idempotency, not a real payment retry policy.
 
@@ -103,6 +111,8 @@ A correct action sends a payment through an animated processing lane. The paymen
 | Incident Commander | More frequent and unpredictable incidents |
 | Daily Challenge | UTC-day seed, fixed normal difficulty, local daily best |
 | Sandbox | Unlimited practice; no integrity losses, no recorded scores |
+
+Timed modes display a decreasing MM:SS countdown. Survival and Sandbox remain endless and display elapsed time. The clock stops while paused or in the shop, audit log, or guide. Every completed or manually ended run displays a score table; demos and Sandbox never save records, and Q abandons a shift without saving.
 
 In Career, use J/K to choose an unlocked mission. Press D to cycle difficulty (Daily Challenge is always normal). Three difficulty choices adjust arrivals, deadlines, and integrity. Press T to switch palette (Classic, Matrix, Amber, Ice). Press A for achievements or L for personal records from the main menu.
 
