@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Keep the bank alive. Play Payment Rush in your browser or terminal.">
+  <meta name="description" content="Keep the bank alive. Play Payment Rush 2.0 in your browser or terminal.">
   <title>Payment Rush | Play</title>
   <meta property="og:title" content="Payment Rush — Keep the bank alive.">
   <meta property="og:description" content="Every payment counts. Play the banking operations arcade in your browser.">
@@ -13,8 +13,8 @@
   <meta property="og:image:width" content="1672">
   <meta property="og:image:height" content="941">
   <meta property="og:image:alt" content="Retro Payment Rush arcade cover with a payment hub, operator and failing gateway.">
-  <link rel="stylesheet" href="style.css?v=2">
-  <script defer src="app.js?v=2"></script>
+  <link rel="stylesheet" href="style.css?v=3">
+  <script defer src="app.js?v=3"></script>
 </head>
 <body>
   <main>
@@ -23,19 +23,437 @@
       <a href="https://github.com/denis-malendra/payment-rush">Source on GitHub ↗</a>
     </header>
     <section class="intro" aria-label="Payment Rush">
-      <img class="cover" src="cover.png" width="1672" height="941" fetchpriority="high"
-        alt="Payment Rush — Keep the bank alive. Every payment counts. Retro arcade artwork depicting a payment operations hub, a failing gateway and a countdown.">
+      <picture>
+        <source srcset="cover.webp" type="image/webp">
+        <img class="cover" src="cover.png" width="1672" height="941" fetchpriority="high"
+          alt="Payment Rush — Keep the bank alive. Every payment counts. Retro arcade artwork depicting a payment operations hub, a failing gateway and a countdown.">
+      </picture>
     </section>
     <nav class="choices" aria-label="Choose how to play">
-      <button id="online" class="choice primary" type="button"><strong>▶ Play Online</strong><small>In your browser · No installation</small></button>
-      <button id="terminal" class="choice" type="button"><strong>⌨ Play in Terminal</strong><small>Original Python arcade</small></button>
+      <button id="online" class="choice primary" type="button"><strong>▶ Play Online</strong><small>Payment Operations Command Center · No install</small></button>
+      <button id="terminal" class="choice" type="button"><strong>⌨ Play in Terminal</strong><small>Original Python ASCII arcade</small></button>
     </nav>
     <section id="online-panel" hidden aria-label="Online game">
-      <div class="panel-top"><span id="status" role="status">Ready to load</span><button id="load-retry" type="button" hidden>Retry loading</button><button id="back-home" type="button">Close game</button></div>
-      <div class="screen" id="screen" tabindex="0" aria-label="Payment Rush terminal. Use keyboard or buttons below."><pre id="output">Loading game…</pre></div>
-      <div id="actions" class="actions" aria-label="Game controls"></div>
-      <p class="note">Keyboard and touch controls supported. Scores and career progress last until this tab is refreshed or closed. The game pauses when the tab is hidden.</p>
+      <div class="panel-top">
+        <span id="status" role="status">Ready to load</span>
+        <div class="panel-tools">
+          <button id="sound-toggle" type="button" aria-pressed="true" title="Toggle synthesized sound effects (M)">🔊 SFX On</button>
+          <button id="music-toggle" type="button" aria-pressed="false" title="Toggle subtle retro synth pulse">♪ Pulse Off</button>
+          <button id="view-toggle" type="button" aria-pressed="false" title="Switch between Command Center and Classic ASCII Terminal">⌨ ASCII View</button>
+          <button id="load-retry" type="button" hidden>Retry loading</button>
+          <button id="back-home" type="button">Close game</button>
+        </div>
+      </div>
+
+      <!-- Payment Rush 2.0 Interactive Command Center -->
+      <div id="console" class="console theme-classic" tabindex="0" aria-label="Payment Rush Command Center. Use keyboard or on-screen controls.">
+        <div class="crt-backdrop" aria-hidden="true"></div>
+        <div id="toasts" class="toasts" aria-live="polite"></div>
+        <div id="fx-layer" class="fx-layer" aria-hidden="true"></div>
+
+        <!-- Loading state -->
+        <div id="view-loading" class="view-pane loading-pane">
+          <div class="loading-spinner" aria-hidden="true"></div>
+          <p id="loading-text">Loading Python simulation engine…</p>
+        </div>
+
+        <!-- Main Menu View -->
+        <div id="view-menu" class="view-pane" hidden>
+          <div class="console-header">
+            <div>
+              <h1 class="console-title">PAYMENT RUSH <span>2.0</span></h1>
+              <p class="console-sub">Keep payments moving. Stay calm when production fails.</p>
+            </div>
+            <div class="menu-badges">
+              <span id="menu-daily-badge" class="pill">Daily Best: 0</span>
+              <span id="menu-ach-badge" class="pill">Achievements: 0/10</span>
+            </div>
+          </div>
+
+          <div id="menu-modes" class="mode-grid" role="group" aria-label="Select game mode"></div>
+
+          <div class="menu-config-row">
+            <div class="config-block">
+              <span class="config-label">Difficulty <kbd>D</kbd></span>
+              <button id="menu-diff-btn" type="button" class="chip-btn">NORMAL</button>
+            </div>
+            <div class="config-block">
+              <span class="config-label">Palette <kbd>T</kbd></span>
+              <button id="menu-theme-btn" type="button" class="chip-btn">CLASSIC</button>
+            </div>
+            <div class="config-block career-block" id="menu-career-box">
+              <span class="config-label">Career Mission <kbd>J</kbd>/<kbd>K</kbd></span>
+              <div class="career-picker">
+                <button id="menu-stage-prev" type="button" class="icon-btn" aria-label="Previous mission">◀</button>
+                <span id="menu-stage-label" class="career-title">1/8 Junior Operator</span>
+                <button id="menu-stage-next" type="button" class="icon-btn" aria-label="Next mission">▶</button>
+              </div>
+              <small id="menu-stage-desc" class="career-desc"></small>
+            </div>
+          </div>
+
+          <div class="menu-footer-actions">
+            <button id="menu-start-btn" type="button" class="btn-start">▶ Start Shift <kbd>ENTER</kbd></button>
+            <div class="menu-secondary-btns">
+              <button id="menu-help-btn" type="button">Guide <kbd>H</kbd></button>
+              <button id="menu-ach-btn" type="button">Achievements <kbd>A</kbd></button>
+              <button id="menu-rec-btn" type="button">Records <kbd>L</kbd></button>
+            </div>
+          </div>
+          <p class="disclaimer">All payments and credits are fictional. Powered by the authoritative Python 10 Hz simulation engine.</p>
+        </div>
+
+        <!-- Live Gameplay View -->
+        <div id="view-game" class="view-pane" hidden>
+          <div class="hud-top">
+            <div class="hud-brand">
+              <span class="hud-logo">PAYMENT RUSH</span>
+              <span id="hud-mode" class="badge-mode">ARCADE</span>
+              <span id="hud-boss" class="badge-boss" hidden>BOSS WAVE</span>
+              <span id="hud-paused" class="badge-paused" hidden>PAUSED</span>
+            </div>
+            <div class="hud-clock-group">
+              <span id="hud-stage" class="badge-stage">Stage 1/8</span>
+              <span id="hud-clock" class="hud-clock" aria-label="Shift timer">01:30</span>
+            </div>
+          </div>
+
+          <div class="kpi-grid">
+            <div class="kpi-card" id="kpi-score-card">
+              <span class="kpi-label">Score</span>
+              <strong id="kpi-score" class="kpi-value">0</strong>
+            </div>
+            <div class="kpi-card" id="kpi-combo-card">
+              <span class="kpi-label">Combo</span>
+              <strong id="kpi-combo" class="kpi-value">×0</strong>
+            </div>
+            <div class="kpi-card" id="kpi-integrity-card">
+              <span class="kpi-label">Integrity</span>
+              <div class="integrity-wrap">
+                <strong id="kpi-integrity-text" class="kpi-value">5/5</strong>
+                <div id="kpi-integrity-pips" class="integrity-pips" aria-hidden="true"></div>
+              </div>
+            </div>
+            <div class="kpi-card" id="kpi-credits-card">
+              <span class="kpi-label">Credits</span>
+              <strong id="kpi-credits" class="kpi-value">300</strong>
+            </div>
+          </div>
+
+          <div class="telemetry-strip" aria-label="Operational telemetry">
+            <div class="tele-item"><span>Accuracy</span><strong id="tele-accuracy">100.0%</strong></div>
+            <div class="tele-item"><span>Availability</span><strong id="tele-availability">100.0%</strong></div>
+            <div class="tele-item"><span>Avg Latency</span><strong id="tele-latency">0.0s</strong></div>
+            <div class="tele-item"><span>Broker</span><strong id="tele-broker" class="tele-pill ok">HEALTHY · 0%</strong></div>
+            <div class="tele-item"><span>Liquidity</span><strong id="tele-liquidity" class="tele-pill ok">100%</strong></div>
+            <div class="tele-item"><span>DLQ</span><strong id="tele-dlq" class="tele-pill">0</strong></div>
+          </div>
+
+          <!-- Live Network Topology Diagram -->
+          <div class="topology-card" id="topology-card">
+            <svg id="topology-svg" class="topology-svg" viewBox="0 0 860 278" role="img" aria-label="Live payment routing network topology">
+              <defs>
+                <filter id="glow-emerald" x="-40%" y="-40%" width="180%" height="180%">
+                  <feGaussianBlur stdDeviation="4" result="blur"></feGaussianBlur>
+                  <feMerge><feMergeNode in="blur"></feMergeNode><feMergeNode in="SourceGraphic"></feMergeNode></feMerge>
+                </filter>
+              </defs>
+              <!-- Inbound Source Paths -->
+              <g class="paths-inbound">
+                <path id="path-src-MOB" class="net-path" d="M 164 42 C 232 42, 248 118, 296 126" />
+                <path id="path-src-WEB" class="net-path" d="M 164 106 C 228 106, 250 132, 296 135" />
+                <path id="path-src-ATM" class="net-path" d="M 164 170 C 228 170, 250 146, 296 144" />
+                <path id="path-src-API" class="net-path" d="M 164 234 C 232 234, 248 160, 296 152" />
+              </g>
+              <!-- Outbound Primary Lane Paths -->
+              <g class="paths-outbound">
+                <path id="path-lane-INSTANT" class="net-path lane-path" d="M 476 138 L 548 138 L 548 52 L 620 52" />
+                <path id="path-lane-STANDARD" class="net-path lane-path" d="M 476 138 L 620 138" />
+                <path id="path-lane-REVIEW" class="net-path lane-path" d="M 476 138 L 548 138 L 548 224 L 620 224" />
+              </g>
+              <!-- Backup Failover Bypass Paths -->
+              <g class="paths-backup">
+                <path id="path-backup-INSTANT" class="net-path backup-path" d="M 476 116 C 516 32, 560 18, 620 34" />
+                <path id="path-backup-STANDARD" class="net-path backup-path" d="M 476 154 C 526 190, 570 186, 620 156" />
+                <path id="path-backup-REVIEW" class="net-path backup-path" d="M 476 160 C 516 248, 560 264, 620 246" />
+              </g>
+
+              <!-- Source Nodes -->
+              <g id="node-src-MOB" class="net-node src-node" transform="translate(20, 18)">
+                <rect width="144" height="48" rx="10" />
+                <text x="72" y="29" text-anchor="middle" class="node-title">MOBILE</text>
+              </g>
+              <g id="node-src-WEB" class="net-node src-node" transform="translate(20, 82)">
+                <rect width="144" height="48" rx="10" />
+                <text x="72" y="29" text-anchor="middle" class="node-title">WEB</text>
+              </g>
+              <g id="node-src-ATM" class="net-node src-node" transform="translate(20, 146)">
+                <rect width="144" height="48" rx="10" />
+                <text x="72" y="29" text-anchor="middle" class="node-title">ATM</text>
+              </g>
+              <g id="node-src-API" class="net-node src-node" transform="translate(20, 210)">
+                <rect width="144" height="48" rx="10" />
+                <text x="72" y="29" text-anchor="middle" class="node-title">API</text>
+              </g>
+
+              <!-- Central Payment Hub + Broker & Liquidity Gauges -->
+              <g id="node-hub" class="net-node hub-node" transform="translate(296, 66)">
+                <rect width="180" height="144" rx="14" />
+                <text x="90" y="34" text-anchor="middle" class="hub-title">PAYMENT</text>
+                <text x="90" y="56" text-anchor="middle" class="hub-title">HUB</text>
+                <text id="hub-broker-label" x="90" y="80" text-anchor="middle" class="hub-sub">BROKER · 0/8</text>
+                <rect x="22" y="88" width="136" height="7" rx="3.5" class="gauge-track" />
+                <rect id="hub-broker-bar" x="22" y="88" width="4" height="7" rx="3.5" class="gauge-fill broker-fill" />
+                <text id="hub-liq-label" x="90" y="114" text-anchor="middle" class="hub-sub">LIQUIDITY · 100%</text>
+                <rect x="22" y="121" width="136" height="7" rx="3.5" class="gauge-track" />
+                <rect id="hub-liq-bar" x="22" y="121" width="136" height="7" rx="3.5" class="gauge-fill liq-fill" />
+              </g>
+
+              <!-- Destination Lane Nodes -->
+              <g id="node-lane-INSTANT" class="net-node lane-node state-OPEN" transform="translate(620, 16)">
+                <rect width="220" height="72" rx="12" />
+                <text x="110" y="32" text-anchor="middle" class="lane-title">INSTANT</text>
+                <text id="status-lane-INSTANT" x="110" y="54" text-anchor="middle" class="lane-status">ONLINE</text>
+              </g>
+              <g id="node-lane-STANDARD" class="net-node lane-node state-OPEN" transform="translate(620, 102)">
+                <rect width="220" height="72" rx="12" />
+                <text x="110" y="32" text-anchor="middle" class="lane-title">STANDARD</text>
+                <text id="status-lane-STANDARD" x="110" y="54" text-anchor="middle" class="lane-status">ONLINE</text>
+              </g>
+              <g id="node-lane-REVIEW" class="net-node lane-node state-OPEN" transform="translate(620, 188)">
+                <rect width="220" height="72" rx="12" />
+                <text x="110" y="32" text-anchor="middle" class="lane-title">REVIEW</text>
+                <text id="status-lane-REVIEW" x="110" y="54" text-anchor="middle" class="lane-status">ONLINE</text>
+              </g>
+
+              <!-- Dynamic Animated Packets & Effects Layer -->
+              <g id="packet-layer"></g>
+            </svg>
+          </div>
+
+          <!-- Animated Payment Lifecycle Strip -->
+          <div id="lifecycle-strip" class="lifecycle-strip" aria-live="off">
+            <div class="lifecycle-head">
+              <span id="lc-tx" class="lc-tx">TRANSACTION —</span>
+              <span id="lc-state" class="lc-state">STANDBY</span>
+            </div>
+            <div class="lifecycle-track">
+              <span id="lc-src" class="lc-node">SRC</span>
+              <span class="lc-line"><span id="lc-dot-in" class="lc-dot" hidden></span></span>
+              <span class="lc-node hub">HUB</span>
+              <span class="lc-line"><span id="lc-dot-out" class="lc-dot" hidden></span></span>
+              <span id="lc-dest" class="lc-node">LANE</span>
+            </div>
+            <div id="lc-caption" class="lc-caption">Select a payment and route by policy: repeat &gt; risk &gt; urgent &gt; standard.</div>
+          </div>
+
+          <!-- Incident Alert Banner(s) -->
+          <div id="incident-banner" class="incident-stack" role="alert" hidden></div>
+
+          <!-- Incoming Payments Queue -->
+          <div class="queue-card">
+            <div class="queue-head">
+              <h2>Incoming payments</h2>
+              <div class="queue-meta">
+                <span id="queue-count">0/8</span>
+                <span id="queue-policy" class="policy-hint">Policy: repeat &gt; risk &gt; urgent &gt; regular</span>
+              </div>
+            </div>
+            <div class="queue-table-wrap">
+              <table class="queue-table" aria-label="Incoming payments queue">
+                <thead>
+                  <tr>
+                    <th>Reference</th>
+                    <th>Source</th>
+                    <th>Amount</th>
+                    <th>Flags</th>
+                    <th>State</th>
+                    <th>SLA</th>
+                  </tr>
+                </thead>
+                <tbody id="queue-body"></tbody>
+              </table>
+            </div>
+            <div id="queue-empty" class="queue-empty" hidden>Queue clear — awaiting incoming payments…</div>
+          </div>
+
+          <!-- Live Operator Message & Objectives Bar -->
+          <div class="status-row">
+            <div id="game-message" class="game-message info" role="status">Select a payment; press 1–4 to send it.</div>
+            <div id="objectives-strip" class="objectives-strip" aria-label="Mission objectives"></div>
+          </div>
+
+          <!-- Primary Route Controls -->
+          <div class="route-actions" role="group" aria-label="Routing actions">
+            <button type="button" class="route-btn instant" data-key="1"><kbd>1</kbd> · Instant</button>
+            <button type="button" class="route-btn standard" data-key="2"><kbd>2</kbd> · Standard</button>
+            <button type="button" class="route-btn review" data-key="3"><kbd>3</kbd> · Review</button>
+            <button type="button" class="route-btn reject" data-key="4"><kbd>4</kbd> · Reject</button>
+          </div>
+
+          <!-- Operational & Contingency Controls -->
+          <div class="ops-actions" role="group" aria-label="Operations and contingency controls">
+            <button type="button" id="btn-sel-up" data-key="up" aria-label="Select previous payment">↑ Prev</button>
+            <button type="button" id="btn-sel-down" data-key="down" aria-label="Select next payment">↓ Next</button>
+            <button type="button" id="btn-check" data-key="c"><kbd>C</kbd> Check</button>
+            <button type="button" id="btn-retry" data-key="r"><kbd>R</kbd> Retry</button>
+            <button type="button" id="btn-failover" data-key="f"><kbd>F</kbd> Backup</button>
+            <button type="button" id="btn-breaker" data-key="b"><kbd>B</kbd> Breaker</button>
+            <button type="button" id="btn-dlq" data-key="e"><kbd>E</kbd> DLQ <span id="btn-dlq-badge">0</span></button>
+            <button type="button" id="btn-liquidity" data-key="v"><kbd>V</kbd> Liquidity</button>
+            <button type="button" id="btn-shop" data-key="u"><kbd>U</kbd> Shop</button>
+            <button type="button" id="btn-audit" data-key="a"><kbd>A</kbd> Audit</button>
+            <button type="button" id="btn-pause" data-key="p"><kbd>P</kbd> Pause</button>
+            <button type="button" id="btn-help" data-key="?"><kbd>?</kbd> Help</button>
+            <button type="button" id="btn-survival-end" data-key="x" hidden><kbd>X</kbd> Finish &amp; Save</button>
+            <button type="button" id="btn-end-shift" data-key="q" class="btn-danger"><kbd>Q</kbd> End Shift</button>
+          </div>
+        </div>
+
+        <!-- Shop Overlay -->
+        <div id="view-shop" class="view-pane overlay-pane" hidden>
+          <div class="overlay-head">
+            <div>
+              <h2>Infrastructure Shop</h2>
+              <p class="overlay-sub">Simulation paused while allocating capacity.</p>
+            </div>
+            <span id="shop-credits" class="pill accent">Credits: 300</span>
+          </div>
+          <div id="shop-grid" class="shop-grid"></div>
+          <p id="shop-message" class="game-message info"></p>
+          <div class="overlay-footer">
+            <button type="button" class="btn-start" data-key="enter">Return to shift <kbd>ENTER</kbd></button>
+          </div>
+        </div>
+
+        <!-- Audit Log Overlay -->
+        <div id="view-audit" class="view-pane overlay-pane" hidden>
+          <div class="overlay-head">
+            <div>
+              <h2>Audit Log &amp; Live Operational KPIs</h2>
+              <p class="overlay-sub">Simulation paused. Recent confirmed events.</p>
+            </div>
+            <span id="audit-kpi-pill" class="pill">Availability: 100%</span>
+          </div>
+          <div id="audit-list" class="audit-list"></div>
+          <div class="overlay-footer">
+            <button type="button" class="btn-start" data-key="enter">Return to shift <kbd>ENTER</kbd></button>
+          </div>
+        </div>
+
+        <!-- End-of-Shift Operational Report & Scoreboard -->
+        <div id="view-results" class="view-pane overlay-pane" hidden>
+          <div class="results-head">
+            <div>
+              <h2 id="res-title">SHIFT COMPLETE</h2>
+              <p id="res-sub" class="overlay-sub"></p>
+            </div>
+            <div id="res-grade" class="grade-badge" aria-label="Operational grade">A</div>
+          </div>
+
+          <div class="results-layout">
+            <div class="results-table-box">
+              <h3>Scoreboard</h3>
+              <table class="data-table" id="res-table" aria-label="End of shift scoreboard">
+                <thead>
+                  <tr><th>Metric</th><th>Value</th><th>Metric</th><th>Value</th></tr>
+                </thead>
+                <tbody id="res-table-body"></tbody>
+              </table>
+              <p class="disclaimer">Unresolved at finish are not counted as errors. Processed value is fictional.</p>
+            </div>
+            <div class="results-report-box">
+              <h3>Mission Objectives &amp; Operational Report</h3>
+              <ul id="res-objectives" class="obj-list"></ul>
+              <h4>Operational Decision Evaluation</h4>
+              <ul id="res-insights" class="insight-list"></ul>
+              <div id="res-achievements-wrap" hidden>
+                <h4>Achievements Unlocked</h4>
+                <div id="res-achievements" class="ach-chips"></div>
+              </div>
+            </div>
+          </div>
+
+          <p id="res-save-status" class="save-status"></p>
+          <div class="overlay-footer">
+            <button type="button" data-key="r">Replay seed <kbd>R</kbd></button>
+            <button type="button" class="btn-start" data-key="enter">Main menu <kbd>ENTER</kbd></button>
+          </div>
+        </div>
+
+        <!-- Help / Quick Guide -->
+        <div id="view-help" class="view-pane overlay-pane" hidden>
+          <div class="overlay-head">
+            <h2>Operations Guide</h2>
+          </div>
+          <div class="help-grid">
+            <div class="help-card">
+              <h3>Routing Policy (First Match Wins)</h3>
+              <ul>
+                <li><strong>4 · Reject</strong> — Repeated reference (overrides risk &amp; urgent)</li>
+                <li><strong>3 · Review</strong> — Risk alert flagged</li>
+                <li><strong>1 · Instant</strong> — Urgent payment without risk/repeat</li>
+                <li><strong>2 · Standard</strong> — All other regular payments</li>
+              </ul>
+            </div>
+            <div class="help-card">
+              <h3>Resilience &amp; Exception Handling</h3>
+              <ul>
+                <li><strong>C · Check / Reconcile</strong> — Check <code>UNKNOWN</code> API timeouts or reconcile <code>MISMATCH</code> ledger states. Never blindly retry!</li>
+                <li><strong>R · Retry</strong> — Safely replay a confirmed <code>RETRY</code> payment using its original reference.</li>
+                <li><strong>F · Backup</strong> — Activate backup routing for a <code>DOWN</code> gateway (costs credits unless Backup upgrade is bought).</li>
+                <li><strong>B · Circuit Breaker</strong> — Free isolation for a degraded lane; holds queued SLAs and prevents cascading failures.</li>
+                <li><strong>E · Recover DLQ</strong> — Pull an expired or overflowed payment out of the dead-letter queue with a grace SLA.</li>
+                <li><strong>V · Rebalance Liquidity</strong> — Spend 25 credits to restore virtual settlement liquidity to 100%.</li>
+              </ul>
+            </div>
+          </div>
+          <div class="overlay-footer">
+            <button type="button" id="help-return-btn" class="btn-start" data-key="enter">Return <kbd>ENTER</kbd></button>
+          </div>
+        </div>
+
+        <!-- Achievements View -->
+        <div id="view-achievements" class="view-pane overlay-pane" hidden>
+          <div class="overlay-head">
+            <div>
+              <h2>Achievements · Browser Session</h2>
+              <p id="ach-stats" class="overlay-sub"></p>
+            </div>
+          </div>
+          <div id="ach-grid" class="ach-grid"></div>
+          <div class="overlay-footer">
+            <button type="button" class="btn-start" data-key="enter">Main menu <kbd>ENTER</kbd></button>
+          </div>
+        </div>
+
+        <!-- Personal Records View -->
+        <div id="view-records" class="view-pane overlay-pane" hidden>
+          <div class="overlay-head">
+            <div>
+              <h2>Personal Records · Session Only</h2>
+              <p id="rec-career" class="overlay-sub"></p>
+            </div>
+          </div>
+          <table class="data-table" aria-label="Session personal records">
+            <thead><tr><th>Mode / Difficulty / Mission</th><th class="num">Best Score</th></tr></thead>
+            <tbody id="rec-table-body"></tbody>
+          </table>
+          <div class="overlay-footer">
+            <button type="button" class="btn-start" data-key="enter">Main menu <kbd>ENTER</kbd></button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Classic ASCII Terminal View (optional toggle) -->
+      <div id="ascii-wrapper" hidden>
+        <div class="screen" id="screen" tabindex="0" aria-label="Payment Rush classic ASCII terminal. Use keyboard or buttons below."><pre id="output">Loading game…</pre></div>
+        <div id="actions" class="actions" aria-label="Classic terminal game controls"></div>
+      </div>
+
+      <p class="note">Keyboard, mouse and touch controls supported. Scores and career progress remain in memory for this tab only and reset on refresh. The simulation pauses when the tab is hidden.</p>
     </section>
+
     <section id="terminal-panel" hidden>
       <h2>Play in Terminal</h2>
       <p>With Python 3.10+ already installed, paste this command into PowerShell. It downloads the portable game into a temporary directory, starts it, and removes that package when you exit. You can review the command before running it.</p>
