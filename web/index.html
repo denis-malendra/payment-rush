@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Keep the bank alive. Play Payment Rush in your browser or terminal.">
+  <title>Payment Rush | Play</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <a class="brand" href="./">PAYMENT<span>RUSH</span></a>
+      <a href="https://github.com/denis-malendra/payment-rush">Source on GitHub ↗</a>
+    </header>
+    <section class="intro">
+      <div>
+        <p class="eyebrow">PAYMENT OPERATIONS ARCADE</p>
+        <h1>Keep the bank alive.<br><span>Every payment counts.</span></h1>
+        <p>Race payment deadlines, resolve incidents, and keep production running.</p>
+      </div>
+      <div class="hub" aria-hidden="true">
+        <div>● ● ● &nbsp; MOBILE / WEB / ATM / API</div>
+        <div class="route">━━━━━ [ PAYMENT HUB ] ━━━━━</div>
+        <div class="route green">↗ INSTANT &nbsp;&nbsp; ● ONLINE</div>
+        <div class="route amber">→ STANDARD &nbsp; ! GATEWAY DOWN</div>
+        <div class="route green">↘ REVIEW &nbsp;&nbsp;&nbsp; ● ONLINE</div>
+      </div>
+    </section>
+    <nav class="choices" aria-label="Choose how to play">
+      <button id="online" class="choice primary" type="button"><strong>▶ Play Online</strong><small>In your browser · No installation</small></button>
+      <button id="terminal" class="choice" type="button"><strong>⌨ Play in Terminal</strong><small>Original Python arcade</small></button>
+    </nav>
+    <section id="online-panel" hidden aria-label="Online game">
+      <div class="panel-top"><span id="status" role="status">Ready to load</span><button id="load-retry" type="button" hidden>Retry loading</button><button id="back-home" type="button">Close game</button></div>
+      <div class="screen" id="screen" tabindex="0" aria-label="Payment Rush terminal. Use keyboard or buttons below."><pre id="output">Loading game…</pre></div>
+      <div id="actions" class="actions" aria-label="Game controls"></div>
+      <p class="note">Keyboard and touch controls supported. Scores and career progress last until this tab is refreshed or closed. The game pauses when the tab is hidden.</p>
+    </section>
+    <section id="terminal-panel" hidden>
+      <h2>Play in Terminal</h2>
+      <p>With Python 3.10+ already installed, paste this command into PowerShell. It downloads the portable game into a temporary directory, starts it, and removes that package when you exit. You can review the command before running it.</p>
+      <pre id="powershell" class="command"></pre>
+      <button id="copy-command" type="button">Copy PowerShell command</button>
+      <span id="copy-status" role="status"></span>
+      <p>Don't have Python? Download a native build for Windows, macOS or Linux when available.</p>
+      <a class="link-button" href="https://github.com/denis-malendra/payment-rush/releases">GitHub Releases ↗</a>
+      <p class="note">Native builds may be unsigned. Follow the repository's checksum and platform guidance. Played locally, the game stores its normal personal profile on your device.</p>
+    </section>
+    <footer>All payments and credits are fictional. No account, telemetry or banking connections.</footer>
+  </main>
+</body>
+</html>

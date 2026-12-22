@@ -1,0 +1,749 @@
+diff --git a/.github/workflows/pages.yml b/.github/workflows/pages.yml
+new file mode 100644
+index 0000000..addfbb0
+--- /dev/null
++++ b/.github/workflows/pages.yml
+@@ -0,0 +1,50 @@
++name: Build and deploy browser game
++on:
++  push:
++    branches: [main]
++  pull_request:
++    branches: [main]
++  workflow_dispatch:
++
++permissions:
++  contents: read
++
++concurrency:
++  group: pages-${{ github.ref }}
++  cancel-in-progress: true
++
++jobs:
++  build:
++    runs-on: ubuntu-latest
++    steps:
++      - uses: actions/checkout@v4
++      - uses: actions/setup-python@v5
++        with:
++          python-version: '3.12'
++      - run: python -m unittest discover -s tests -v
++      - run: python scripts/build_web.py
++      - run: python dist/web/payment-rush.pyz --headless-demo --seed 42
++      - uses: actions/setup-node@v4
++        with:
++          node-version: '22'
++      - run: node --check dist/web/app.js
++      - run: npm install --no-save --no-package-lock playwright@1.62.1
++      - run: npx playwright install --with-deps chromium
++      - run: node tests/browser_smoke.cjs
++      - uses: actions/upload-pages-artifact@v3
++        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
++        with:
++          path: dist/web
++  deploy:
++    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
++    needs: build
++    runs-on: ubuntu-latest
++    permissions:
++      pages: write
++      id-token: write
++    environment:
++      name: github-pages
++      url: ${{ steps.deployment.outputs.page_url }}
++    steps:
++      - uses: actions/deploy-pages@v4
++        id: deployment
+diff --git a/README.md b/README.md
+index b2e4c75..05361bb 100644
+--- a/README.md
++++ b/README.md
+@@ -41,6 +41,17 @@ Illustrative terminal layout; live lanes display moving ASCII packets.
+ 
+ ## Play now
+ 
++| Play online | Play in terminal |
++|---|---|
++| [Open browser game](https://denis-malendra.github.io/payment-rush/#online) | [PowerShell launcher](https://denis-malendra.github.io/payment-rush/#terminal) or [GitHub Releases](https://github.com/denis-malendra/payment-rush/releases) |
++| No Python or install. Keyboard and on-screen controls. | Original standalone terminal game; use Python 3.10+ for the portable launcher or a native release. |
++
++The browser and PowerShell links become available after GitHub Pages is enabled and deployed. Online play runs the **same Python simulation** via Pyodide in the browser, with all six game modes and session-only records, achievements and career progress. There is no game server, login, telemetry, browser profile file or install. The browser fetches the game and pinned Python runtime assets (the runtime from jsDelivr) and may cache these like any website. Closing or refreshing the tab resets online progress.
++
++The PowerShell launcher downloads the same portable game and verifies its SHA-256 against the deployed checksum before running it. It cleans up the temporary package afterward; the original terminal game still retains its usual local profile. No remote scripts are piped into PowerShell.
++
++### Local / terminal play
++
+ **From source:** Python 3.10+; no gameplay dependencies; no internet after download.
+ 
+ ```sh
+@@ -172,7 +183,20 @@ Ten ticks = one second; interval must be 8–100. Valid events: gateway, timeout
+ 
+ Records, career progress, achievements and selected theme are saved locally in `profile.json`. v0.1 scores migrate automatically into the new Arcade records. Set `PAYMENT_RUSH_DATA_DIR` to choose another folder. Default: Windows `%LOCALAPPDATA%/payment-rush`; macOS/Linux `$XDG_DATA_HOME/payment-rush` or `~/.local/share/payment-rush`.
+ 
+-No online service, network calls, accounts or telemetry are needed. Online leaderboard and multiplayer are intentionally not part of v1.0.
++The standalone terminal edition needs no online service, network calls, account or telemetry. The browser edition needs internet to initially load its static assets and keeps its profile only in memory. Online leaderboard and multiplayer are not included.
++
++## Browser development and deployment
++
++The website is built from the same package as the terminal edition:
++
++```sh
++python scripts/build_web.py
++python -m http.server 8000 --directory dist/web
++```
++
++Open http://localhost:8000. Pyodide is loaded only when opening Play Online.
++
++To publish: in the GitHub repository select Settings → Pages → Build and deployment → Source: GitHub Actions. Run the **Build and deploy browser game** workflow on main (or merge a change into main after enabling Pages). The default project URL is https://denis-malendra.github.io/payment-rush/. The workflow tests the Python game, builds the browser assets and portable archive, and deploys a static Pages artifact.
+ 
+ ## Development
+ 
+diff --git a/payment_rush/browser.py b/payment_rush/browser.py
+new file mode 100644
+index 0000000..dadda8f
+--- /dev/null
++++ b/payment_rush/browser.py
+@@ -0,0 +1,162 @@
++"""Nonblocking, in-memory browser adapter for the existing Python game and UI."""
++from datetime import datetime, timezone
++import json
++from .engine import DIFFICULTIES, MODES, UPGRADES
++from .__main__ import ROUTES, make_game
++from .storage import fresh, record_run
++from . import ui
++
++
++def utc_day():
++    return datetime.now(timezone.utc).date().isoformat()
++
++
++class BrowserSession:
++    """One tab's session; no disk writes, OS terminal calls or network access."""
++    def __init__(self):
++        self.profile = fresh()
++        self.mode, self.diff, self.stage = "arcade", "normal", 1
++        self.theme, self.state = "classic", "menu"
++        self.day = utc_day()
++        self.session_day = self.day
++        self.g = None
++        self.paused = False
++        self.new = []
++        self.save_status = ""
++
++    def start(self, replay=False):
++        if replay:
++            g = self.g
++            self.g = make_game(g.mode, g.difficulty, g.stage, g.seed, {}, self.session_day)
++        else:
++            self.day = self.session_day = utc_day()
++            self.g = make_game(self.mode, self.diff, self.stage, None, {}, self.session_day)
++        self.paused, self.state = False, "game"
++
++    def finish(self, abandoned=False):
++        self.new = []
++        if self.g.mode == "sandbox":
++            self.save_status = "Practice: scores not recorded."
++        elif abandoned:
++            self.save_status = "Shift ended early. Score not recorded."
++        else:
++            self.new = record_run(self.profile, self.g, self.session_day)
++            self.save_status = "Score recorded for this browser session."
++        self.state = "results"
++
++    def tick(self, dt):
++        if self.state == "game" and not self.paused:
++            self.g.advance(max(0, min(float(dt), .25)))
++            if self.g.over:
++                self.finish()
++
++    def key(self, key):
++        key = str(key).lower()
++        enter = key in ("enter", "\r", "\n")
++        back = key in ("escape", "\x1b", "q")
++        if self.state == "menu":
++            if key in tuple("123456"):
++                self.mode = MODES[int(key)-1]
++            elif key == "d":
++                opts = list(DIFFICULTIES)
++                self.diff = opts[(opts.index(self.diff)+1) % len(opts)]
++            elif key == "j":
++                self.stage = min(self.profile["career_unlocked"], self.stage+1)
++            elif key == "k":
++                self.stage = max(1, self.stage-1)
++            elif key == "t":
++                self.theme = ui.THEMES[(ui.THEMES.index(self.theme)+1) % len(ui.THEMES)]
++                self.profile["theme"] = self.theme
++            elif key in ("h", "a", "l"):
++                self.state = {"h":"help", "a":"achievements", "l":"records"}[key]
++            elif enter or key == " ":
++                self.start()
++        elif self.state in ("help", "achievements", "records"):
++            if enter or back:
++                self.state = "menu"
++        elif self.state == "game":
++            if key == "q":
++                self.g.ended = True
++                self.finish(abandoned=True)
++            elif key == "p":
++                self.paused = not self.paused
++            elif key in ("u", "a", "?"):
++                self.state = {"u":"shop", "a":"audit", "?":"gamehelp"}[key]
++            elif key == "x" and self.g.mode == "survival":
++                if self.g.end_survival():
++                    self.finish()
++            elif not self.paused:
++                if key in ROUTES:
++                    self.g.route(ROUTES[key])
++                elif key in ("up", "w"):
++                    self.g.move(-1)
++                elif key in ("down", "s"):
++                    self.g.move(1)
++                elif key == "c":
++                    self.g.check()
++                elif key == "r":
++                    self.g.retry()
++                elif key == "f":
++                    self.g.failover()
++                if self.g.over:
++                    self.finish()
++        elif self.state == "shop":
++            if key in tuple("1234"):
++                self.g.upgrade(int(key)-1)
++            elif enter or back or key == "u":
++                self.state = "game"
++        elif self.state in ("audit", "gamehelp"):
++            if enter or back or key == ("a" if self.state == "audit" else "?"):
++                self.state = "game"
++        elif self.state == "results":
++            if key == "r":
++                self.start(replay=True)
++            elif enter or back:
++                if self.g.mode == "career" and self.g.won:
++                    self.stage = min(self.profile["career_unlocked"], self.g.stage+1)
++                self.state = "menu"
++
++    def frame(self):
++        """JSON wire format: rendered terminal lines and touch-friendly key actions."""
++        state, theme, g = self.state, self.theme, self.g
++        if state == "menu":
++            self.day = utc_day()
++            lines = ui.menu(self.mode, self.diff, self.stage, self.profile, self.day, theme, True)
++            lines = [line.replace("[Q] Quit", "") for line in lines]
++            actions = [(str(i+1), ui.NAMES[m], m == self.mode) for i,m in enumerate(MODES)]
++            actions += [("enter","Start shift",False),("d","Difficulty",False),
++                        ("j","Next mission",False),("k","Previous mission",False),
++                        ("t","Theme",False),("h","Guide",False),("a","Achievements",False),
++                        ("l","Records",False)]
++        elif state == "game":
++            lines = ui.game_screen(g, self.paused, theme, True, rows=32)
++            actions = [("up","↑ Select",False),("down","↓ Select",False),
++                       ("1","Instant",False),("2","Standard",False),("3","Review",False),
++                       ("4","Reject",False),("c","Check",False),("r","Retry",False),
++                       ("f","Backup",False),("u","Shop",False),("a","Audit",False),
++                       ("p","Resume" if self.paused else "Pause",False),("?","Help",False),
++                       ("q","End shift",False)]
++            if g.mode == "survival":
++                actions.append(("x","Finish & score",False))
++        elif state == "shop":
++            lines = ui.upgrades(g, theme, True)
++            actions = [(str(i+1), name, False) for i,(name,_,_) in enumerate(UPGRADES)]
++            actions.append(("enter","Return to shift",False))
++        elif state == "results":
++            lines = ui.results(g, self.new, self.save_status, theme, True)
++            lines = [line.replace("[Q] Exit", "[Q] Main menu") for line in lines]
++            actions = [("r","Replay seed",False),("enter","Main menu",False)]
++        else:
++            if state == "audit":
++                lines = ui.audit(g, theme, True)
++            elif state in ("help","gamehelp"):
++                lines = ui.help_screen(theme, True)
++                if state == "gamehelp":
++                    lines[-1] = " [ENTER] Return to shift"
++            elif state == "achievements":
++                lines = ui.achievements(self.profile, theme, True)
++            else:
++                lines = ui.records(self.profile, theme, True)
++            actions = [("enter","Return to shift" if state in ("audit","gamehelp") else "Main menu",False)]
++        lines = [line.replace("LOCAL PROFILE","BROWSER SESSION").replace("LOCAL ONLY","SESSION ONLY") for line in lines]
++        return json.dumps({"state":state,"lines":lines,"actions":actions})
+diff --git a/scripts/build_web.py b/scripts/build_web.py
+new file mode 100644
+index 0000000..cc42ca0
+--- /dev/null
++++ b/scripts/build_web.py
+@@ -0,0 +1,26 @@
++"""Build the static site and portable game from one source revision."""
++import argparse
++from pathlib import Path
++import shutil
++import subprocess
++import sys
++import hashlib
++
++ROOT = Path(__file__).resolve().parents[1]
++
++def main():
++    parser = argparse.ArgumentParser()
++    parser.add_argument("out", nargs="?", type=Path, default=ROOT/"dist/web")
++    args = parser.parse_args()
++    args.out.mkdir(parents=True, exist_ok=True)
++    for path in (ROOT/"web").iterdir():
++        if path.is_file():
++            shutil.copyfile(path, args.out/path.name)
++    archive = args.out/"payment-rush.pyz"
++    subprocess.run([sys.executable, str(ROOT/"scripts/build_portable.py"), str(archive)], check=True)
++    (args.out/"payment-rush.pyz.sha256").write_text(hashlib.sha256(archive.read_bytes()).hexdigest()+"  payment-rush.pyz\n")
++    (args.out/".nojekyll").touch()
++    print(args.out)
++
++if __name__ == "__main__":
++    main()
+diff --git a/tests/browser_smoke.cjs b/tests/browser_smoke.cjs
+new file mode 100644
+index 0000000..1934bf1
+--- /dev/null
++++ b/tests/browser_smoke.cjs
+@@ -0,0 +1,53 @@
++/* Browser end-to-end smoke against the built site (requires Playwright + Chromium). */
++const assert = require("node:assert/strict");
++const { chromium } = require("playwright");
++const { spawn } = require("node:child_process");
++const { once } = require("node:events");
++const { setTimeout: delay } = require("node:timers/promises");
++
++(async () => {
++  const url = "http://127.0.0.1:8765/";
++  const server = spawn("python", ["-m","http.server","8765","--bind","127.0.0.1","--directory","dist/web"], {stdio:"ignore"});
++  let browser;
++  try {
++    let ready = false;
++    for (let i=0; i<30; i++) {
++      if (await fetch(url).then(r=>r.ok).catch(()=>false)) { ready = true; break; }
++      await delay(250);
++    }
++    assert(ready, "Static server failed to start");
++    browser = await chromium.launch({headless:true});
++    const page = await browser.newPage({viewport:{width:1280,height:960}});
++    const pageErrors = [];
++    page.on("pageerror",err=>pageErrors.push(err.message));
++    await page.goto(url);
++    await page.getByRole("button",{name:"Play in Terminal"}).click();
++    const command = await page.locator("#powershell").innerText();
++    assert(command.includes("Get-FileHash"));
++    assert(command.includes('-split "\\s+"'));
++    assert(command.includes("finally"));
++    await page.getByRole("button",{name:"Play Online"}).click();
++    await page.waitForFunction(()=>document.querySelector("#status").textContent.startsWith("Online"),{},{timeout:120000});
++    await page.getByRole("button",{name:"Sandbox",exact:true}).click();
++    await page.getByRole("button",{name:"Start shift"}).click();
++    assert((await page.locator("#output").innerText()).includes("INCOMING PAYMENTS"));
++    await page.getByRole("button",{name:"Pause",exact:true}).click();
++    assert((await page.locator("#output").innerText()).includes("PAUSED"));
++    await page.getByRole("button",{name:"Resume",exact:true}).click();
++    await page.getByRole("button",{name:"Shop",exact:true}).click();
++    await page.getByRole("button",{name:"Return to shift",exact:true}).click();
++    await page.getByRole("button",{name:"End shift",exact:true}).click();
++    assert((await page.locator("#output").innerText()).includes("SCOREBOARD"));
++    await page.getByRole("button",{name:"Main menu",exact:true}).click();
++    assert((await page.locator("#output").innerText()).includes("SELECT MODE"));
++    assert.equal(await page.evaluate(()=>localStorage.length + sessionStorage.length),0);
++    assert.deepEqual(pageErrors,[]);
++    console.log("Browser game, controls, terminal launcher and memory-only profile passed.");
++  } finally {
++    if (browser) await browser.close();
++    if (server.exitCode === null) {
++      server.kill();
++      await once(server,"exit");
++    }
++  }
++})().catch(err=>{console.error(err);process.exitCode=1;});
+diff --git a/tests/test_browser.py b/tests/test_browser.py
+new file mode 100644
+index 0000000..80b7abf
+--- /dev/null
++++ b/tests/test_browser.py
+@@ -0,0 +1,102 @@
++import json
++import os
++import tempfile
++import unittest
++from pathlib import Path
++from unittest.mock import patch
++from payment_rush.browser import BrowserSession
++from payment_rush.engine import MODES, Route
++
++
++class BrowserSessionTests(unittest.TestCase):
++    def frame(self, session):
++        return json.loads(session.frame())
++
++    def test_all_modes_and_visible_controls(self):
++        for i, mode in enumerate(MODES, 1):
++            s = BrowserSession()
++            s.key(str(i))
++            self.assertEqual(self.frame(s)["state"], "menu")
++            s.key("enter")
++            self.assertEqual(s.g.mode, mode)
++            frame = self.frame(s)
++            self.assertEqual(frame["state"], "game")
++            self.assertTrue(any("INCOMING PAYMENTS" in line for line in frame["lines"]))
++            self.assertTrue({"1","2","3","4","c","r","f","p"} <= {a[0] for a in frame["actions"]})
++            s.key("q")
++            self.assertEqual(s.state, "results")
++            self.assertEqual(s.profile["stats"]["runs"], 0)
++
++    def test_routing_uses_engine(self):
++        s = BrowserSession()
++        s.key("enter")
++        g = s.g
++        self.assertIsNotNone(g.selected)
++        route = g.selected.route
++        s.key({Route.INSTANT:"1", Route.STANDARD:"2", Route.REVIEW:"3", Route.REJECT:"4"}[route])
++        for _ in range(20):
++            s.tick(.1)
++        self.assertGreater(g.correct, 0)
++        self.assertEqual(g.wrong, 0)
++
++    def test_pause_and_overlays_freeze_clock(self):
++        s = BrowserSession()
++        s.key("enter")
++        for key in ("p","u","a","?"):
++            s.key(key)
++            before = s.g.tick
++            s.tick(.25)
++            self.assertEqual(s.g.tick, before)
++            s.key("p" if key == "p" else "enter")
++            s.tick(.25)
++            self.assertGreater(s.g.tick, before)
++
++    def test_records_and_progress_in_memory_only(self):
++        with tempfile.TemporaryDirectory() as path, patch.dict(os.environ, {"PAYMENT_RUSH_DATA_DIR":path}):
++            s = BrowserSession()
++            s.key("2")
++            s.key("enter")
++            while s.state == "game":
++                s.g.auto_action()
++                s.tick(.1)
++            self.assertTrue(s.g.won)
++            self.assertEqual(s.profile["career_unlocked"], 2)
++            self.assertEqual(s.profile["stats"]["runs"], 1)
++            self.assertFalse(list(Path(path).iterdir()))
++            s.key("enter")
++            self.assertEqual(s.stage, 2)
++            s.key("l")
++            self.assertIn("SESSION ONLY", "".join(self.frame(s)["lines"]))
++            self.assertEqual(BrowserSession().profile["stats"]["runs"], 0)
++
++    def test_daily_fixed_and_replay_seed(self):
++        s = BrowserSession()
++        s.key("d")
++        s.key("5")
++        s.key("enter")
++        self.assertEqual(s.g.difficulty, "normal")
++        seed = s.g.seed
++        s.key("q")
++        s.key("r")
++        self.assertEqual(s.g.seed, seed)
++
++    def test_survival_finish_once(self):
++        s = BrowserSession()
++        s.key("3")
++        s.key("enter")
++        s.key("x")
++        self.assertEqual(s.state, "results")
++        self.assertEqual(s.profile["stats"]["runs"], 1)
++        s.tick(.25)
++        self.assertEqual(s.profile["stats"]["runs"], 1)
++
++    def test_sandbox_does_not_record(self):
++        s = BrowserSession()
++        s.key("6")
++        s.key("enter")
++        s.key("q")
++        self.assertEqual(s.profile["stats"]["runs"], 0)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/web/app.js b/web/app.js
+new file mode 100644
+index 0000000..eab9c62
+--- /dev/null
++++ b/web/app.js
+@@ -0,0 +1,175 @@
++"use strict";
++const byId = id => document.getElementById(id);
++const online = byId("online-panel"), terminal = byId("terminal-panel");
++const screen = byId("screen"), output = byId("output"), actions = byId("actions");
++const status = byId("status"), retry = byId("load-retry");
++const runtime = "https://cdn.jsdelivr.net/pyodide/v0.27.7/full/";
++const gameURL = new URL("payment-rush.pyz", window.location.href).href;
++let session = null, loading = false, active = false, timer = null, last = 0, previousActions = "";
++let requestedPanel = null;
++
++const colors = {32:"#339b60",33:"#d2a645",90:"#879b9d",91:"#ff7772",92:"#66f1ac",93:"#ffcc66",94:"#8dafff",96:"#75e1e9",97:"#e5efee"};
++function renderLine(line) {
++  const frag = document.createDocumentFragment();
++  const regex = /\x1b\[([0-9;]*)m/g;
++  let color = null, index = 0, match;
++  const append = value => {
++    if (!value) return;
++    if (!color) frag.append(document.createTextNode(value));
++    else {
++      const span = document.createElement("span");
++      span.style.color = color;
++      span.textContent = value;
++      frag.append(span);
++    }
++  };
++  while ((match = regex.exec(line))) {
++    append(line.slice(index, match.index));
++    color = colors[match[1]] || null;
++    index = regex.lastIndex;
++  }
++  append(line.slice(index));
++  return frag;
++}
++function render() {
++  const frame = JSON.parse(session.frame());
++  const frag = document.createDocumentFragment();
++  frame.lines.forEach((line,i) => {
++    if (i) frag.append(document.createTextNode("\n"));
++    frag.append(renderLine(line));
++  });
++  output.replaceChildren(frag);
++  const signature = JSON.stringify(frame.actions);
++  if (signature !== previousActions) {
++    previousActions = signature;
++    actions.replaceChildren();
++    frame.actions.forEach(([key,label,selected]) => {
++      const btn = document.createElement("button");
++      btn.type = "button";
++      btn.textContent = label;
++      if (frame.state === "menu" && /^[1-6]$/.test(key)) btn.setAttribute("aria-pressed", String(selected));
++      btn.addEventListener("click", () => { sendKey(key); });
++      actions.append(btn);
++    });
++  }
++}
++function stop() {
++  active = false;
++  if (timer !== null) cancelAnimationFrame(timer);
++  timer = null;
++}
++function fail(err) {
++  stop();
++  status.textContent = "Could not load or run the game. Please retry.";
++  output.textContent = "Game unavailable. Check your internet connection and browser settings.";
++  retry.hidden = false;
++  console.error(err);
++  if (session) { session.destroy(); session = null; }
++  previousActions = ""; actions.replaceChildren();
++}
++function frame(now) {
++  if (!active) return;
++  if (document.hidden) last = now;
++  else if (now - last >= 75) {
++    const dt = Math.min((now-last)/1000, .25);
++    last = now;
++    try { session.tick(dt); render(); }
++    catch (err) { fail(err); return; }
++  }
++  timer = requestAnimationFrame(frame);
++}
++function resume() {
++  if (active || !session) return;
++  active = true;
++  last = performance.now();
++  render();
++  timer = requestAnimationFrame(frame);
++}
++function sendKey(key) {
++  if (!active || !session) return;
++  try { session.key(key); render(); }
++  catch (err) { fail(err); }
++}
++async function loadRuntime() {
++  if (!window.loadPyodide) {
++    await new Promise((resolve,reject) => {
++      const script = document.createElement("script");
++      script.src = runtime + "pyodide.js";
++      script.onload = resolve;
++      script.onerror = () => { script.remove(); reject(new Error("Python runtime could not load")); };
++      document.head.append(script);
++    });
++  }
++  return window.loadPyodide({indexURL:runtime});
++}
++async function openOnline() {
++  requestedPanel = "online";
++  terminal.hidden = true;
++  online.hidden = false;
++  retry.hidden = true;
++  if (session) { resume(); screen.focus(); return; }
++  if (loading) return;
++  loading = true;
++  status.textContent = "Loading Python game engine…";
++  try {
++    const [pyodide,response] = await Promise.all([loadRuntime(), fetch(gameURL)]);
++    if (!response.ok) throw new Error("Game package unavailable: " + response.status);
++    const archive = new Uint8Array(await response.arrayBuffer());
++    pyodide.FS.writeFile("/tmp/payment-rush.pyz",archive);
++    session = pyodide.runPython("import sys\nsys.path.insert(0, '/tmp/payment-rush.pyz')\nfrom payment_rush.browser import BrowserSession\nBrowserSession()");
++    status.textContent = "Online · In-memory session";
++    if (requestedPanel === "online") { resume(); screen.focus(); }
++  } catch (err) { fail(err); }
++  finally { loading = false; }
++}
++function closeOnline() { requestedPanel = null; stop(); online.hidden = true; }
++function openTerminal() {
++  closeOnline();
++  requestedPanel = "terminal";
++  terminal.hidden = false;
++  terminal.scrollIntoView({block:"start"});
++}
++byId("online").addEventListener("click",openOnline);
++retry.addEventListener("click",openOnline);
++byId("terminal").addEventListener("click",openTerminal);
++byId("back-home").addEventListener("click",closeOnline);
++document.addEventListener("visibilitychange",() => { last = performance.now(); });
++document.addEventListener("keydown",event => {
++  if (!active || event.ctrlKey || event.altKey || event.metaKey ||
++      event.target.closest("input,textarea,select") || (event.target.closest("button,a") && ["Enter"," "].includes(event.key))) return;
++  const mapped = {ArrowUp:"up",ArrowDown:"down",Enter:"enter",Escape:"escape"};
++  const key = mapped[event.key] || event.key.toLowerCase();
++  if (/^[1-6dwstjakhlpucfrqx? ]$/.test(key) || ["up","down","enter","escape"].includes(key)) {
++    event.preventDefault();
++    sendKey(key);
++  }
++});
++const quotedURL = "'" + gameURL.replace(/'/g,"''") + "'";
++const command = [
++  '$dir = Join-Path ([System.IO.Path]::GetTempPath()) ("payment-rush-" + [guid]::NewGuid())',
++  'New-Item -ItemType Directory -Path $dir -ErrorAction Stop | Out-Null',
++  'try {',
++  '  $game = Join-Path $dir "payment-rush.pyz"',
++  '  Invoke-WebRequest -Uri ' + quotedURL + ' -OutFile $game -ErrorAction Stop',
++  '  $checksum = Join-Path $dir "payment-rush.pyz.sha256"',
++  '  Invoke-WebRequest -Uri ' + "'" + (gameURL + ".sha256").replace(/'/g,"''") + "'" + ' -OutFile $checksum -ErrorAction Stop',
++  '  $expected = ((Get-Content -LiteralPath $checksum -Raw).Trim() -split "\\s+")[0]',
++  '  if ($expected -notmatch "^[A-Fa-f0-9]{64}$" -or (Get-FileHash -LiteralPath $game -Algorithm SHA256).Hash -ne $expected) { throw "Game checksum mismatch" }',
++  '  if (Get-Command py -ErrorAction SilentlyContinue) { py -3 $game }',
++  '  elseif (Get-Command python -ErrorAction SilentlyContinue) { python $game }',
++  '  else { Write-Error "Python 3.10+ is required. See GitHub Releases for native builds." }',
++  '} finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }'
++].join("\n");
++byId("powershell").textContent = command;
++byId("copy-command").addEventListener("click", async () => {
++  try {
++    await navigator.clipboard.writeText(command);
++    byId("copy-status").textContent = "Copied.";
++  } catch {
++    byId("copy-status").textContent = "Select the command above and copy it manually.";
++  }
++});
++
++// Deep links for the two play options. No automatic download occurs for terminal.
++if (window.location.hash === "#online") openOnline();
++else if (window.location.hash === "#terminal") openTerminal();
+diff --git a/web/index.html b/web/index.html
+new file mode 100644
+index 0000000..759137f
+--- /dev/null
++++ b/web/index.html
+@@ -0,0 +1,54 @@
++<!doctype html>
++<html lang="en">
++<head>
++  <meta charset="utf-8">
++  <meta name="viewport" content="width=device-width, initial-scale=1">
++  <meta name="description" content="Keep the bank alive. Play Payment Rush in your browser or terminal.">
++  <title>Payment Rush | Play</title>
++  <link rel="stylesheet" href="style.css">
++  <script defer src="app.js"></script>
++</head>
++<body>
++  <main>
++    <header>
++      <a class="brand" href="./">PAYMENT<span>RUSH</span></a>
++      <a href="https://github.com/denis-malendra/payment-rush">Source on GitHub ↗</a>
++    </header>
++    <section class="intro">
++      <div>
++        <p class="eyebrow">PAYMENT OPERATIONS ARCADE</p>
++        <h1>Keep the bank alive.<br><span>Every payment counts.</span></h1>
++        <p>Race payment deadlines, resolve incidents, and keep production running.</p>
++      </div>
++      <div class="hub" aria-hidden="true">
++        <div>● ● ● &nbsp; MOBILE / WEB / ATM / API</div>
++        <div class="route">━━━━━ [ PAYMENT HUB ] ━━━━━</div>
++        <div class="route green">↗ INSTANT &nbsp;&nbsp; ● ONLINE</div>
++        <div class="route amber">→ STANDARD &nbsp; ! GATEWAY DOWN</div>
++        <div class="route green">↘ REVIEW &nbsp;&nbsp;&nbsp; ● ONLINE</div>
++      </div>
++    </section>
++    <nav class="choices" aria-label="Choose how to play">
++      <button id="online" class="choice primary" type="button"><strong>▶ Play Online</strong><small>In your browser · No installation</small></button>
++      <button id="terminal" class="choice" type="button"><strong>⌨ Play in Terminal</strong><small>Original Python arcade</small></button>
++    </nav>
++    <section id="online-panel" hidden aria-label="Online game">
++      <div class="panel-top"><span id="status" role="status">Ready to load</span><button id="load-retry" type="button" hidden>Retry loading</button><button id="back-home" type="button">Close game</button></div>
++      <div class="screen" id="screen" tabindex="0" aria-label="Payment Rush terminal. Use keyboard or buttons below."><pre id="output">Loading game…</pre></div>
++      <div id="actions" class="actions" aria-label="Game controls"></div>
++      <p class="note">Keyboard and touch controls supported. Scores and career progress last until this tab is refreshed or closed. The game pauses when the tab is hidden.</p>
++    </section>
++    <section id="terminal-panel" hidden>
++      <h2>Play in Terminal</h2>
++      <p>With Python 3.10+ already installed, paste this command into PowerShell. It downloads the portable game into a temporary directory, starts it, and removes that package when you exit. You can review the command before running it.</p>
++      <pre id="powershell" class="command"></pre>
++      <button id="copy-command" type="button">Copy PowerShell command</button>
++      <span id="copy-status" role="status"></span>
++      <p>Don't have Python? Download a native build for Windows, macOS or Linux when available.</p>
++      <a class="link-button" href="https://github.com/denis-malendra/payment-rush/releases">GitHub Releases ↗</a>
++      <p class="note">Native builds may be unsigned. Follow the repository's checksum and platform guidance. Played locally, the game stores its normal personal profile on your device.</p>
++    </section>
++    <footer>All payments and credits are fictional. No account, telemetry or banking connections.</footer>
++  </main>
++</body>
++</html>
+diff --git a/web/style.css b/web/style.css
+new file mode 100644
+index 0000000..473631c
+--- /dev/null
++++ b/web/style.css
+@@ -0,0 +1,35 @@
++:root{color-scheme:dark;--bg:#090f16;--panel:#111d27;--line:#294047;--text:#e5efee;--muted:#a6babb;--green:#57f2ac;--amber:#ffc265}
++*{box-sizing:border-box}
++body{margin:0;background:radial-gradient(ellipse at 70% 0%,#132b2d 0,transparent 55%),var(--bg);color:var(--text);font:16px/1.5 system-ui,sans-serif}
++main{max-width:1080px;padding:24px clamp(14px,4vw,48px) 36px;margin:auto}
++header{display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid var(--line);padding-bottom:18px}
++a{color:var(--green);text-decoration:none}a:hover{text-decoration:underline}
++.brand{font:800 clamp(18px,4vw,24px)/1 monospace;color:#f5fff9;letter-spacing:-.08em}
++.brand span,.intro h1 span{color:var(--green)}
++.intro{min-height:240px;padding:32px 0;display:grid;grid-template-columns:1.2fr 1fr;align-items:center;gap:24px}
++.eyebrow{font:600 12px monospace;letter-spacing:.13em;color:var(--green)}
++h1{font-size:clamp(29px,4.6vw,48px);line-height:1.1;margin:10px 0 15px;letter-spacing:-.04em}
++.intro p:not(.eyebrow),.note,footer{color:var(--muted)}
++.hub{padding:20px;border:1px solid var(--line);background:#081513;border-radius:12px;font:clamp(9px,1.35vw,13px)/1.8 monospace;overflow:auto;white-space:nowrap;box-shadow:0 12px 40px #0005}
++.route{margin:7px 0;color:#83b8bb}.green{color:var(--green)}.amber{color:var(--amber)}
++.choices{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:0 0 24px}
++button,.link-button{cursor:pointer;border:1px solid #47716f;border-radius:8px;background:#1a3033;color:var(--text);padding:10px 14px;font:600 14px/1.3 system-ui,sans-serif}
++button:hover,.link-button:hover{border-color:var(--green);background:#234643;text-decoration:none}
++button:focus-visible,a:focus-visible,.screen:focus-visible{outline:2px solid var(--amber);outline-offset:3px}
++.choice{text-align:left;padding:19px 22px;display:grid;gap:5px}
++.choice strong{font-size:20px}.choice small{color:var(--muted)}
++.primary{background:#1b614c;border-color:#55edaf}.primary small{color:#d0f7df}
++[hidden]{display:none!important}
++section#online-panel,section#terminal-panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:clamp(10px,2.4vw,22px)}
++.panel-top{display:flex;gap:10px;justify-content:space-between;align-items:center;margin-bottom:12px;color:var(--green)}
++.panel-top #status{flex:1}
++.screen{background:#020a0a;border:1px solid #284541;border-radius:8px;overflow:auto;padding:12px;min-height:240px;scrollbar-color:#456864 #071312}
++pre{margin:0;white-space:pre;font:500 clamp(8px,1.75vw,13.5px)/1.4 ui-monospace,SFMono-Regular,Consolas,monospace}
++#output{color:#e5efee;min-width:max-content;min-height:18em}
++.actions{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}
++.actions button{font-size:13px;padding:9px 10px}
++button[aria-pressed=true]{color:#051b11;background:var(--green);border-color:var(--green)}
++.note,footer{font-size:13px}footer{margin-top:24px}
++.command{padding:14px;background:#050d12;overflow:auto;border-radius:8px;margin:12px 0 16px}
++.link-button{display:inline-block}
++@media(max-width:630px){.intro{grid-template-columns:1fr;padding:22px 0}.hub{display:none}.choices{grid-template-columns:1fr}.choice{padding:14px}.screen{padding:6px}.actions{gap:5px}}
