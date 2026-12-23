@@ -7,11 +7,14 @@ from .engine import (
     MISSIONS,
     MISSION_OBJECTIVES,
     MODES,
+    POLICY_STRIP,
     TICKS,
     UPGRADES,
+    selected_hint,
 )
 from .__main__ import ROUTES, make_game
 from .storage import ACHIEVEMENTS, achievement_progress, fresh, record_run, validate_profile
+from .tutorial import TutorialSession
 from . import ui
 
 SCHEMA_VERSION = 2
@@ -30,11 +33,16 @@ class BrowserSession:
         self.day = utc_day()
         self.session_day = self.day
         self.g = None
+        self.tutorial = None
         self.paused = False
         self.new = []
         self.save_status = ""
         self.persistence_enabled = False
         self.profile_revision = 0
+        self.run_id = 0
+        self.last_abandoned = False
+        self.last_personal_best = None
+        self.last_is_new_best = False
         self._event_cursor = 0
         self._session_events = []
 
@@ -79,20 +87,42 @@ class BrowserSession:
         else:
             self.day = self.session_day = utc_day()
             self.g = make_game(self.mode, self.diff, self.stage, None, {}, self.session_day)
+        self.tutorial = None
         self.paused, self.state = False, "game"
+        self.run_id += 1
+        self.last_abandoned = False
+        self.last_personal_best = None
+        self.last_is_new_best = False
         self._event_cursor = 0
         self._session_events = []
 
+    def start_tutorial(self):
+        """Launch the isolated 5-step guided practice exercise from menu or menu-help."""
+        if self.state not in ("menu", "help"):
+            return False
+        self.tutorial = TutorialSession()
+        self.state = "tutorial"
+        return True
+
     def finish(self, abandoned=False):
         self.new = []
+        self.last_abandoned = bool(abandoned)
         prev_unlocked = self.profile["career_unlocked"]
+        record_key = f"{self.g.mode}:{self.g.difficulty}" + (f":{self.g.stage}" if self.g.mode == "career" else "")
+        prev_best = self.profile["best"].get(record_key)
         if self.g.mode == "sandbox":
             self.save_status = "Practice: scores not recorded."
+            self.last_personal_best = None
+            self.last_is_new_best = False
         elif abandoned:
             self.save_status = "Shift ended early. Score not recorded."
+            self.last_personal_best = prev_best
+            self.last_is_new_best = False
         else:
             self.new = record_run(self.profile, self.g, self.session_day)
             self.profile_revision += 1
+            self.last_personal_best = self.profile["best"].get(record_key)
+            self.last_is_new_best = bool(self.g.score > 0 and (prev_best is None or self.g.score > prev_best))
             self.save_status = (
                 "Saved locally in this browser."
                 if self.persistence_enabled
@@ -131,6 +161,25 @@ class BrowserSession:
                 return True
         return False
 
+    def act_on_payment(self, key, expected_id=None):
+        """Execute a payment-targeted action only if expected_id still matches selection."""
+        if self.state != "game" or self.paused or self.g is None:
+            return False
+        if expected_id is not None:
+            try:
+                target_id = int(expected_id)
+            except (TypeError, ValueError):
+                return False
+            sel = self.g.selected
+            if sel is None or sel.id != target_id:
+                self._push_session_event(
+                    "selection_changed",
+                    message="Selection changed. Choose a payment.",
+                )
+                return False
+        self.key(key)
+        return True
+
     def key(self, key):
         key = str(key).lower()
         enter = key in ("enter", "\r", "\n")
@@ -149,11 +198,33 @@ class BrowserSession:
                 self.theme = ui.THEMES[(ui.THEMES.index(self.theme)+1) % len(ui.THEMES)]
                 self.profile["theme"] = self.theme
                 self.profile_revision += 1
+            elif key == "g":
+                self.start_tutorial()
             elif key in ("h", "a", "l"):
                 self.state = {"h":"help", "a":"achievements", "l":"records"}[key]
             elif enter or key == " ":
                 self.start()
-        elif self.state in ("help", "achievements", "records"):
+        elif self.state == "tutorial":
+            if self.tutorial is None:
+                self.state = "menu"
+            else:
+                outcome = self.tutorial.handle_key(key)
+                if outcome in ("skip", "menu", "start_arcade"):
+                    if self.persistence_enabled:
+                        self.profile["tutorial_v1_seen"] = True
+                        self.profile_revision += 1
+                    self.tutorial = None
+                    if outcome == "start_arcade":
+                        self.mode = "arcade"
+                        self.start(replay=False)
+                    else:
+                        self.state = "menu"
+        elif self.state == "help":
+            if key == "g":
+                self.start_tutorial()
+            elif enter or back:
+                self.state = "menu"
+        elif self.state in ("achievements", "records"):
             if enter or back:
                 self.state = "menu"
         elif self.state == "game":
@@ -238,8 +309,8 @@ class BrowserSession:
         # Never expose hidden outcome_settled or flight.unknown flags to the browser UI.
         queue = []
         for idx, tx in enumerate(g.queue):
-            rem_ticks = max(0, tx.deadline - g.tick)
-            total_sla = max(1, tx.deadline - tx.created)
+            dl = g.payment_deadline(tx, cells=6)
+            tx_hint, tx_perm = selected_hint(tx)
             queue.append({
                 "id": tx.id,
                 "reference": tx.reference,
@@ -252,9 +323,14 @@ class BrowserSession:
                 "from_dlq": tx.from_dlq,
                 "created_tick": tx.created,
                 "deadline_tick": tx.deadline,
-                "remaining_ticks": rem_ticks,
-                "remaining_seconds": max(0, (rem_ticks + TICKS - 1) // TICKS),
-                "total_sla_ticks": total_sla,
+                "remaining_ticks": dl["remaining_ticks"],
+                "remaining_seconds": dl["remaining_seconds"],
+                "total_sla_ticks": dl["total_sla_ticks"],
+                "sla_fraction": round(dl["fraction"], 4),
+                "sla_urgency": dl["urgency"],
+                "deadline_held": dl["held"],
+                "hint": tx_hint,
+                "permitted_action": tx_perm,
                 "selected": idx == g.selection,
                 "check_until_tick": tx.check_until if tx.state in ("CHECK", "RECONCILE") else 0,
             })
@@ -297,6 +373,7 @@ class BrowserSession:
                 "can_afford": cost is not None and g.budget >= cost,
             })
         can_failover = bool(g.down_lane and g.failover_until <= g.tick and g.budget >= g.failover_cost)
+        breaker_cd_sec = max(0, (g.breaker_cooldown_until - g.tick + TICKS - 1) // TICKS) if g.breaker_cooldown_until > g.tick else 0
         can_breaker = bool(
             not (g.breaker_lane and g.breaker_until > g.tick)
             and g.breaker_cooldown_until <= g.tick
@@ -306,7 +383,54 @@ class BrowserSession:
                 or g.has_event("timeout")
             )
         )
+        sel_hint, sel_perm = selected_hint(selected)
+        if not (g.down_lane and g._lane_down_active(g.down_lane)):
+            failover_reason = "No failed gateway needs backup."
+        elif g.failover_until > g.tick:
+            failover_reason = f"Backup already active for {g.down_lane.value}."
+        elif g.budget < g.failover_cost:
+            failover_reason = f"Needs {g.failover_cost} CR ({g.failover_cost - g.budget} more)."
+        else:
+            failover_reason = f"Activate {'free ' if g.failover_cost == 0 else f'{g.failover_cost} CR '}backup for {g.down_lane.value}."
+
+        if g.breaker_lane and g.breaker_until > g.tick:
+            breaker_reason = f"Breaker isolating {g.breaker_lane.value}."
+        elif breaker_cd_sec > 0:
+            breaker_reason = f"Breaker cooling down ({breaker_cd_sec}s)."
+        elif can_breaker:
+            breaker_reason = "Free isolation for degraded lane; holds queued SLAs."
+        else:
+            breaker_reason = "No degraded lane needs a circuit breaker."
+
+        if not g.dlq:
+            dlq_reason = "Dead-letter queue is empty."
+        elif len(g.queue) >= g.queue_limit:
+            dlq_reason = "Queue full: clear a payment first."
+        else:
+            dlq_reason = f"Recover oldest of {len(g.dlq)} DLQ item(s)."
+
+        if g.liquidity >= 90:
+            rebalance_reason = "Settlement liquidity is healthy."
+        elif g.budget < g.liquidity_rebalance_cost:
+            rebalance_reason = f"Needs {g.liquidity_rebalance_cost} CR ({g.liquidity_rebalance_cost - g.budget} more)."
+        else:
+            rebalance_reason = f"Restore liquidity to 100% ({g.liquidity_rebalance_cost} CR)."
+
+        route_reason = "Choose a route (1-4)." if (selected and selected.state == "NEW") else (
+            "Queue clear. Waiting for payments." if selected is None else f"Selected payment is {selected.state}; {sel_perm}."
+        )
+        check_reason = (
+            "Check UNKNOWN status." if (selected and selected.state == "UNKNOWN")
+            else "Reconcile ledger MISMATCH." if (selected and selected.state == "MISMATCH")
+            else "Requires an UNKNOWN or MISMATCH payment."
+        )
+        retry_reason = (
+            "Retry confirmed unsettled payment." if (selected and selected.state == "RETRY")
+            else "Status check must confirm NOT SETTLED first."
+        )
+
         return {
+            "run_id": self.run_id,
             "mode": g.mode,
             "mode_name": ui.NAMES[g.mode],
             "difficulty": g.difficulty,
@@ -321,6 +445,11 @@ class BrowserSession:
             "remaining_seconds": None if g.remaining is None else (g.remaining + TICKS - 1) // TICKS,
             "paused": self.paused,
             "boss_active": g.boss_active,
+            "policy_strip": POLICY_STRIP,
+            "selected_id": selected.id if selected else None,
+            "selected_hint": sel_hint,
+            "selected_action": sel_perm,
+            "breaker_cooldown_seconds": breaker_cd_sec,
             "metrics": {
                 "score": g.score,
                 "combo": g.combo,
@@ -378,6 +507,15 @@ class BrowserSession:
                 "can_dlq": bool(g.dlq and len(g.queue) < g.queue_limit),
                 "can_rebalance": bool(g.liquidity < 90 and g.budget >= g.liquidity_rebalance_cost),
             },
+            "control_reasons": {
+                "route": route_reason,
+                "check": check_reason,
+                "retry": retry_reason,
+                "failover": failover_reason,
+                "breaker": breaker_reason,
+                "dlq": dlq_reason,
+                "rebalance": rebalance_reason,
+            },
         }
 
     def _view_payload(self):
@@ -415,7 +553,10 @@ class BrowserSession:
                 "runs": self.profile["stats"]["runs"],
                 "history_count": len(self.profile.get("history", [])),
                 "persistence_enabled": self.persistence_enabled,
+                "tutorial_v1_seen": bool(self.profile.get("tutorial_v1_seen", False)),
             }
+        if state == "tutorial" and self.tutorial is not None:
+            return self.tutorial.snapshot()
         if state in ("game", "shop", "audit", "gamehelp"):
             return self._game_snapshot()
         if state == "results":
@@ -443,6 +584,14 @@ class BrowserSession:
                 "stage": g.stage,
                 "level": g.level,
                 "seed": g.seed,
+                "score": g.score,
+                "accuracy": round(g.accuracy, 1),
+                "best_combo": g.best_combo,
+                "incidents_resolved": g.recovered,
+                "incidents_total": g.incidents,
+                "abandoned": self.last_abandoned,
+                "personal_best": self.last_personal_best,
+                "is_new_best": self.last_is_new_best,
                 "save_status": self.save_status,
                 "table_rows": table_rows,
                 "report": g.shift_report(),
@@ -497,10 +646,22 @@ class BrowserSession:
             lines = ui.menu(self.mode, self.diff, self.stage, self.profile, self.day, theme, True)
             lines = [line.replace("[Q] Quit", "") for line in lines]
             actions = [(str(i+1), ui.NAMES[m], m == self.mode) for i,m in enumerate(MODES)]
-            actions += [("enter","Start shift",False),("d","Difficulty",False),
+            actions += [("enter","Start shift",False),("g","Learn to play",False),("d","Difficulty",False),
                         ("j","Next mission",False),("k","Previous mission",False),
                         ("t","Theme",False),("h","Guide",False),("a","Achievements",False),
                         ("l","Records",False)]
+        elif state == "tutorial":
+            snap = self.tutorial.snapshot()
+            lines = ui.tutorial_screen(snap, theme, True)
+            if snap["finished"]:
+                actions = [("enter", "Start Arcade", False), ("m", "Main menu", False)]
+            elif snap["step_complete"]:
+                actions = [("enter", "Next step", False), ("escape", "Skip", False)]
+            else:
+                actions = [("1", "Instant", False), ("2", "Standard", False), ("3", "Review", False), ("4", "Reject", False)]
+                if snap["requires_backup"]:
+                    actions.append(("f", "Backup (35 CR)", False))
+                actions.append(("escape", "Skip", False))
         elif state == "game":
             lines = ui.game_screen(g, self.paused, theme, True, rows=32)
             actions = [("up","↑ Select",False),("down","↓ Select",False),
@@ -524,19 +685,20 @@ class BrowserSession:
             if state == "audit":
                 lines = ui.audit(g, theme, True)
             elif state in ("help","gamehelp"):
-                lines = ui.help_screen(theme, True)
-                if state == "gamehelp":
-                    lines[-1] = " [ENTER] Return to shift"
+                lines = ui.help_screen(theme, True, in_shift=(state == "gamehelp"))
             elif state == "achievements":
                 lines = ui.achievements(self.profile, theme, True)
             else:
                 lines = ui.records(self.profile, theme, True)
             actions = [("enter","Return to shift" if state in ("audit","gamehelp") else "Main menu",False)]
+            if state == "help":
+                actions.append(("g", "Learn to play", False))
         scope = "THIS BROWSER" if self.persistence_enabled else "SESSION ONLY"
         profile_label = "LOCAL BROWSER" if self.persistence_enabled else "BROWSER SESSION"
         lines = [line.replace("LOCAL PROFILE", profile_label).replace("LOCAL ONLY", scope) for line in lines]
         return json.dumps({
             "schema_version": SCHEMA_VERSION,
+            "run_id": self.run_id,
             "state": state,
             "theme": theme,
             "paused": self.paused,

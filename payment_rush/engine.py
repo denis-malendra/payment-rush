@@ -1,9 +1,51 @@
 """Payment Rush: deterministic arcade simulation of fictional payment operations."""
 from dataclasses import dataclass
 from enum import Enum
+import math
 import random
 
 TICKS = 10
+
+POLICY_STRIP = "Repeat \u2192 4 Reject \u00b7 Risk \u2192 3 Review \u00b7 Urgent \u2192 1 Instant \u00b7 Otherwise \u2192 2 Standard"
+POLICY_STRIP_ASCII = "Repeat -> 4 Reject | Risk -> 3 Review | Urgent -> 1 Instant | Otherwise -> 2 Standard"
+POLICY_STRIP_COMPACT = "Repeat 4 > Risk 3 > Urgent 1 > Else 2"
+
+STATE_HINTS = {
+    "NEW": ("Choose a route", "1-4"),
+    "UNKNOWN": ("Settlement unconfirmed", "C Check status"),
+    "MISMATCH": ("Ledger mismatch", "C Reconcile"),
+    "CHECK": ("Checking...", "Wait or select another"),
+    "RECONCILE": ("Reconciling...", "Wait or select another"),
+    "RETRY": ("Confirmed unsettled", "R Retry"),
+}
+EMPTY_QUEUE_HINT = ("Queue clear. Waiting for payments.", "None")
+
+
+def selected_hint(payment):
+    """Return (hint, permitted_action) for the currently selected payment or empty queue."""
+    if payment is None:
+        return EMPTY_QUEUE_HINT
+    return STATE_HINTS.get(payment.state, ("Wait or select another", "None"))
+
+
+def deadline_metrics(remaining_ticks, total_sla_ticks, held=False, cells=6):
+    """Compute canonical deadline display values shared by terminal and browser."""
+    rem = max(0, int(remaining_ticks))
+    total = max(1, int(total_sla_ticks))
+    seconds = (rem + TICKS - 1) // TICKS
+    fraction = max(0.0, min(1.0, rem / total))
+    filled = min(cells, math.ceil(cells * fraction)) if rem > 0 else 0
+    urgency = "bad" if rem <= 30 else "warn" if rem <= 60 else "normal"
+    return {
+        "remaining_ticks": rem,
+        "total_sla_ticks": total,
+        "remaining_seconds": seconds,
+        "fraction": fraction,
+        "filled_cells": filled,
+        "total_cells": cells,
+        "urgency": urgency,
+        "held": bool(held),
+    }
 
 class Route(str, Enum):
     INSTANT = "INSTANT"
@@ -89,6 +131,7 @@ class Payment:
     outcome_settled: bool = False
     check_until: int = 0
     from_dlq: bool = False
+    held_ticks: int = 0
 
     @property
     def route(self):
@@ -159,6 +202,17 @@ class Game:
         self.cooldowns = {r: 0 for r in LANES}
         self.events: list[dict] = []
         self.event_seq = 0
+        self.error_counts = {
+            "repeat": 0,
+            "risk": 0,
+            "urgent": 0,
+            "standard": 0,
+            "expired_queue": 0,
+            "expired_flight": 0,
+            "overflow": 0,
+            "unknown_expired": 0,
+            "mismatch_expired": 0,
+        }
         self.message, self.message_type = "Select a payment; press 1-4 to send it.", "info"
         self.spawn()
 
@@ -318,6 +372,7 @@ class Game:
         if len(self.queue) >= self.queue_limit:
             self.closed_ids.add(p.id)
             self._park_dlq(p, "Queue overflow")
+            self.error_counts["overflow"] += 1
             self.penalty("Queue overflow: a payment was lost.", True, payment=p)
             return
         self.queue.append(p)
@@ -341,6 +396,19 @@ class Game:
             self.event_until if self.event in ("gateway", "database") else 0,
         )
         return down_until > self.tick
+
+    def is_deadline_held(self, p):
+        """Exact engine predicate for whether a payment's deadline is held under a circuit breaker."""
+        if not (self.breaker_lane and self.breaker_until > self.tick):
+            return False
+        target = p.route if p.state == "NEW" else p.route_used
+        return target == self.breaker_lane and p.state in ("NEW", "RETRY")
+
+    def payment_deadline(self, p, cells=6):
+        """Return canonical deadline metrics for a payment using engine ticks and held state."""
+        rem = max(0, p.deadline - self.tick)
+        total = max(1, (p.deadline - p.created) - p.held_ticks)
+        return deadline_metrics(rem, total, held=self.is_deadline_held(p), cells=cells)
 
     def available(self, lane):
         if lane == Route.REJECT: return True
@@ -409,6 +477,13 @@ class Game:
         if lane != p.route:
             self.remove_selected()
             self.closed_ids.add(p.id)
+            cat = {
+                Route.REJECT: "repeat",
+                Route.REVIEW: "risk",
+                Route.INSTANT: "urgent",
+                Route.STANDARD: "standard",
+            }[p.route]
+            self.error_counts[cat] += 1
             self.penalty(f"#{p.reference}: expected {p.route.value}.", payment=p)
             return False
         if not self.available(lane):
@@ -719,9 +794,9 @@ class Game:
             self._emit("breaker_reset", lane=released)
         elif self.breaker_lane and self.breaker_until > self.tick:
             for p in self.queue:
-                target = p.route if p.state == "NEW" else p.route_used
-                if target == self.breaker_lane and p.state in ("NEW", "RETRY"):
+                if self.is_deadline_held(p):
                     p.deadline += 1
+                    p.held_ticks += 1
 
         # Expire finished DLQ entries.
         self.dlq = [item for item in self.dlq if item.expires > self.tick]
@@ -734,11 +809,18 @@ class Game:
             self.event_causes.pop(name, None)
             self.cascaded_from.discard(name)
             self.recovered += 1
-            if name == "audit" and self.wrong + self.missed == self.audit_baseline:
+            clean_audit = name == "audit" and self.wrong + self.missed == self.audit_baseline
+            if clean_audit:
                 self.score += 200
                 self.budget += 50
                 self.notify("Clean audit! +200 points and 50 credits.", "good")
-            self._emit("incident_resolved", event=name)
+            self._emit(
+                "incident_resolved",
+                event=name,
+                clean_audit=clean_audit,
+                points=200 if clean_audit else 0,
+                credits=50 if clean_audit else 0,
+            )
         if expired_events:
             if not (self.has_event("gateway") or self.has_event("database")):
                 self.down_lane, self.failover_until = None, 0
@@ -801,6 +883,7 @@ class Game:
                 self.flights.remove(f)
                 self.closed_ids.add(f.payment.id)
                 self._park_dlq(f.payment, "In-flight SLA missed")
+                self.error_counts["expired_flight"] += 1
                 self.penalty(f"#{f.payment.reference}: processing SLA missed.", True, payment=f.payment)
         for p in self.queue[:]:
             if p.state in ("CHECK", "RECONCILE") and self.tick >= p.check_until:
@@ -819,6 +902,12 @@ class Game:
                 self.queue.remove(p)
                 self.closed_ids.add(p.id)
                 self._park_dlq(p, "SLA expired")
+                if p.state == "UNKNOWN":
+                    self.error_counts["unknown_expired"] += 1
+                elif p.state == "MISMATCH":
+                    self.error_counts["mismatch_expired"] += 1
+                else:
+                    self.error_counts["expired_queue"] += 1
                 self.penalty(f"#{p.reference} expired (SLA missed).", True, payment=p)
         self.clamp()
         if selected is not None and selected in self.queue:
@@ -869,6 +958,25 @@ class Game:
                 "met": avail_met,
             },
         ]
+
+    def actionable_tip(self):
+        """Return one concise tip from an attributable error category, or None."""
+        counts = self.error_counts
+        if not any(counts.values()):
+            return None
+        top_cat = max(counts, key=lambda k: counts[k])
+        tips = {
+            "repeat": "Check REPEAT flags first: repeated references always go to 4 Reject.",
+            "risk": "RISK overrides URGENT: send flagged payments to 3 Review before Instant.",
+            "urgent": "Send URGENT payments without risk or repeat flags to 1 Instant.",
+            "standard": "Payments with no special flags belong on 2 Standard.",
+            "unknown_expired": "Check UNKNOWN timeouts promptly with C so safe retries finish before SLA expiry.",
+            "mismatch_expired": "Reconcile MISMATCH payments with C before their deadline runs out.",
+            "overflow": "Queue overflowed: clear regular traffic faster or buy Queue capacity in Shop (U).",
+            "expired_queue": "Watch amber (6s) and red (3s) deadlines; trip Circuit Breaker (B) to hold SLAs during outages.",
+            "expired_flight": "Route payments earlier or upgrade Processor (U) when lanes slow down under lag.",
+        }
+        return tips.get(top_cat)
 
     def shift_report(self):
         """Structured end-of-shift operational KPIs, objectives and decision insights."""
@@ -928,6 +1036,7 @@ class Game:
                 "boss_survived": bool(self.boss_triggered and self.won),
             },
             "insights": insights[:4],
+            "actionable_tip": self.actionable_tip(),
         }
 
     def auto_action(self):
