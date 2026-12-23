@@ -21,6 +21,8 @@ ACHIEVEMENTS = {
 COUNTERS = ("runs", "correct", "risk", "failovers", "retries", "incidents")
 HISTORY_LIMIT = 50
 VALID_GRADES = ("S", "A", "B", "C", "D")
+VALID_THEMES = ("classic", "matrix", "amber", "ice", "navy")
+VALID_DISPLAY_MODES = ("auto", "classic", "enhanced")
 
 
 def data_dir():
@@ -122,8 +124,12 @@ def validate_profile(raw, legacy_scores=None):
     stats = raw.get("stats")
     if isinstance(stats, dict):
         p["stats"] = {k: _num(stats.get(k)) for k in COUNTERS}
-    if raw.get("theme") in ("classic", "matrix", "amber", "ice"):
+    if raw.get("theme") in VALID_THEMES:
         p["theme"] = raw["theme"]
+    if raw.get("display_mode") in VALID_DISPLAY_MODES:
+        p["display_mode"] = raw["display_mode"]
+    if raw.get("tutorial_v1_seen") is True:
+        p["tutorial_v1_seen"] = True
     history = raw.get("history", [])
     if isinstance(history, list):
         cleaned = []

@@ -11,6 +11,7 @@ from . import __version__
 from .engine import Game, Route, DIFFICULTIES, MODES, MISSIONS, EVENTS
 from .storage import load_profile, save_profile, record_run
 from .terminal import Terminal
+from .tutorial import TutorialSession
 from . import ui
 
 ROUTES=dict(zip("1234",(Route.INSTANT,Route.STANDARD,Route.REVIEW,Route.REJECT)))
@@ -53,11 +54,13 @@ def headless(args,sandbox):
 def play(args,sandbox):
     profile=load_profile()
     theme=args.theme or profile["theme"]
+    display_mode=args.display or profile.get("display_mode","auto")
     color=not args.no_color and "NO_COLOR" not in os.environ
     mode,diff,stage=args.mode,args.difficulty,min(args.stage,profile["career_unlocked"])
     day=datetime.now(timezone.utc).date().isoformat()
     state="menu"
     g=None
+    tutorial=None
     paused=False
     new=[]
     save_status=""
@@ -78,6 +81,7 @@ def play(args,sandbox):
             save_status="Local profile saved." if save_profile(profile) else "Profile could not be saved."
         state="results"
     with Terminal() as terminal:
+        unicode_ok=terminal.supports_unicode() if hasattr(terminal,"supports_unicode") else False
         last=time.monotonic()
         was_small=False
         while True:
@@ -115,6 +119,14 @@ def play(args,sandbox):
                         theme=ui.THEMES[(ui.THEMES.index(theme)+1)%len(ui.THEMES)]
                         profile["theme"]=theme
                         save_profile(profile)
+                    elif key=="v":
+                        display_mode=ui.DISPLAY_MODES[(ui.DISPLAY_MODES.index(display_mode)+1)%len(ui.DISPLAY_MODES)]
+                        profile["display_mode"]=display_mode
+                        save_profile(profile)
+                    elif key=="g":
+                        tutorial=TutorialSession()
+                        state="tutorial"
+                        break
                     elif key=="h": state="help"
                     elif key=="a": state="achievements"
                     elif key=="l": state="records"
@@ -123,7 +135,27 @@ def play(args,sandbox):
                         g=make_game(mode,diff,stage,args.seed,sandbox,session_day)
                         paused,state=False,"game"
                         break
-                elif state in ("help","achievements","records"):
+                elif state=="tutorial":
+                    action=tutorial.handle_key(key)
+                    if action in ("skip","menu","start_arcade"):
+                        profile["tutorial_v1_seen"]=True
+                        save_profile(profile)
+                        tutorial=None
+                        if action=="start_arcade":
+                            mode="arcade"
+                            session_day=datetime.now(timezone.utc).date().isoformat()
+                            g=make_game("arcade",diff,stage,args.seed,sandbox,session_day)
+                            paused,state=False,"game"
+                        else:
+                            state="menu"
+                        break
+                elif state=="help":
+                    if key=="g":
+                        tutorial=TutorialSession()
+                        state="tutorial"
+                        break
+                    elif key in ("\r","\n","q","\x1b"): state="menu"
+                elif state in ("achievements","records"):
                     if key in ("\r","\n","q","\x1b"): state="menu"
                 elif state=="game":
                     if key=="q":
@@ -166,15 +198,16 @@ def play(args,sandbox):
                     if key in ("\r","\n"):
                         if g.mode=="career" and g.won and not demo: stage=min(profile["career_unlocked"],g.stage+1)
                         state="menu"
-            if state=="menu": lines=ui.menu(mode,diff,stage,profile,day,theme,color)
-            elif state=="help": lines=ui.help_screen(theme,color)
+            if state=="menu": lines=ui.menu(mode,diff,stage,profile,day,theme,color,display_mode)
+            elif state=="tutorial": lines=ui.tutorial_screen(tutorial.snapshot(),theme,color,cols=size.columns,rows=size.lines)
+            elif state=="help": lines=ui.help_screen(theme,color,in_shift=False)
             elif state=="achievements": lines=ui.achievements(profile,theme,color)
             elif state=="records": lines=ui.records(profile,theme,color)
-            elif state=="gamehelp": lines=ui.help_screen(theme,color)[:-1]+[" [ENTER] Return to shift"]
-            elif state=="game": lines=ui.game_screen(g,paused,theme,color,demo,rows=size.lines)
+            elif state=="gamehelp": lines=ui.help_screen(theme,color,in_shift=True)
+            elif state=="game": lines=ui.game_screen(g,paused,theme,color,demo,rows=size.lines,cols=size.columns,display_mode=display_mode,unicode_ok=unicode_ok)
             elif state=="shop": lines=ui.upgrades(g,theme,color)
             elif state=="audit": lines=ui.audit(g,theme,color)
-            else: lines=ui.results(g,new,save_status,theme,color,demo)
+            else: lines=ui.results(g,new,save_status,theme,color,demo,rows_avail=size.lines)
             terminal.draw(lines)
             time.sleep(.075)
 
@@ -186,6 +219,7 @@ def main(argv=None):
     parser.add_argument("--stage",type=int,choices=range(1,len(MISSIONS)+1),default=1)
     parser.add_argument("--seed",type=int,help="Repeat a deterministic payment sequence.")
     parser.add_argument("--theme",choices=ui.THEMES)
+    parser.add_argument("--display",choices=ui.DISPLAY_MODES,help="Terminal layout: auto, classic, or enhanced.")
     parser.add_argument("--no-color",action="store_true")
     parser.add_argument("--scenario",help="Local JSON scenario; only affects Sandbox.")
     parser.add_argument("--demo",action="store_true",help="Watch automatic routing (no scores saved).")

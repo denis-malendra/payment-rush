@@ -8,43 +8,40 @@ A fast, original terminal arcade game inspired by payment operations. Route fict
 
 ```text
  PAYMENT RUSH   INCIDENT COMMANDER   STAGE 4/8   TIME LEFT 00:49
-----------------------------------------------------------------------------
  SCORE 004250  COMBO x14   ACCURACY 100.0%    INTEGRITY [#####]
- CREDITS   804  QUEUE  4/8   IN FLIGHT 2   AVG  2.3s
-----------------------------------------------------------------------------
+ CREDITS   804  QUEUE  3/8   FLIGHT 0   AVG  0.0s  LIQ 100%  DLQ 0
  NETWORK    MOBILE / WEB / ATM / API -> PAYMENT HUB
- [HUB] .....*......... > INSTANT  [OPEN  ]
- [HUB] ............... > STANDARD [DOWN  ]
- [HUB] ..........*.... > REVIEW   [OPEN  ]
-----------------------------------------------------------------------------
- INCOMING PAYMENTS  /  UP-DOWN / W-S to select; * retry or check
-    REF     SRC    AMOUNT(CR)    PRIORITY  RISK  REPEAT   STATE     SLA
- >  000045  API       2,400.00    URGENT    -     -      UNKNOWN    10s
-    000046  MOB         120.00    REGULAR   YES   -      NEW        12s
-    000047  WEB         501.10    REGULAR   -     YES    NEW         9s
-
- INCIDENT: GATEWAY  4s
- Standard gateway DOWN. F activates backup.
+ [HUB] ............... > INSTANT  [OPEN    ]
+ [HUB] ............... > STANDARD [DOWN    ]
+ [HUB] ............... > REVIEW   [OPEN    ]
+ INCOMING PAYMENTS / Settlement unconfirmed (C Check status)
+    REF     SRC  AMOUNT(CR)  PRIORITY RSK RPT STATE      SLA
+ >  000045  API   2,400.00  URGENT  -   -   UNKNOWN   !  3s
+    000046  MOB     120.00  REGULAR YES -   NEW         12s
+    000047  WEB     501.10  REGULAR -   YES NEW          7s
+ Showing 1-3 of 3   Approved 18 | Review 4 | Reject 3
+ INCIDENT: STANDARD down | 4s | F Backup 35 CR | B Breaker
+ #000043 settled via INSTANT (+145 pts)
 ----------------------------------------------------------------------------
  GAMEPLAY                              MENU
  [1] Instant                           [C] Check status
  [2] Standard                          [R] Retry payment
  [3] Review                            [F] Gateway backup
  [4] Reject                            [U] Infrastructure shop
- Policy: repeat > risk > urgent        [A] Audit log
- [UP/DOWN] or [W/S] Select              [P] Pause
-                                       [?] Help
+ Repeat 4 > Risk 3 > Urgent 1 > Else 2 [A] Audit log
+ [UP/DOWN] or [W/S] Select             [P] Pause
+ [B] Breaker  [E] DLQ  [V] Liquidity   [?] Help
                                        [Q] End shift / results
 ```
 
-Illustrative terminal layout; live lanes display moving ASCII packets.
+Actual compact 78×25 terminal capture during a gateway outage and critical `UNKNOWN` deadline; larger terminals (≥ 100×30) automatically upgrade to the Enhanced layout with 6-cell deadline bars (`[##----] !  3s`), full policy strip, and up to 10 visible queue rows at 120×35.
 
 ## Play now
 
 | Play online | Play in terminal |
 |---|---|
 | [Open browser game](https://denis-malendra.github.io/payment-rush/#online) | [PowerShell launcher](https://denis-malendra.github.io/payment-rush/#terminal) or [GitHub Releases](https://github.com/denis-malendra/payment-rush/releases) |
-| Payment Rush 2.0 Command Center: live SVG network, moving packets, SLA bars, audio, plus Classic ASCII toggle. | Original standalone ASCII terminal game; use Python 3.10+ for the portable launcher or a native release. |
+| Payment Rush 2.1 Command Center: guided 5-step first shift, responsive desktop/tablet/mobile command center, live SVG network, SLA bars, audio, plus Classic ASCII toggle. | Original standalone Python terminal game with Auto / Classic / Enhanced display modes and ASCII/no-color fallback; use Python 3.10+ for the portable launcher or a native release. |
 
 The browser and PowerShell links become available after GitHub Pages is enabled and deployed. Online play runs the **same Python simulation** via Pyodide in the browser, with all six game modes and local per-browser records, run history (last 50 finished shifts), achievements, theme, and career progress saved via `localStorage` on your device. There is no game server, login, telemetry, cookies, or data upload. You can pause local browser saving or clear all saved browser data anytime from the toolbar or Records & History screen. The browser fetches the game and pinned Python runtime assets (the runtime from jsDelivr) and may cache these like any website.
 
@@ -83,7 +80,29 @@ payment-rush
 
 The CI workflow creates these assets and SHA-256 files after tests. The packaged builds are not code-signed or notarized. If your OS blocks a binary, use the Python source or portable version instead of bypassing protection. Verify SHA-256 against the matching published file (e.g. `Get-FileHash .\asset.zip -Algorithm SHA256` in PowerShell, `shasum -a 256 asset.tar.gz` on macOS, or `sha256sum asset.tar.gz` on Linux).
 
-Requires a modern ANSI-capable interactive terminal of at least **78 columns × 25 rows**. PowerShell ISE and redirected output are not supported. An undersized screen pauses the simulation. Native Windows and macOS interactive behavior must be checked before stamping the first stable release.
+Requires a modern ANSI-capable interactive terminal of at least **78 columns × 25 rows**. PowerShell ISE and redirected output are not supported. An undersized screen pauses the simulation and restores your previous pause state when resized back.
+
+### Terminal display modes and fallbacks
+
+From the main menu, press **V** (or pass `--display auto|classic|enhanced`) to choose a layout:
+
+- **Auto (default)**: uses the **Enhanced** layout with box borders, 6-cell deadline bars (`[##----]`), and 6–10 visible queue rows on interactive UTF-8 terminals of at least **100×30** (and up to 10 rows + feedback history at **120×35**); automatically uses **Compact ASCII** below 100×30 or on non-UTF-8 consoles.
+- **Classic**: always uses the compact 78×25 ASCII layout even on large UTF-8 terminals.
+- **Enhanced**: enables the wide layout at ≥ 100×30 and safely falls back to ASCII borders when UTF-8 box drawing is unsupported, or to Compact below 100×30.
+
+Color capability is kept separate from Unicode: `--no-color` and `NO_COLOR` render cleanly using `>`, `!`, `HELD`, text labels, and ASCII bars without escape sequences. In the browser edition, the **ASCII View** toolbar switch remains independent of terminal display settings.
+
+## Guided first shift ("Learn to play")
+
+New to Payment Rush? Choose **Learn to play (`G`)** alongside **Start shift (`Enter`)** on the main menu (or replay it anytime from the menu or Operations Guide). The guided first shift is a fixed, unscored 5-step exercise shared by both terminal and browser:
+
+1. Regular payment (`#0101`) → `2 Standard`
+2. Urgent payment (`#0102`) → `1 Instant`
+3. Risk + Urgent (`#0103`) → `3 Review` (Risk outranks Urgent)
+4. Repeat + Risk (`#0101`, new request ID) → `4 Reject` (Repeat overrides every flag)
+5. Gateway outage (`#0105`, Standard DOWN, 100 CR) → `F Backup` (65 CR left) then `2 Standard`
+
+Practice runs in isolated state with no timer, no score, and no effect on career progress, records, or daily seeds. When local saving is enabled, completing or skipping records only an optional `tutorial_v1_seen` flag.
 
 ## How to play in one minute
 
@@ -129,7 +148,7 @@ A correct action sends a payment through an animated processing lane. The paymen
 
 Timed modes display a decreasing MM:SS countdown. Survival and Sandbox remain endless and display elapsed time. The clock stops while paused or in the shop, audit log, or guide. Every completed or manually ended run displays a score table; demos and Sandbox never save records, and Q abandons a shift without saving.
 
-In Career, use J/K to choose an unlocked mission. Press D to cycle difficulty (Daily Challenge is always normal). Three difficulty choices adjust arrivals, deadlines, and integrity. Press T to switch palette (Classic, Matrix, Amber, Ice). Press A for achievements or L for personal records from the main menu.
+In Career, use J/K to choose an unlocked mission. Press D to cycle difficulty (Daily Challenge is always normal). Three difficulty choices adjust arrivals, deadlines, and integrity. Press T to switch palette (Classic, Navy, Matrix, Amber, Ice) and V in the terminal menu to cycle Display mode (Auto, Classic, Enhanced). Press G for Learn to play, A for achievements, or L for personal records from the main menu.
 
 ### Career progression
 
@@ -171,7 +190,7 @@ Actions are simulated locally. No real credentials, payment data, banking connec
 python -m payment_rush --mode incident --difficulty hard
 python -m payment_rush --demo --seed 42
 python -m payment_rush --headless-demo --mode career --stage 8 --seed 42
-python -m payment_rush --theme matrix
+python -m payment_rush --theme navy --display enhanced
 python -m payment_rush --no-color
 python -m payment_rush --mode sandbox --scenario scenarios/incident-drill.json
 python -m payment_rush --version

@@ -57,12 +57,19 @@ class Terminal:
     def size():
         return shutil.get_terminal_size((80, 24))
 
+    @staticmethod
+    def supports_unicode():
+        from . import ui
+        return ui.can_use_unicode(getattr(sys.stdout, "encoding", ""), sys.stdout.isatty())
+
     def draw(self, lines):
-        # Rewrite the visible screen without clearing between frames.
+        # Rewrite the visible screen without clearing between frames; clear on resize.
+        from . import ui
         size = self.size()
+        max_cells = max(1, size.columns - 1)
         frame = [CLEAR if getattr(self, "last_size", None) != size else ESC + "[H"]
         for i, line in enumerate(lines[:size.lines]):
-            frame.extend((line, ESC + "[0m" + ESC + "[K"))
+            frame.extend((ui.clip_ansi(line, max_cells), ESC + "[0m" + ESC + "[K"))
             if i < size.lines - 1:
                 frame.append("\r\n")
         frame.append(ESC + "[J")
