@@ -12,6 +12,12 @@ const outputEl = byId("output");
 const actionsEl = byId("actions");
 const statusEl = byId("status");
 const retryBtn = byId("load-retry");
+const loadingRetryBtn = byId("loading-retry-btn");
+const loadingTerminalLink = byId("loading-terminal-link");
+const loadingSpinner = byId("loading-spinner");
+const loadingTextEl = byId("loading-text");
+const loadingDetailEl = byId("loading-detail");
+const loadingErrorActions = byId("loading-error-actions");
 const saveToggleBtn = byId("save-toggle");
 const clearHistoryBtn = byId("clear-history-btn");
 const soundToggleBtn = byId("sound-toggle");
@@ -19,6 +25,7 @@ const musicToggleBtn = byId("music-toggle");
 const viewToggleBtn = byId("view-toggle");
 const toastsEl = byId("toasts");
 const fxLayerEl = byId("fx-layer");
+const srAnnouncer = byId("sr-announcements");
 
 const STORAGE_PROFILE_KEY = "payment_rush.profile.v1";
 const STORAGE_PREF_KEY = "payment_rush.save_enabled.v1";
@@ -77,11 +84,14 @@ const browserStorage = {
 
 const runtime = "https://cdn.jsdelivr.net/pyodide/v0.27.7/full/";
 const gameURL = new URL("payment-rush.pyz", window.location.href).href;
-const reducedMotionQuery = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : { matches: false };
+const reducedMotionQuery = window.matchMedia
+  ? window.matchMedia("(prefers-reduced-motion: reduce)")
+  : { matches: false };
 
 const VIEWS = {
   loading: byId("view-loading"),
   menu: byId("view-menu"),
+  tutorial: byId("view-tutorial"),
   game: byId("view-game"),
   shop: byId("view-shop"),
   audit: byId("view-audit"),
@@ -92,46 +102,57 @@ const VIEWS = {
 };
 
 const ANSI_COLORS = {
-  32: "#339b60", 33: "#d2a645", 90: "#879b9d", 91: "#ff7772",
-  92: "#66f1ac", 93: "#ffcc66", 94: "#8dafff", 96: "#75e1e9", 97: "#e5efee"
+  32: "#339b60", 33: "#d2a645", 37: "#a8b8cd", 90: "#879b9d", 91: "#f87171",
+  92: "#34d399", 93: "#fbbf24", 94: "#8dafff", 95: "#c084fc", 96: "#22d3ee", 97: "#e2e8f0",
 };
 
+let pyodideInstance = null;
 let session = null;
 let loading = false;
 let active = false;
 let rafId = null;
+let loopToken = 0;
 let lastEngineAt = 0;
 let lastSyncAt = 0;
 let requestedPanel = null;
 let asciiMode = false;
 let latestFrame = null;
 let previousAsciiActions = "";
+
+let currentRunId = -1;
 let lastScoreShown = null;
 let lastComboShown = null;
+let prevComboValue = 0;
+let comboMilestoneTimer = null;
 let lastIntegrityKey = "";
 let lastIncidentSig = "";
 let lastObjectivesSig = "";
-let lastLifecycle = null;
+let incidentExpanded = false;
+let lastEventFeedback = { text: "Select a payment; press 1–4 to send it.", kind: "info" };
+let seenEventKeys = new Set();
+
 let storageReady = false;
 let saveEnabled = false;
 let lastSavedRevision = -1;
 let clearConfirmTimer = null;
 
-// Stable DOM maps to prevent full-DOM rebuilds every frame
+let userNetworkPref = null; // null = auto by viewport height/width
+let moreDrawerOpen = false;
+let overlayOpener = null;
+
+// Screen-reader announcement batching for bursts (never deadline ticks)
+let srPending = [];
+let srFlushTimer = null;
+
+// Stable DOM maps keyed strictly by payment.id
 const queueRowMap = new Map();
 const flightDotMap = new Map();
 const inboundPackets = [];
-const activeBursts = [];
+const endpointGlowTimers = new Map();
 
 const SVG_PATHS = {};
-const LANE_CENTERS = {
-  INSTANT: { x: 730, y: 52 },
-  STANDARD: { x: 730, y: 138 },
-  REVIEW: { x: 730, y: 224 },
-  REJECT: { x: 386, y: 138 },
-};
 
-/* ================= Synthesized Web Audio (Zero External Assets) ================= */
+/* ================= Synthesized Web Audio (Single Shared Context) ================= */
 
 class RetroAudio {
   constructor() {
@@ -155,7 +176,7 @@ class RetroAudio {
     return this.ctx;
   }
 
-  tone(freq, duration, type = "triangle", gainPeak = 0.06, delay = 0) {
+  tone(freq, duration, type = "triangle", gainPeak = 0.055, delay = 0) {
     if (!this.sfxEnabled || document.hidden) return;
     const ctx = this.ensureContext();
     if (!ctx) return;
@@ -176,30 +197,29 @@ class RetroAudio {
   play(kind, combo = 1) {
     if (!this.sfxEnabled) return;
     if (kind === "arrival") {
-      this.tone(420, 0.05, "sine", 0.025);
+      this.tone(420, 0.05, "sine", 0.022);
     } else if (kind === "dispatched") {
-      this.tone(520, 0.06, "triangle", 0.035);
+      this.tone(520, 0.06, "triangle", 0.032);
     } else if (kind === "settled") {
-      const lift = Math.min(180, combo * 10);
-      this.tone(540 + lift, 0.09, "triangle", 0.055, 0);
-      this.tone(720 + lift, 0.13, "triangle", 0.055, 0.065);
+      const lift = Math.min(180, combo * 8);
+      this.tone(540 + lift, 0.08, "triangle", 0.05, 0);
+      this.tone(720 + lift, 0.12, "triangle", 0.05, 0.06);
     } else if (kind === "reviewed" || kind === "rejected") {
-      this.tone(600, 0.08, "sine", 0.045, 0);
-      this.tone(680, 0.1, "sine", 0.04, 0.055);
+      this.tone(600, 0.08, "sine", 0.04, 0);
+      this.tone(680, 0.1, "sine", 0.038, 0.055);
     } else if (kind === "penalty") {
-      this.tone(170, 0.18, "sawtooth", 0.05, 0);
-      this.tone(130, 0.2, "sawtooth", 0.045, 0.1);
+      this.tone(170, 0.16, "sawtooth", 0.048, 0);
+      this.tone(130, 0.18, "sawtooth", 0.042, 0.09);
     } else if (kind === "incident") {
-      this.tone(780, 0.1, "square", 0.035, 0);
-      this.tone(580, 0.12, "square", 0.035, 0.11);
+      this.tone(760, 0.09, "square", 0.032, 0);
+      this.tone(560, 0.11, "square", 0.032, 0.1);
     } else if (kind === "powerup") {
-      this.tone(400, 0.08, "triangle", 0.05, 0);
-      this.tone(560, 0.08, "triangle", 0.05, 0.06);
-      this.tone(760, 0.14, "triangle", 0.055, 0.12);
-    } else if (kind === "achievement") {
-      [523, 659, 784, 1046].forEach((f, i) => this.tone(f, 0.14, "triangle", 0.06, i * 0.08));
+      this.tone(420, 0.07, "triangle", 0.048, 0);
+      this.tone(620, 0.11, "triangle", 0.048, 0.06);
+    } else if (kind === "achievement" || kind === "milestone") {
+      [523, 659, 784].forEach((f, i) => this.tone(f, 0.12, "triangle", 0.052, i * 0.07));
     } else if (kind === "warn") {
-      this.tone(460, 0.09, "square", 0.03, 0);
+      this.tone(460, 0.08, "square", 0.028, 0);
     }
   }
 
@@ -219,7 +239,7 @@ class RetroAudio {
       osc.type = "sine";
       osc.frequency.setValueAtTime(f, now);
       gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.exponentialRampToValueAtTime(0.018, now + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.016, now + 0.03);
       gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
       osc.connect(gain);
       gain.connect(ctx.destination);
@@ -245,7 +265,33 @@ class RetroAudio {
 
 const audio = new RetroAudio();
 
-/* ================= Helpers & FX ================= */
+/* ================= Helpers, Announcements & Visual FX ================= */
+
+function announce(text, immediate = false) {
+  if (!srAnnouncer || !text) return;
+  if (immediate) {
+    if (srFlushTimer !== null) {
+      clearTimeout(srFlushTimer);
+      srFlushTimer = null;
+    }
+    srPending = [];
+    srAnnouncer.textContent = "";
+    window.setTimeout(() => { srAnnouncer.textContent = text; }, 10);
+    return;
+  }
+  srPending.push(text);
+  if (srPending.length > 4) srPending = srPending.slice(-4);
+  if (srFlushTimer !== null) return;
+  srFlushTimer = window.setTimeout(() => {
+    srFlushTimer = null;
+    if (!srPending.length) return;
+    const msg = srPending.length === 1
+      ? srPending[0]
+      : srPending.slice(0, 2).join(" ") + (srPending.length > 2 ? ` (+${srPending.length - 2} updates)` : "");
+    srPending = [];
+    srAnnouncer.textContent = msg;
+  }, 180);
+}
 
 function cacheSvgPaths() {
   ["MOB", "WEB", "ATM", "API"].forEach(src => {
@@ -268,9 +314,17 @@ function formatCredits(cents) {
   return (cents / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
 function showToast(title, body, kind = "good") {
   const el = document.createElement("div");
-  el.className = "toast" + (kind === "warn" ? " warn" : "");
+  el.className = "toast" + (kind === "warn" ? " warn" : kind === "milestone" ? " milestone" : "");
   const h = document.createElement("div");
   h.className = "toast-title";
   h.textContent = title;
@@ -279,87 +333,133 @@ function showToast(title, body, kind = "good") {
   p.textContent = body;
   el.append(h, p);
   toastsEl.append(el);
-  while (toastsEl.children.length > 3) {
+  while (toastsEl.children.length > 2) {
     toastsEl.firstElementChild.remove();
   }
-  window.setTimeout(() => { el.remove(); }, 4200);
+  window.setTimeout(() => { el.remove(); }, 3400);
 }
 
-function spawnFloatScore(text, kind = "good", anchorEl = null) {
+function triggerEndpointGlow(lane) {
   if (reducedMotionQuery.matches || asciiMode) return;
-  const el = document.createElement("div");
-  el.className = "float-score" + (kind === "bad" ? " bad" : kind === "bonus" ? " bonus" : "");
-  el.textContent = text;
-  const consoleRect = consoleEl.getBoundingClientRect();
-  let x = consoleRect.width * 0.5;
-  let y = 96;
-  if (anchorEl) {
-    const r = anchorEl.getBoundingClientRect();
-    if (r.width > 0 && consoleRect.width > 0) {
-      x = r.left - consoleRect.left + r.width * 0.5;
-      y = r.top - consoleRect.top + 8;
-    }
-  }
-  el.style.left = Math.round(x) + "px";
-  el.style.top = Math.round(y) + "px";
-  fxLayerEl.append(el);
-  while (fxLayerEl.children.length > 10) {
-    fxLayerEl.firstElementChild.remove();
-  }
-  window.setTimeout(() => { el.remove(); }, 980);
+  const node = byId("node-lane-" + lane);
+  if (!node) return;
+  const existing = endpointGlowTimers.get(lane);
+  if (existing) clearTimeout(existing);
+  node.classList.add("endpoint-glow");
+  const timer = window.setTimeout(() => {
+    node.classList.remove("endpoint-glow");
+    endpointGlowTimers.delete(lane);
+  }, 180);
+  endpointGlowTimers.set(lane, timer);
 }
 
-function spawnSvgBurst(lane, isBad = false) {
-  if (reducedMotionQuery.matches || asciiMode) return;
-  const pos = LANE_CENTERS[lane] || LANE_CENTERS.STANDARD;
-  const layer = byId("packet-layer");
-  const ring = document.createElementNS(SVG_NS, "circle");
-  ring.setAttribute("cx", String(pos.x));
-  ring.setAttribute("cy", String(pos.y));
-  ring.setAttribute("r", "6");
-  ring.setAttribute("class", "packet-ring" + (isBad ? " bad" : ""));
-  layer.appendChild(ring);
-  activeBursts.push({ el: ring, born: performance.now() });
+function triggerComboMilestone(milestone) {
+  const card = byId("kpi-combo-card");
+  if (!card) return;
+  if (comboMilestoneTimer !== null) clearTimeout(comboMilestoneTimer);
+  card.classList.add("combo-milestone");
+  audio.play("milestone");
+  announce(`Combo ${milestone} reached.`);
+  comboMilestoneTimer = window.setTimeout(() => {
+    card.classList.remove("combo-milestone");
+    comboMilestoneTimer = null;
+  }, 1000);
 }
 
 function pulseSourceNode(source) {
+  if (reducedMotionQuery.matches) return;
   const node = byId("node-src-" + source);
   if (!node) return;
   node.classList.add("pulse");
-  window.setTimeout(() => node.classList.remove("pulse"), 320);
+  window.setTimeout(() => node.classList.remove("pulse"), 280);
 }
 
 function clearTransientFx() {
   fxLayerEl.replaceChildren();
   inboundPackets.forEach(item => item.el.remove());
   inboundPackets.length = 0;
-  activeBursts.forEach(item => item.el.remove());
-  activeBursts.length = 0;
+  for (const [lane, timer] of endpointGlowTimers.entries()) {
+    clearTimeout(timer);
+    const node = byId("node-lane-" + lane);
+    if (node) node.classList.remove("endpoint-glow");
+  }
+  endpointGlowTimers.clear();
+  if (comboMilestoneTimer !== null) {
+    clearTimeout(comboMilestoneTimer);
+    comboMilestoneTimer = null;
+    const card = byId("kpi-combo-card");
+    if (card) card.classList.remove("combo-milestone");
+  }
 }
 
 function clearGameDomCaches() {
-  queueRowMap.forEach(entry => entry.tr.remove());
+  queueRowMap.forEach(entry => entry.el.remove());
   queueRowMap.clear();
   flightDotMap.forEach(dot => dot.remove());
   flightDotMap.clear();
   clearTransientFx();
   lastScoreShown = null;
   lastComboShown = null;
+  prevComboValue = 0;
   lastIntegrityKey = "";
   lastIncidentSig = "";
   lastObjectivesSig = "";
-  lastLifecycle = null;
+  incidentExpanded = false;
+  lastEventFeedback = { text: "Select a payment; press 1–4 to send it.", kind: "info" };
+  seenEventKeys.clear();
+  closeMoreDrawer(false);
 }
 
-/* ================= Confirmed Engine Event Processor ================= */
+/* ================= Network & Responsive Collapsibles ================= */
 
-function handleEngineEvents(events) {
+function isNetworkAutoCollapsed() {
+  return window.innerHeight < 800 || window.innerWidth < 768;
+}
+
+function applyNetworkCollapseState() {
+  const wrap = byId("topology-svg-wrap");
+  const btn = byId("network-toggle-btn");
+  if (!wrap || !btn) return;
+  const collapsed = userNetworkPref !== null ? userNetworkPref : isNetworkAutoCollapsed();
+  wrap.hidden = collapsed;
+  btn.setAttribute("aria-expanded", String(!collapsed));
+  btn.textContent = collapsed ? "Show network" : "Hide network";
+}
+
+function openMoreDrawer() {
+  const drawer = byId("ops-more-drawer");
+  const btn = byId("btn-more");
+  if (!drawer || !btn) return;
+  moreDrawerOpen = true;
+  drawer.classList.add("open");
+  btn.setAttribute("aria-expanded", "true");
+  const firstBtn = drawer.querySelector("button");
+  if (firstBtn) firstBtn.focus();
+}
+
+function closeMoreDrawer(restoreFocus = true) {
+  const drawer = byId("ops-more-drawer");
+  const btn = byId("btn-more");
+  if (!drawer || !btn) return;
+  const wasOpen = moreDrawerOpen;
+  moreDrawerOpen = false;
+  drawer.classList.remove("open");
+  btn.setAttribute("aria-expanded", "false");
+  if (restoreFocus && wasOpen) btn.focus();
+}
+
+/* ================= Confirmed Engine Event Processor (Run-Scoped Deduplication) ================= */
+
+function handleEngineEvents(runId, events) {
   if (!Array.isArray(events) || !events.length) return;
   const packetLayer = byId("packet-layer");
-  const scoreCard = byId("kpi-score-card");
   const now = performance.now();
 
   for (const ev of events) {
+    const evKey = `${runId}:${ev.seq}:${ev.kind}`;
+    if (seenEventKeys.has(evKey)) continue;
+    seenEventKeys.add(evKey);
+
     switch (ev.kind) {
       case "arrival":
         pulseSourceNode(ev.source);
@@ -369,8 +469,8 @@ function handleEngineEvents(events) {
           dot.setAttribute("r", "5.5");
           dot.setAttribute("class", "packet-dot inbound");
           packetLayer.appendChild(dot);
-          inboundPackets.push({ el: dot, path: SVG_PATHS["src:" + ev.source], start: now, duration: 420 });
-          if (inboundPackets.length > 12) {
+          inboundPackets.push({ el: dot, path: SVG_PATHS["src:" + ev.source], start: now, duration: 400 });
+          if (inboundPackets.length > 10) {
             const old = inboundPackets.shift();
             old.el.remove();
           }
@@ -379,18 +479,10 @@ function handleEngineEvents(events) {
 
       case "dispatched":
         audio.play("dispatched");
-        lastLifecycle = {
-          ref: ev.reference,
-          src: ev.source || "HUB",
-          dest: ev.lane,
-          state: ev.via_backup ? "BACKUP ROUTE" : "PROCESSING",
-          stateKind: "info",
-          caption: ev.via_backup
-            ? `Rerouting #${ev.reference} through backup to ${ev.lane}…`
-            : `Routing #${ev.reference} from Hub to ${ev.lane}…`,
-          paymentId: ev.payment_id,
-          startTick: ev.start_tick,
-          dueTick: ev.due_tick,
+        // Never say "Settled" before confirmation!
+        lastEventFeedback = {
+          text: `#${ev.reference} sent → ${ev.lane}${ev.via_backup ? " (Backup)" : ""}`,
+          kind: "info",
         };
         break;
 
@@ -398,98 +490,115 @@ function handleEngineEvents(events) {
       case "reviewed":
       case "rejected": {
         audio.play(ev.kind, ev.combo || 1);
-        spawnSvgBurst(ev.lane, false);
-        const label = `+${ev.points}` + (ev.combo >= 5 ? ` ×${ev.combo}` : "");
-        spawnFloatScore(label, ev.combo >= 10 ? "bonus" : "good", scoreCard);
-        lastLifecycle = {
-          ref: ev.reference,
-          src: ev.source || "HUB",
-          dest: ev.lane,
-          state: ev.kind.toUpperCase(),
-          stateKind: "good",
-          caption: `#${ev.reference} ${ev.kind} cleanly (+${ev.points} pts, +${ev.credits} CR).`,
-          paymentId: null,
-        };
+        triggerEndpointGlow(ev.lane);
+        const pts = typeof ev.points === "number" ? ` (+${ev.points} pts)` : "";
+        const verb = ev.kind === "settled" ? "settled via" : ev.kind === "reviewed" ? "sent to" : "rejected via";
+        const msg = ev.kind === "rejected"
+          ? `#${ev.reference} rejected${pts}`
+          : `#${ev.reference} ${verb} ${ev.lane}${pts}`;
+        lastEventFeedback = { text: msg, kind: "good" };
+        announce(msg);
         break;
       }
 
-      case "unknown":
+      case "unknown": {
         audio.play("warn");
-        lastLifecycle = {
-          ref: ev.reference,
-          src: "API",
-          dest: ev.lane || "LANE",
-          state: "UNKNOWN",
-          stateKind: "warn",
-          caption: `#${ev.reference} acknowledgement lost — select & press C to check status!`,
-          paymentId: null,
-        };
+        const msg = `#${ev.reference} status UNKNOWN — select and press C to check.`;
+        lastEventFeedback = { text: msg, kind: "warn" };
+        announce(msg);
         break;
+      }
 
-      case "mismatch":
+      case "mismatch": {
         audio.play("warn");
-        lastLifecycle = {
-          ref: ev.reference,
-          src: "HUB",
-          dest: ev.lane || "LEDGER",
-          state: "MISMATCH",
-          stateKind: "warn",
-          caption: `#${ev.reference} ledger mismatch — select & press C to reconcile!`,
-          paymentId: null,
-        };
+        const msg = `#${ev.reference} ledger MISMATCH — select and press C to reconcile.`;
+        lastEventFeedback = { text: msg, kind: "warn" };
+        announce(msg);
         break;
+      }
 
       case "check_started":
         audio.play("dispatched");
-        lastLifecycle = {
-          ref: ev.reference,
-          src: "HUB",
-          dest: ev.reconcile ? "LEDGER" : "GATEWAY",
-          state: ev.reconcile ? "RECONCILING" : "CHECKING",
-          stateKind: "info",
-          caption: ev.reconcile ? `Reconciling ledger status for #${ev.reference}…` : `Querying settlement status for #${ev.reference}…`,
-          paymentId: null,
+        lastEventFeedback = {
+          text: ev.reconcile ? `Reconciling #${ev.reference}…` : `Checking status for #${ev.reference}…`,
+          kind: "info",
         };
         break;
 
-      case "retry_ready":
+      case "retry_ready": {
         audio.play("powerup");
-        lastLifecycle = {
-          ref: ev.reference,
-          src: "HUB",
-          dest: ev.lane || "LANE",
-          state: "RETRY READY",
-          stateKind: "good",
-          caption: `#${ev.reference} confirmed NOT SETTLED — press R to safely retry.`,
-          paymentId: null,
-        };
+        const msg = `#${ev.reference} confirmed unsettled — press R to retry.`;
+        lastEventFeedback = { text: msg, kind: "good" };
+        announce(msg);
         break;
+      }
 
-      case "penalty":
+      case "penalty": {
         audio.play("penalty");
-        spawnFloatScore("-35", "bad", scoreCard);
-        spawnSvgBurst("REJECT", true);
+        const msg = `${ev.reason || "Penalty"} (-35 pts)`;
+        lastEventFeedback = { text: msg, kind: "bad" };
+        announce(msg);
         break;
+      }
 
       case "incident_started":
+      case "incident_cascaded": {
         audio.play("incident");
+        const lanePrefix = ev.down_lane ? `${ev.down_lane} ` : "";
+        const incMsg = ev.cause === "boss_wave"
+          ? `Boss wave: ${lanePrefix}${ev.event} active.`
+          : `Incident: ${lanePrefix}${ev.event} active.`;
+        announce(incMsg, true);
         break;
+      }
 
-      case "incident_cascaded":
-        audio.play("incident");
-        if (ev.cause === "boss_wave") {
-          showToast("CTO BOSS WAVE", `Simultaneous ${ev.event.toUpperCase()} active!`, "warn");
+      case "incident_resolved":
+        if (ev.clean_audit && ev.points > 0) {
+          const msg = `Clean audit! +${ev.points} pts, +${ev.credits} CR.`;
+          lastEventFeedback = { text: msg, kind: "good" };
+          announce(msg);
         } else {
-          showToast("CASCADING INCIDENT", `${String(ev.cause || "").toUpperCase()} triggered ${ev.event.toUpperCase()}!`, "warn");
+          lastEventFeedback = { text: `${String(ev.event || "Incident").toUpperCase()} resolved.`, kind: "good" };
         }
         break;
 
       case "failover_activated":
+        audio.play("powerup");
+        lastEventFeedback = { text: `Backup activated on ${ev.lane} (${ev.cost === 0 ? "Free" : `${ev.cost} CR`}).`, kind: "good" };
+        announce(lastEventFeedback.text);
+        break;
+
       case "breaker_tripped":
+        audio.play("powerup");
+        lastEventFeedback = { text: `Circuit breaker opened on ${ev.lane}; queued SLAs held.`, kind: "good" };
+        announce(lastEventFeedback.text);
+        break;
+
+      case "breaker_reset":
+        lastEventFeedback = { text: `Circuit breaker closed on ${ev.lane}.`, kind: "info" };
+        break;
+
       case "liquidity_rebalanced":
+        audio.play("powerup");
+        lastEventFeedback = { text: `Liquidity rebalanced to 100% (-${ev.cost} CR).`, kind: "good" };
+        announce(lastEventFeedback.text);
+        break;
+
       case "dlq_recovered":
+        audio.play("powerup");
+        lastEventFeedback = { text: `Recovered #${ev.reference} from DLQ.`, kind: "good" };
+        announce(lastEventFeedback.text);
+        break;
+
       case "upgrade_purchased":
         audio.play("powerup");
+        lastEventFeedback = { text: `${ev.name} upgraded to tier ${ev.tier} (-${ev.cost} CR).`, kind: "good" };
+        break;
+
+      case "selection_changed":
+        audio.play("warn");
+        lastEventFeedback = { text: ev.message || "Selection changed. Choose a payment.", kind: "warn" };
+        announce(lastEventFeedback.text, true);
         break;
 
       case "achievement_unlocked":
@@ -499,31 +608,47 @@ function handleEngineEvents(events) {
 
       case "mission_unlocked":
         audio.play("achievement");
-        showToast("Career Mission Unlocked", `Stage ${ev.stage}/8: ${ev.title}`, "good");
+        showToast("Mission Unlocked", `Stage ${ev.stage}/8: ${ev.title}`, "good");
         break;
     }
   }
 }
 
-/* ================= Classic ASCII Renderer (Optional Toggle) ================= */
+/* ================= Classic ASCII Renderer (Independent Web Toggle) ================= */
 
 function renderAnsiLine(line) {
   const frag = document.createDocumentFragment();
   const regex = /\x1b\[([0-9;]*)m/g;
-  let color = null, index = 0, match;
+  let color = null, reverse = false, index = 0, match;
   const append = value => {
     if (!value) return;
-    if (!color) frag.append(document.createTextNode(value));
-    else {
+    if (!color && !reverse) {
+      frag.append(document.createTextNode(value));
+    } else {
       const span = document.createElement("span");
-      span.style.color = color;
+      if (reverse) {
+        span.style.background = color || "#22d3ee";
+        span.style.color = "#080f1a";
+        span.style.fontWeight = "700";
+      } else if (color) {
+        span.style.color = color;
+      }
       span.textContent = value;
       frag.append(span);
     }
   };
   while ((match = regex.exec(line))) {
     append(line.slice(index, match.index));
-    color = ANSI_COLORS[match[1]] || null;
+    const codes = match[1].split(";");
+    if (codes.includes("0") || match[1] === "") {
+      color = null;
+      reverse = false;
+    } else {
+      for (const c of codes) {
+        if (c === "7") reverse = true;
+        else if (ANSI_COLORS[c]) color = ANSI_COLORS[c];
+      }
+    }
     index = regex.lastIndex;
   }
   append(line.slice(index));
@@ -552,7 +677,7 @@ function renderAscii(frame) {
   }
 }
 
-/* ================= Structured 2.0 View Renderers ================= */
+/* ================= Structured 2.1 View Renderers ================= */
 
 function showView(name) {
   Object.entries(VIEWS).forEach(([k, el]) => {
@@ -568,6 +693,11 @@ function renderMenuView(view) {
   showView("menu");
   byId("menu-daily-badge").textContent = `Daily Best (${view.day}): ${view.daily_best.toLocaleString()}`;
   byId("menu-ach-badge").textContent = `Achievements: ${view.achievements_unlocked}/${view.achievements_total}`;
+
+  const tutBtn = byId("menu-tutorial-btn");
+  tutBtn.innerHTML = view.tutorial_v1_seen
+    ? 'Replay tutorial <kbd>G</kbd>'
+    : 'Learn to play <kbd>G</kbd>';
 
   const grid = byId("menu-modes");
   if (grid.childElementCount !== view.modes.length) {
@@ -609,6 +739,203 @@ function renderMenuView(view) {
   byId("menu-stage-next").disabled = view.stage >= view.career_unlocked;
 }
 
+function renderTutorialView(v) {
+  showView("tutorial");
+  byId("tut-header").textContent = v.header;
+  byId("tut-active-body").hidden = v.finished;
+  byId("tut-finish-body").hidden = !v.finished;
+  if (v.finished) return;
+
+  byId("tut-instruction").textContent = v.instruction;
+  byId("tut-expected").textContent = v.step_complete
+    ? "Step complete · Press Next"
+    : `Expected: ${v.expected_label}`;
+
+  const tx = v.payment;
+  byId("tut-ref").textContent = `#${tx.reference}`;
+  byId("tut-src").textContent = tx.source;
+  byId("tut-amt").textContent = `${formatCredits(tx.cents)} CR`;
+  const stEl = byId("tut-state");
+  stEl.textContent = tx.state;
+  stEl.className = `state-pill state-${tx.state}`;
+
+  const flagsEl = byId("tut-flags");
+  flagsEl.replaceChildren();
+  const addFlag = (label, cls) => {
+    const span = document.createElement("span");
+    span.className = `flag-badge ${cls}`;
+    span.textContent = label;
+    flagsEl.append(span);
+  };
+  if (tx.duplicate) addFlag("REPEAT", "repeat");
+  if (tx.risk) addFlag("RISK", "risk");
+  if (tx.urgent) addFlag("URGENT", "urgent");
+  if (!tx.duplicate && !tx.risk && !tx.urgent) addFlag("REGULAR", "regular");
+
+  const lanesBox = byId("tut-lanes-box");
+  lanesBox.hidden = !v.requires_backup;
+  if (v.requires_backup) {
+    const stdChip = byId("tut-lane-std");
+    stdChip.textContent = `STANDARD: ${v.lanes.STANDARD}`;
+    stdChip.className = "lane-chip " + (v.lanes.STANDARD === "DOWN" ? "down" : "backup");
+    byId("tut-credits").textContent = v.backup_active
+      ? `Practice credits: ${v.budget} CR remaining · Backup active`
+      : `Practice credits: ${v.budget} CR · Backup cost: ${v.failover_cost} CR (no upgrades)`;
+  }
+
+  const fbEl = byId("tut-feedback");
+  fbEl.textContent = v.feedback || "Press the highlighted key or click the highlighted control.";
+  fbEl.className = `game-message ${v.feedback_kind || "info"}`;
+
+  byId("tut-extra-actions").hidden = !v.requires_backup;
+  byId("tut-next-row").hidden = !v.step_complete;
+  byId("tut-actions").hidden = v.step_complete;
+
+  const tutButtons = VIEWS.tutorial.querySelectorAll("button[data-tut-key]");
+  tutButtons.forEach(btn => {
+    const isExpected = !v.step_complete && btn.dataset.tutKey === v.expected_key;
+    btn.classList.toggle("tut-highlight", isExpected);
+  });
+}
+
+function buildFlagsDom(container, tx) {
+  container.replaceChildren();
+  const push = (text, cls) => {
+    const b = document.createElement("span");
+    b.className = `flag-badge ${cls}`;
+    b.textContent = text;
+    container.append(b);
+  };
+  if (tx.duplicate) push("REPEAT", "repeat");
+  if (tx.risk) push("RISK", "risk");
+  if (tx.urgent) push("URGENT", "urgent");
+  if (!tx.duplicate && !tx.risk && !tx.urgent) push("REGULAR", "regular");
+  if (tx.from_dlq) push("DLQ", "dlq");
+}
+
+function renderIncidentBanner(v) {
+  const m = v.metrics;
+  const banner = byId("incident-banner");
+  const calm = byId("incident-calm");
+  const sig = JSON.stringify({
+    incidents: v.incidents,
+    budget: m.budget,
+    cost: m.failover_cost,
+    can_failover: v.controls.can_failover,
+    can_breaker: v.controls.can_breaker,
+    can_rebalance: v.controls.can_rebalance,
+    expanded: incidentExpanded,
+  });
+  if (sig === lastIncidentSig) return;
+  lastIncidentSig = sig;
+
+  if (!v.incidents.length) {
+    banner.hidden = true;
+    calm.hidden = false;
+    incidentExpanded = false;
+    return;
+  }
+
+  calm.hidden = true;
+  banner.hidden = false;
+  const lead = v.incidents[0];
+  const isDown = lead.event === "gateway" || lead.event === "database";
+  banner.className = "incident-banner" + (lead.mitigated ? " mitigated" : !isDown ? " warn-kind" : "");
+
+  const laneName = lead.down_lane
+    ? lead.down_lane.charAt(0) + lead.down_lane.slice(1).toLowerCase()
+    : lead.event.charAt(0).toUpperCase() + lead.event.slice(1);
+  const parts = [];
+  if (lead.cause === "boss_wave") parts.push("BOSS WAVE");
+  parts.push(isDown ? `${laneName} down` : `${laneName} incident`);
+  parts.push(`${lead.remaining_seconds}s`);
+
+  if (isDown && !lead.mitigated) {
+    if (m.failover_cost === 0) {
+      parts.push("F Backup Free");
+    } else if (m.budget >= m.failover_cost) {
+      parts.push(`F Backup ${m.failover_cost} CR`);
+    } else {
+      parts.push(`F Backup ${m.failover_cost} CR (need ${m.failover_cost - m.budget} more)`);
+    }
+    parts.push("B Breaker");
+  } else if (lead.event === "liquidity") {
+    const lCost = v.liquidity.rebalance_cost;
+    parts.push(m.budget >= lCost ? `V Rebalance ${lCost} CR` : `V Rebalance ${lCost} CR (need ${lCost - m.budget} more)`);
+  } else if (lead.mitigated) {
+    parts.push("Mitigated");
+  } else {
+    parts.push(lead.message);
+  }
+
+  const extraCount = v.incidents.length - 1;
+  if (extraCount > 0) parts.push(`+${extraCount}`);
+
+  byId("incident-lead-text").textContent = parts.join(" · ");
+
+  const actionsWrap = byId("incident-lead-actions");
+  actionsWrap.replaceChildren();
+  if (isDown && !lead.mitigated) {
+    const fBtn = document.createElement("button");
+    fBtn.type = "button";
+    fBtn.className = "incident-cta";
+    fBtn.disabled = !v.controls.can_failover;
+    fBtn.textContent = m.failover_cost === 0 ? "F Backup (Free)" : `F Backup (${m.failover_cost} CR)`;
+    fBtn.title = v.control_reasons.failover;
+    fBtn.addEventListener("click", () => sendKey("f"));
+    actionsWrap.append(fBtn);
+
+    const bBtn = document.createElement("button");
+    bBtn.type = "button";
+    bBtn.className = "incident-cta";
+    bBtn.disabled = !v.controls.can_breaker;
+    bBtn.textContent = "B Breaker";
+    bBtn.title = v.control_reasons.breaker;
+    bBtn.addEventListener("click", () => sendKey("b"));
+    actionsWrap.append(bBtn);
+  } else if (lead.event === "liquidity") {
+    const vBtn = document.createElement("button");
+    vBtn.type = "button";
+    vBtn.className = "incident-cta";
+    vBtn.disabled = !v.controls.can_rebalance;
+    vBtn.textContent = `V Rebalance (${v.liquidity.rebalance_cost} CR)`;
+    vBtn.title = v.control_reasons.rebalance;
+    vBtn.addEventListener("click", () => sendKey("v"));
+    actionsWrap.append(vBtn);
+  }
+
+  if (extraCount > 0) {
+    const expBtn = document.createElement("button");
+    expBtn.type = "button";
+    expBtn.className = "compact-toggle";
+    expBtn.setAttribute("aria-expanded", String(incidentExpanded));
+    expBtn.textContent = incidentExpanded ? "Hide all" : `All (${v.incidents.length})`;
+    expBtn.addEventListener("click", () => {
+      incidentExpanded = !incidentExpanded;
+      lastIncidentSig = "";
+      if (latestFrame && latestFrame.state === "game") renderIncidentBanner(latestFrame.view);
+    });
+    actionsWrap.append(expBtn);
+  }
+
+  const expandedBox = byId("incident-expanded");
+  expandedBox.hidden = !(extraCount > 0 && incidentExpanded);
+  expandedBox.replaceChildren();
+  if (!expandedBox.hidden) {
+    v.incidents.forEach(inc => {
+      const row = document.createElement("div");
+      row.className = "incident-sub-item";
+      const left = document.createElement("span");
+      const laneLbl = inc.down_lane ? `${inc.down_lane} ` : "";
+      left.textContent = `${laneLbl}${inc.event.toUpperCase()} — ${inc.message}`;
+      const right = document.createElement("span");
+      right.textContent = `${inc.remaining_seconds}s`;
+      row.append(left, right);
+      expandedBox.append(row);
+    });
+  }
+}
+
 function renderGameView(v) {
   showView("game");
   const m = v.metrics;
@@ -618,35 +945,35 @@ function renderGameView(v) {
   byId("hud-boss").hidden = !v.boss_active;
   byId("hud-paused").hidden = !v.paused;
 
+  // Clock (NEVER in aria-live)
+  const clockText = v.remaining_seconds === null ? formatClock(v.elapsed_seconds) : formatClock(v.remaining_seconds);
+  const clockUrgent = v.remaining_seconds !== null && v.remaining_seconds <= 10;
+  byId("kpi-time-label").textContent = v.remaining_seconds === null ? "Elapsed" : "Time Left";
   const clockEl = byId("hud-clock");
-  if (v.remaining_seconds === null) {
-    clockEl.textContent = formatClock(v.elapsed_seconds);
-    clockEl.classList.remove("urgent");
-  } else {
-    clockEl.textContent = formatClock(v.remaining_seconds);
-    clockEl.classList.toggle("urgent", v.remaining_seconds <= 10);
-  }
+  clockEl.textContent = clockText;
+  clockEl.classList.toggle("urgent", clockUrgent);
+
+  const mobileClock = byId("mobile-clock-chip");
+  mobileClock.textContent = clockText;
+  mobileClock.classList.toggle("urgent", clockUrgent);
 
   // Score KPI
-  const scoreEl = byId("kpi-score");
   if (lastScoreShown !== m.score) {
-    const card = byId("kpi-score-card");
-    if (lastScoreShown !== null && m.score > lastScoreShown && !reducedMotionQuery.matches) {
-      card.classList.add("bump");
-      window.setTimeout(() => card.classList.remove("bump"), 180);
-    }
     lastScoreShown = m.score;
-    scoreEl.textContent = m.score.toLocaleString();
+    byId("kpi-score").textContent = m.score.toLocaleString();
   }
 
-  // Combo KPI with escalating tiers
-  const comboCard = byId("kpi-combo-card");
+  // Combo KPI + upward-crossing milestones at 10, 25, 50
   if (lastComboShown !== m.combo) {
+    const prev = prevComboValue;
+    prevComboValue = m.combo;
     lastComboShown = m.combo;
     byId("kpi-combo").textContent = `×${m.combo}`;
-    comboCard.classList.toggle("combo-tier-1", m.combo >= 5 && m.combo < 10);
-    comboCard.classList.toggle("combo-tier-2", m.combo >= 10 && m.combo < 20);
-    comboCard.classList.toggle("combo-tier-3", m.combo >= 20);
+    for (const milestone of [10, 25, 50]) {
+      if (prev < milestone && m.combo >= milestone) {
+        triggerComboMilestone(milestone);
+      }
+    }
   }
 
   // Integrity KPI
@@ -655,13 +982,18 @@ function renderGameView(v) {
     lastIntegrityKey = intKey;
     const intCard = byId("kpi-integrity-card");
     const pipsEl = byId("kpi-integrity-pips");
+    const mobileInt = byId("mobile-integrity-chip");
     if (v.mode === "sandbox") {
       byId("kpi-integrity-text").textContent = "SAFE";
+      mobileInt.textContent = "Safe";
+      mobileInt.classList.remove("urgent");
       intCard.classList.remove("danger");
       pipsEl.replaceChildren();
     } else {
       byId("kpi-integrity-text").textContent = `${m.health}/${m.max_health}`;
+      mobileInt.textContent = `Integrity ${m.health}/${m.max_health}`;
       const low = m.health <= 2;
+      mobileInt.classList.toggle("urgent", low);
       intCard.classList.toggle("danger", low);
       pipsEl.replaceChildren();
       for (let i = 0; i < m.max_health; i++) {
@@ -672,15 +1004,15 @@ function renderGameView(v) {
     }
   }
 
-  byId("kpi-credits").textContent = m.budget.toLocaleString();
-
-  // Operational telemetry strip
+  // Secondary telemetry strip
+  byId("kpi-credits").textContent = `${m.budget.toLocaleString()} CR`;
   byId("tele-accuracy").textContent = `${m.accuracy.toFixed(1)}%`;
   byId("tele-availability").textContent = `${m.availability.toFixed(1)}%`;
   byId("tele-latency").textContent = `${m.avg_latency.toFixed(1)}s`;
+  byId("tele-active").textContent = `${m.queue_len}/${m.queue_limit} · ${m.in_transit} flight`;
 
   const brokerEl = byId("tele-broker");
-  brokerEl.textContent = `${v.broker.status} · ${v.broker.utilization}%` + (v.broker.consumer_lag > 0 ? ` (+${v.broker.consumer_lag}s lag)` : "");
+  brokerEl.textContent = `${v.broker.status} · ${v.broker.utilization}%` + (v.broker.consumer_lag > 0 ? ` (+${v.broker.consumer_lag}s)` : "");
   brokerEl.className = "tele-pill " + (v.broker.status === "CONGESTED" ? "bad" : v.broker.status === "BACKLOG" ? "warn" : "ok");
 
   const liqEl = byId("tele-liquidity");
@@ -691,7 +1023,7 @@ function renderGameView(v) {
   dlqEl.textContent = String(v.broker.dlq_count);
   dlqEl.className = "tele-pill " + (v.broker.dlq_count > 0 ? "warn" : "");
 
-  // Update Hub gauges
+  // Hub & Lane Network Nodes + Compact Summary Chips + Route Button Lane Status Tags
   const hubNode = byId("node-hub");
   hubNode.classList.toggle("congested", v.broker.status === "CONGESTED");
   byId("hub-broker-label").textContent = `BROKER · ${m.queue_len}/${m.queue_limit}`;
@@ -706,33 +1038,66 @@ function renderGameView(v) {
   liqBar.setAttribute("width", String(liqW));
   liqBar.setAttribute("class", "gauge-fill " + (v.liquidity.status === "CRITICAL" ? "bad" : v.liquidity.status === "STRAINED" ? "warn" : ""));
 
-  // Update Lane Nodes & Paths
   ["INSTANT", "STANDARD", "REVIEW"].forEach(lane => {
     const info = v.lanes[lane];
     const node = byId("node-lane-" + lane);
     const statusText = byId("status-lane-" + lane);
     const pathEl = SVG_PATHS["lane:" + lane];
     const backupEl = SVG_PATHS["backup:" + lane];
+    const backupLbl = byId("label-backup-" + lane);
+    const sumChip = byId("sum-lane-" + lane);
+    const routeTag = byId("tag-lane-" + lane);
 
-    node.setAttribute("class", `net-node lane-node state-${info.state}`);
+    const hasGlow = node.classList.contains("endpoint-glow");
+    node.setAttribute("class", `net-node lane-node state-${info.state}` + (hasGlow ? " endpoint-glow" : ""));
     const labelMap = {
       OPEN: "ONLINE",
       BUSY: "PROCESSING",
-      SLOW: "DEGRADED",
+      SLOW: "SLOW",
       DOWN: "DOWN",
-      BACKUP: "BACKUP ACTIVE",
-      ISOLATED: `ISOLATED ${info.breaker_remaining_seconds}s`,
+      BACKUP: "BACKUP",
+      ISOLATED: `HELD ${info.breaker_remaining_seconds}s`,
     };
-    statusText.textContent = labelMap[info.state] || info.state;
+    const stateLabel = labelMap[info.state] || info.state;
+    statusText.textContent = stateLabel;
 
     pathEl.classList.toggle("down", info.state === "DOWN");
     pathEl.classList.toggle("isolated", info.state === "ISOLATED");
     pathEl.classList.toggle("slow", info.state === "SLOW");
     pathEl.classList.toggle("active", info.state === "OPEN" || info.state === "BUSY");
     backupEl.classList.toggle("engaged", info.via_backup);
+    if (backupLbl) backupLbl.classList.toggle("engaged", info.via_backup);
+
+    if (sumChip) {
+      const pretty = lane.charAt(0) + lane.slice(1).toLowerCase();
+      sumChip.textContent = `${pretty}: ${stateLabel}`;
+      sumChip.className = `lane-chip ${info.state.toLowerCase()}`;
+    }
+
+    if (routeTag) {
+      if (info.state === "DOWN") {
+        routeTag.hidden = false;
+        routeTag.textContent = "DOWN";
+        routeTag.className = "route-lane-tag down";
+      } else if (info.state === "BACKUP") {
+        routeTag.hidden = false;
+        routeTag.textContent = "BACKUP";
+        routeTag.className = "route-lane-tag backup";
+      } else if (info.state === "ISOLATED") {
+        routeTag.hidden = false;
+        routeTag.textContent = `HELD ${info.breaker_remaining_seconds}s`;
+        routeTag.className = "route-lane-tag warn";
+      } else if (info.state === "SLOW") {
+        routeTag.hidden = false;
+        routeTag.textContent = "SLOW";
+        routeTag.className = "route-lane-tag warn";
+      } else {
+        routeTag.hidden = true;
+      }
+    }
   });
 
-  // Sync in-flight packet SVG nodes by stable payment_id
+  // Sync in-flight packet SVG dots by stable payment_id
   const activeFlightIds = new Set();
   const packetLayer = byId("packet-layer");
   for (const f of v.flights) {
@@ -754,66 +1119,18 @@ function renderGameView(v) {
     }
   }
 
-  // Incident Banner(s)
-  const incBanner = byId("incident-banner");
-  const incSig = JSON.stringify(v.incidents);
-  if (incSig !== lastIncidentSig) {
-    lastIncidentSig = incSig;
-    if (!v.incidents.length) {
-      incBanner.hidden = true;
-      incBanner.replaceChildren();
-    } else {
-      incBanner.hidden = false;
-      incBanner.replaceChildren();
-      v.incidents.forEach(inc => {
-        const card = document.createElement("div");
-        const isDown = inc.event === "gateway" || inc.event === "database";
-        card.className = "incident-card" + (inc.mitigated ? " mitigated" : !isDown ? " warn-kind" : "");
+  // Incident Banner directly above Queue
+  renderIncidentBanner(v);
 
-        const main = document.createElement("div");
-        main.className = "incident-main";
-        const title = document.createElement("div");
-        title.className = "incident-title";
-        const prefix = inc.cause === "boss_wave" ? "BOSS WAVE · " : inc.cause ? `CASCADE (${inc.cause.toUpperCase()}) · ` : "⚠ ";
-        const laneLabel = inc.down_lane ? `${inc.down_lane} ` : "";
-        title.textContent = `${prefix}${laneLabel}${inc.event.toUpperCase()} INCIDENT`;
-        const desc = document.createElement("div");
-        desc.className = "incident-desc";
-        desc.textContent = inc.message;
-        main.append(title, desc);
-
-        const right = document.createElement("div");
-        right.className = "incident-right";
-        const timer = document.createElement("span");
-        timer.className = "incident-timer";
-        timer.textContent = `${String(inc.remaining_seconds).padStart(2, "0")}s`;
-        right.append(timer);
-
-        if (isDown && !inc.mitigated) {
-          const ctaF = document.createElement("button");
-          ctaF.type = "button";
-          ctaF.className = "incident-cta";
-          ctaF.textContent = `Backup (${m.failover_cost} CR) [F]`;
-          ctaF.addEventListener("click", () => sendKey("f"));
-          right.append(ctaF);
-        } else if (inc.event === "liquidity" && v.controls.can_rebalance) {
-          const ctaV = document.createElement("button");
-          ctaV.type = "button";
-          ctaV.className = "incident-cta";
-          ctaV.textContent = `Rebalance (${v.liquidity.rebalance_cost} CR) [V]`;
-          ctaV.addEventListener("click", () => sendKey("v"));
-          right.append(ctaV);
-        }
-
-        card.append(main, right);
-        incBanner.append(card);
-      });
-    }
+  // Policy strip
+  const policyEl = byId("policy-strip");
+  if (v.policy_strip && policyEl.textContent !== v.policy_strip) {
+    policyEl.textContent = v.policy_strip;
   }
 
-  // Reconcile Incoming Payments Queue by stable payment.id (no full-DOM rebuild!)
+  // Reconcile single accessible Queue list strictly keyed by tx.id (never ref or index!)
   byId("queue-count").textContent = `${m.queue_len}/${m.queue_limit}`;
-  const tbody = byId("queue-body");
+  const listEl = byId("queue-list");
   byId("queue-empty").hidden = v.queue.length > 0;
   const activeIds = new Set();
 
@@ -821,129 +1138,174 @@ function renderGameView(v) {
     activeIds.add(tx.id);
     let entry = queueRowMap.get(tx.id);
     if (!entry) {
-      const tr = document.createElement("tr");
-      tr.className = "queue-row";
-      tr.dataset.paymentId = String(tx.id);
-      tr.tabIndex = 0;
+      const el = document.createElement("div");
+      el.className = "queue-item queue-row";
+      el.setAttribute("role", "option");
+      el.dataset.paymentId = String(tx.id);
+      el.tabIndex = 0;
 
-      const refCell = document.createElement("td");
-      refCell.className = "cell-ref";
-      const srcCell = document.createElement("td");
-      srcCell.className = "cell-src";
-      const amtCell = document.createElement("td");
-      amtCell.className = "cell-amt";
-      const flagsCell = document.createElement("td");
-      const stateCell = document.createElement("td");
+      const refSpan = document.createElement("span");
+      refSpan.className = "q-ref";
+      const marker = document.createElement("span");
+      marker.className = "q-marker";
+      marker.setAttribute("aria-hidden", "true");
+      const refNum = document.createElement("span");
+      refSpan.append(marker, refNum);
+
+      const srcSpan = document.createElement("span");
+      srcSpan.className = "q-src";
+
+      const amtSpan = document.createElement("span");
+      amtSpan.className = "q-amt";
+
+      const flagsSpan = document.createElement("span");
+      flagsSpan.className = "q-flags";
+
+      const stateWrap = document.createElement("span");
+      stateWrap.className = "q-state-wrap";
       const statePill = document.createElement("span");
       statePill.className = "state-pill";
-      stateCell.append(statePill);
+      const hintSpan = document.createElement("span");
+      hintSpan.className = "q-hint";
+      stateWrap.append(statePill, hintSpan);
 
-      const slaCell = document.createElement("td");
-      slaCell.className = "sla-cell";
-      const slaWrap = document.createElement("div");
-      slaWrap.className = "sla-wrap";
-      const slaTrack = document.createElement("div");
+      const slaSpan = document.createElement("span");
+      slaSpan.className = "q-sla";
+      const slaTrack = document.createElement("span");
       slaTrack.className = "sla-track";
-      const slaFill = document.createElement("div");
+      const slaFill = document.createElement("span");
       slaFill.className = "sla-fill";
       slaTrack.append(slaFill);
       const slaSec = document.createElement("span");
       slaSec.className = "sla-sec";
-      slaWrap.append(slaTrack, slaSec);
-      slaCell.append(slaWrap);
+      slaSpan.append(slaTrack, slaSec);
 
-      tr.append(refCell, srcCell, amtCell, flagsCell, stateCell, slaCell);
-      tr.addEventListener("click", () => selectPaymentById(tx.id));
-      tr.addEventListener("keydown", e => {
+      el.append(refSpan, srcSpan, amtSpan, flagsSpan, stateWrap, slaSpan);
+
+      // Clicking or tapping a row ONLY selects it by stable payment ID
+      el.addEventListener("click", () => selectPaymentById(tx.id));
+      el.addEventListener("keydown", e => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
           selectPaymentById(tx.id);
         }
       });
 
-      entry = { tr, refCell, srcCell, amtCell, flagsCell, statePill, slaFill, slaSec, flagSig: "", stateSig: "", totalSla: tx.total_sla_ticks, remainingTicks: tx.remaining_ticks };
+      entry = {
+        el, marker, refNum, srcSpan, amtSpan, flagsSpan, statePill, hintSpan, slaFill, slaSec,
+        flagSig: "", stateSig: "", totalSla: tx.total_sla_ticks, remainingTicks: tx.remaining_ticks,
+        deadlineHeld: tx.deadline_held,
+      };
       queueRowMap.set(tx.id, entry);
-      tbody.append(tr);
+      listEl.append(el);
     }
 
-    // Maintain exact engine order without tearing down existing nodes
-    if (tbody.children[index] !== entry.tr) {
-      tbody.insertBefore(entry.tr, tbody.children[index] || null);
+    // Preserve exact engine arrival order; never sort by urgency
+    if (listEl.children[index] !== entry.el) {
+      listEl.insertBefore(entry.el, listEl.children[index] || null);
     }
 
-    entry.tr.classList.toggle("selected", tx.selected);
-    entry.tr.classList.toggle("urgent-sla", tx.remaining_seconds <= 3);
-    entry.tr.setAttribute("aria-selected", String(tx.selected));
+    entry.el.classList.toggle("selected", tx.selected);
+    entry.el.classList.toggle("urgent-sla", tx.sla_urgency === "bad" && !tx.deadline_held);
+    entry.el.setAttribute("aria-selected", String(tx.selected));
+    entry.marker.textContent = tx.selected ? ">" : "";
 
-    const refText = (tx.selected ? "▸ " : "") + "#" + tx.reference;
-    if (entry.refCell.textContent !== refText) entry.refCell.textContent = refText;
-    if (entry.srcCell.textContent !== tx.source) entry.srcCell.textContent = tx.source;
-    const amtText = formatCredits(tx.cents) + " CR";
-    if (entry.amtCell.textContent !== amtText) entry.amtCell.textContent = amtText;
+    const refLabel = "#" + tx.reference;
+    if (entry.refNum.textContent !== refLabel) entry.refNum.textContent = refLabel;
+    if (entry.srcSpan.textContent !== tx.source) entry.srcSpan.textContent = tx.source;
+    const amtLabel = formatCredits(tx.cents) + " CR";
+    if (entry.amtSpan.textContent !== amtLabel) entry.amtSpan.textContent = amtLabel;
 
     const flagSig = `${tx.duplicate}:${tx.risk}:${tx.urgent}:${tx.from_dlq}`;
     if (entry.flagSig !== flagSig) {
       entry.flagSig = flagSig;
-      entry.flagsCell.replaceChildren();
-      if (tx.duplicate) {
-        const b = document.createElement("span");
-        b.className = "flag-badge repeat";
-        b.textContent = "REPEAT";
-        entry.flagsCell.append(b);
-      }
-      if (tx.risk) {
-        const b = document.createElement("span");
-        b.className = "flag-badge risk";
-        b.textContent = "RISK";
-        entry.flagsCell.append(b);
-      }
-      if (tx.urgent) {
-        const b = document.createElement("span");
-        b.className = "flag-badge urgent";
-        b.textContent = "URGENT";
-        entry.flagsCell.append(b);
-      }
-      if (!tx.duplicate && !tx.risk && !tx.urgent) {
-        const b = document.createElement("span");
-        b.className = "flag-badge regular";
-        b.textContent = "REGULAR";
-        entry.flagsCell.append(b);
-      }
-      if (tx.from_dlq) {
-        const b = document.createElement("span");
-        b.className = "flag-badge dlq";
-        b.textContent = "DLQ";
-        entry.flagsCell.append(b);
-      }
+      buildFlagsDom(entry.flagsSpan, tx);
     }
 
     if (entry.stateSig !== tx.state) {
       entry.stateSig = tx.state;
       entry.statePill.textContent = tx.state;
       entry.statePill.className = `state-pill state-${tx.state}`;
+      entry.hintSpan.textContent = tx.hint || "";
     }
 
     entry.totalSla = tx.total_sla_ticks;
     entry.remainingTicks = tx.remaining_ticks;
-    entry.slaSec.textContent = `${String(tx.remaining_seconds).padStart(2, "0")}s`;
-    const slaState = tx.remaining_seconds <= 3 ? "bad" : tx.remaining_seconds <= 6 ? "warn" : "";
-    entry.slaSec.className = "sla-sec" + (slaState ? " " + slaState : "");
-    entry.slaFill.className = "sla-fill" + (slaState ? " " + slaState : "");
+    entry.deadlineHeld = Boolean(tx.deadline_held);
+
+    const secText = tx.deadline_held
+      ? `HELD ${tx.remaining_seconds}s`
+      : tx.sla_urgency === "bad"
+        ? `! ${tx.remaining_seconds}s`
+        : `${tx.remaining_seconds}s`;
+    if (entry.slaSec.textContent !== secText) entry.slaSec.textContent = secText;
+
+    const slaCls = tx.deadline_held ? "held" : tx.sla_urgency === "bad" ? "bad" : tx.sla_urgency === "warn" ? "warn" : "";
+    entry.slaSec.className = "sla-sec" + (slaCls ? " " + slaCls : "");
+    entry.slaFill.className = "sla-fill" + (slaCls ? " " + slaCls : "");
   });
 
   for (const [id, entry] of queueRowMap.entries()) {
     if (!activeIds.has(id)) {
-      entry.tr.remove();
+      entry.el.remove();
       queueRowMap.delete(id);
     }
   }
 
-  // Operator Message
-  const msgEl = byId("game-message");
-  msgEl.textContent = v.message.text;
-  msgEl.className = `game-message ${v.message.kind || "info"}`;
+  // 1. Selected Summary (strictly bound to queue.find(q => q.selected))
+  const selectedTx = v.queue.find(q => q.selected) || null;
+  const selSummaryBox = byId("selected-summary");
+  const selMain = byId("sel-summary-main");
+  const selHintEl = byId("sel-summary-hint");
+  const cardSelBody = byId("status-selected-body");
+  const cardSelMeta = byId("status-selected-meta");
 
-  // Live Objectives Pills
+  if (selectedTx) {
+    const dlTxt = selectedTx.deadline_held
+      ? `HELD ${selectedTx.remaining_seconds}s`
+      : selectedTx.sla_urgency === "bad"
+        ? `! ${selectedTx.remaining_seconds}s`
+        : `${selectedTx.remaining_seconds}s`;
+    const flagWords = [];
+    if (selectedTx.duplicate) flagWords.push("REPEAT");
+    if (selectedTx.risk) flagWords.push("RISK");
+    if (selectedTx.urgent) flagWords.push("URGENT");
+    if (!flagWords.length) flagWords.push("REGULAR");
+    if (selectedTx.from_dlq) flagWords.push("From DLQ");
+
+    selSummaryBox.classList.remove("empty");
+    selMain.textContent = `Selected #${selectedTx.reference} · ${selectedTx.source} · ${formatCredits(selectedTx.cents)} CR · ${selectedTx.state} · ${dlTxt}`;
+    selHintEl.textContent = `${selectedTx.hint} (${selectedTx.permitted_action})`;
+
+    cardSelBody.textContent = `#${selectedTx.reference} · ${selectedTx.source} · ${formatCredits(selectedTx.cents)} CR · ${selectedTx.state} · ${dlTxt}`;
+    cardSelMeta.textContent = `${flagWords.join(" · ")} — ${selectedTx.hint} (${selectedTx.permitted_action})`;
+  } else {
+    selSummaryBox.classList.add("empty");
+    selMain.textContent = "Queue clear. Waiting for payments.";
+    selHintEl.textContent = "";
+    cardSelBody.textContent = "Queue clear. Waiting for payments.";
+    cardSelMeta.textContent = "";
+  }
+
+  // 2. In Transit (strictly separate from selection)
+  const transitEl = byId("status-transit-body");
+  if (v.flights.length) {
+    transitEl.className = "status-card-body info";
+    transitEl.textContent = v.flights
+      .slice(-3)
+      .map(f => `#${f.reference} → ${f.lane}${f.via_backup ? " (Backup)" : ""}`)
+      .join(" · ");
+  } else {
+    transitEl.className = "status-card-body muted-text";
+    transitEl.textContent = "No payments in transit";
+  }
+
+  // 3. Last Event (strictly separate from selection and in-transit)
+  const msgEl = byId("game-message");
+  msgEl.textContent = lastEventFeedback.text;
+  msgEl.className = `status-card-body ${lastEventFeedback.kind || "info"}`;
+
+  // Mission Objectives
   const objSig = JSON.stringify(v.objectives);
   if (objSig !== lastObjectivesSig) {
     lastObjectivesSig = objSig;
@@ -952,54 +1314,62 @@ function renderGameView(v) {
     v.objectives.forEach(o => {
       const span = document.createElement("span");
       span.className = "obj-pill " + (o.met ? "met" : "miss");
-      span.textContent = `${o.met ? "✓" : "!"} ${o.label.split(" ")[0]} ${o.actual}`;
-      span.title = `${o.label}: actual ${o.actual} (target ${o.target})`;
+      span.textContent = `${o.met ? "✓" : "!"} ${o.label}: ${o.actual} (${o.target})`;
       strip.append(span);
     });
   }
 
-  // Update Lifecycle Strip fallback when nothing is actively in flight
-  const activeFlight = v.flights.length ? v.flights[v.flights.length - 1] : null;
-  if (activeFlight) {
-    byId("lc-tx").textContent = `TRANSACTION #${activeFlight.reference}`;
-    byId("lc-src").textContent = activeFlight.source;
-    byId("lc-dest").textContent = activeFlight.via_backup ? "BACKUP" : activeFlight.lane;
-    const stEl = byId("lc-state");
-    stEl.textContent = activeFlight.via_backup ? "REROUTING" : "PROCESSING";
-    stEl.className = "lc-state";
-    byId("lc-caption").textContent = activeFlight.via_backup
-      ? `Rerouting #${activeFlight.reference} via backup gateway to ${activeFlight.lane}…`
-      : `Transmitting #${activeFlight.reference} from Payment Hub to ${activeFlight.lane}…`;
-  } else if (lastLifecycle) {
-    byId("lc-tx").textContent = `TRANSACTION #${lastLifecycle.ref}`;
-    byId("lc-src").textContent = lastLifecycle.src;
-    byId("lc-dest").textContent = lastLifecycle.dest;
-    const stEl = byId("lc-state");
-    stEl.textContent = lastLifecycle.state;
-    stEl.className = "lc-state" + (lastLifecycle.stateKind === "warn" ? " warn" : lastLifecycle.stateKind === "bad" ? " bad" : "");
-    byId("lc-caption").textContent = lastLifecycle.caption;
-  } else if (v.queue.length) {
-    const sel = v.queue.find(q => q.selected) || v.queue[0];
-    byId("lc-tx").textContent = `TRANSACTION #${sel.reference}`;
-    byId("lc-src").textContent = sel.source;
-    byId("lc-dest").textContent = sel.state === "NEW" ? "AWAIT ROUTE" : sel.state;
-    const stEl = byId("lc-state");
-    stEl.textContent = sel.state;
-    stEl.className = "lc-state" + (sel.state === "UNKNOWN" || sel.state === "MISMATCH" ? " warn" : "");
-    byId("lc-caption").textContent = `Selected #${sel.reference} (${sel.source}) · press 1–4 to route or C/R to recover.`;
-  }
-
-  // Contextual Highlights on Operational Buttons
+  // Controls state, availability & legible reasons (never highlight correct route for NEW!)
   const c = v.controls;
-  byId("btn-check").classList.toggle("highlight", c.can_check);
-  byId("btn-retry").classList.toggle("highlight", c.can_retry);
-  byId("btn-failover").classList.toggle("highlight", c.can_failover);
-  byId("btn-breaker").classList.toggle("highlight", c.can_breaker);
-  byId("btn-dlq").classList.toggle("highlight", c.can_dlq);
+  const r = v.control_reasons || {};
+  [1, 2, 3, 4].forEach(num => {
+    const btn = byId(`btn-route-${num}`);
+    btn.setAttribute("aria-disabled", String(!c.can_route));
+    btn.title = r.route || "";
+  });
+
+  const checkBtn = byId("btn-check");
+  checkBtn.innerHTML = selectedTx && selectedTx.state === "MISMATCH"
+    ? '<kbd>C</kbd> Reconcile'
+    : '<kbd>C</kbd> Check';
+  checkBtn.classList.toggle("highlight", c.can_check);
+  checkBtn.setAttribute("aria-disabled", String(!c.can_check));
+  checkBtn.title = r.check || "";
+
+  const retryPayBtn = byId("btn-retry");
+  retryPayBtn.classList.toggle("highlight", c.can_retry);
+  retryPayBtn.setAttribute("aria-disabled", String(!c.can_retry));
+  retryPayBtn.title = r.retry || "";
+
+  const failoverBtn = byId("btn-failover");
+  failoverBtn.classList.toggle("highlight", c.can_failover);
+  failoverBtn.setAttribute("aria-disabled", String(!c.can_failover));
+  failoverBtn.title = r.failover || "";
+  byId("btn-failover-cost").textContent = m.failover_cost === 0 ? "Free" : `${m.failover_cost} CR`;
+
+  const breakerBtn = byId("btn-breaker");
+  breakerBtn.classList.toggle("highlight", c.can_breaker);
+  breakerBtn.setAttribute("aria-disabled", String(!c.can_breaker));
+  breakerBtn.title = r.breaker || "";
+
+  const dlqBtn = byId("btn-dlq");
+  dlqBtn.classList.toggle("highlight", c.can_dlq);
+  dlqBtn.setAttribute("aria-disabled", String(!c.can_dlq));
+  dlqBtn.title = r.dlq || "";
   byId("btn-dlq-badge").textContent = String(v.broker.dlq_count);
-  byId("btn-liquidity").classList.toggle("highlight", c.can_rebalance && v.liquidity.value < 55);
-  byId("btn-pause").innerHTML = v.paused ? "<kbd>P</kbd> Resume" : "<kbd>P</kbd> Pause";
+
+  const liqBtn = byId("btn-liquidity");
+  liqBtn.classList.toggle("highlight", c.can_rebalance && v.liquidity.value < 55);
+  liqBtn.setAttribute("aria-disabled", String(!c.can_rebalance));
+  liqBtn.title = r.rebalance || "";
+
+  const pauseLabel = v.paused ? '<kbd>P</kbd> Resume' : '<kbd>P</kbd> Pause';
+  byId("btn-pause").innerHTML = pauseLabel;
+  byId("btn-hud-pause").innerHTML = pauseLabel;
   byId("btn-survival-end").hidden = v.mode !== "survival";
+  byId("more-clock-note").textContent = v.paused
+    ? "Simulation paused · Press P to resume"
+    : "Shift clock running · Press P to pause";
 }
 
 function renderShopView(v) {
@@ -1070,6 +1440,32 @@ function renderResultsView(v) {
   const gradeEl = byId("res-grade");
   gradeEl.textContent = v.report.grade;
   gradeEl.className = `grade-badge grade-${v.report.grade}`;
+
+  // Prioritized key outcomes
+  byId("res-hero-score").textContent = Number(v.score || 0).toLocaleString();
+  const bestEl = byId("res-hero-best");
+  if (v.mode === "sandbox") {
+    bestEl.textContent = "Practice";
+  } else if (v.personal_best !== null && v.personal_best !== undefined) {
+    bestEl.textContent = Number(v.personal_best).toLocaleString() + (v.is_new_best ? " ★" : "");
+  } else {
+    bestEl.textContent = "Not saved";
+  }
+  byId("res-hero-accuracy").textContent = `${Number(v.accuracy ?? 100).toFixed(1)}%`;
+  byId("res-hero-combo").textContent = `×${v.best_combo ?? 0}`;
+  byId("res-hero-incidents").textContent = v.incidents_total > 0
+    ? `${v.incidents_resolved}/${v.incidents_total}`
+    : String(v.incidents_resolved ?? 0);
+
+  // Single attributable actionable tip (omit if none)
+  const tipEl = byId("res-tip");
+  if (v.report && v.report.actionable_tip) {
+    tipEl.hidden = false;
+    tipEl.textContent = `Actionable tip: ${v.report.actionable_tip}`;
+  } else {
+    tipEl.hidden = true;
+    tipEl.textContent = "";
+  }
 
   const tbody = byId("res-table-body");
   tbody.replaceChildren();
@@ -1157,17 +1553,17 @@ function updateSaveUi() {
   if (!storageReady) {
     saveToggleBtn.disabled = true;
     saveToggleBtn.setAttribute("aria-pressed", "false");
-    saveToggleBtn.textContent = "💾 Session Only";
-    if (session) statusEl.textContent = "Online · Payment Rush 2.0 · Session only";
+    saveToggleBtn.textContent = "Session Only";
+    if (session) statusEl.textContent = "Online · Payment Rush 2.1 · Session only";
     return;
   }
   saveToggleBtn.disabled = false;
   saveToggleBtn.setAttribute("aria-pressed", String(saveEnabled));
-  saveToggleBtn.textContent = saveEnabled ? "💾 Save On" : "💾 Save Paused";
+  saveToggleBtn.textContent = saveEnabled ? "Save On" : "Save Paused";
   if (session) {
     statusEl.textContent = saveEnabled
-      ? "Online · Payment Rush 2.0 · Saved in this browser"
-      : "Online · Payment Rush 2.0 · Saving paused (session only)";
+      ? "Online · Payment Rush 2.1 · Saved in this browser"
+      : "Online · Payment Rush 2.1 · Saving paused (session only)";
   }
 }
 
@@ -1233,17 +1629,12 @@ function renderRecordsView(v) {
 
 function renderHelpView(state) {
   showView("help");
-  byId("help-return-btn").innerHTML = state === "gamehelp"
+  const midShift = state === "gamehelp";
+  byId("help-tutorial-btn").hidden = midShift;
+  byId("help-practice-note").hidden = !midShift;
+  byId("help-return-btn").innerHTML = midShift
     ? "Return to shift <kbd>ENTER</kbd>"
     : "Return to menu <kbd>ENTER</kbd>";
-}
-
-function escapeHtml(str) {
-  return String(str)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
 }
 
 /* ================= Smooth 60 FPS Visual Interpolation ================= */
@@ -1254,15 +1645,21 @@ function animateVisuals(now) {
   if (!v) return;
 
   const isRunning = active && !document.hidden && !v.paused;
-  const interpTicks = (!reducedMotionQuery.matches && isRunning)
-    ? Math.max(0, Math.min(1.2, (now - lastSyncAt) / 100))
+  const reduced = reducedMotionQuery.matches;
+  const interpTicks = (!reduced && isRunning)
+    ? Math.max(0, Math.min(0.95, (now - lastSyncAt) / 100))
     : 0;
   const smoothTick = v.tick + (v.remainder || 0) + interpTicks;
 
-  // 1. Interpolate in-flight payment packets along SVG paths
+  // 1. In-flight payment packets (hidden / stationary under reduced motion)
   for (const f of v.flights) {
     const dot = flightDotMap.get(f.payment_id);
     if (!dot) continue;
+    if (reduced) {
+      dot.setAttribute("visibility", "hidden");
+      continue;
+    }
+    dot.setAttribute("visibility", "visible");
     const pathEl = f.via_backup ? SVG_PATHS["backup:" + f.lane] : SVG_PATHS["lane:" + f.lane];
     if (!pathEl || typeof pathEl.getTotalLength !== "function") continue;
     const len = pathEl.getTotalLength();
@@ -1273,11 +1670,11 @@ function animateVisuals(now) {
     dot.setAttribute("cy", pt.y.toFixed(1));
   }
 
-  // 2. Interpolate inbound arrival packets (SRC -> HUB)
+  // 2. Inbound arrival packets (disabled under reduced motion)
   for (let i = inboundPackets.length - 1; i >= 0; i--) {
     const p = inboundPackets[i];
     const progress = (now - p.start) / p.duration;
-    if (progress >= 1 || !isRunning) {
+    if (progress >= 1 || !isRunning || reduced) {
       p.el.remove();
       inboundPackets.splice(i, 1);
       continue;
@@ -1288,38 +1685,19 @@ function animateVisuals(now) {
     p.el.setAttribute("cy", pt.y.toFixed(1));
   }
 
-  // 3. Clean up expired SVG bursts
-  for (let i = activeBursts.length - 1; i >= 0; i--) {
-    if (now - activeBursts[i].born > 560) {
-      activeBursts[i].el.remove();
-      activeBursts.splice(i, 1);
-    }
-  }
-
-  // 4. Smoothly shrink SLA progress bars
+  // 3. Deadline progress bars: freeze when held or paused; never simulate expiry between frames
   for (const entry of queueRowMap.values()) {
-    const rem = Math.max(0, entry.remainingTicks - interpTicks);
+    const rem = (entry.deadlineHeld || !isRunning || reduced)
+      ? entry.remainingTicks
+      : entry.remainingTicks > 0
+        ? Math.max(0.05, entry.remainingTicks - interpTicks)
+        : 0;
     const ratio = Math.max(0, Math.min(1, rem / Math.max(1, entry.totalSla)));
     entry.slaFill.style.transform = `scaleX(${ratio.toFixed(4)})`;
   }
-
-  // 5. Smoothly animate Lifecycle Strip dot for latest active flight
-  const dotIn = byId("lc-dot-in");
-  const dotOut = byId("lc-dot-out");
-  if (v.flights.length) {
-    const f = v.flights[v.flights.length - 1];
-    const span = Math.max(1, f.due_tick - f.start_tick);
-    const progress = Math.max(0, Math.min(1, (smoothTick - f.start_tick) / span));
-    dotIn.hidden = true;
-    dotOut.hidden = false;
-    dotOut.style.left = `${(progress * 100).toFixed(1)}%`;
-  } else {
-    dotIn.hidden = true;
-    dotOut.hidden = true;
-  }
 }
 
-/* ================= Main Sync & Frame Loop ================= */
+/* ================= Main Sync & Single Authoritative Loop ================= */
 
 function renderSnapshot() {
   if (!session) return;
@@ -1328,15 +1706,35 @@ function renderSnapshot() {
   latestFrame = frame;
   lastSyncAt = performance.now();
 
-  if (prevState === "game" && frame.state !== "game" && frame.state !== "shop" && frame.state !== "audit" && frame.state !== "gamehelp") {
+  if (frame.run_id !== currentRunId) {
+    currentRunId = frame.run_id;
     clearGameDomCaches();
   }
+
+  const inActiveSessionStates = s => s === "game" || s === "shop" || s === "audit" || s === "gamehelp";
+  if (prevState && inActiveSessionStates(prevState) && !inActiveSessionStates(frame.state)) {
+    clearGameDomCaches();
+  }
+
+  // Restore focus to opener when closing an overlay back to menu or game
+  if (prevState && prevState !== frame.state && (frame.state === "menu" || frame.state === "game")) {
+    if (overlayOpener && document.contains(overlayOpener) && !overlayOpener.closest("[hidden]")) {
+      const target = overlayOpener;
+      overlayOpener = null;
+      window.setTimeout(() => {
+        if (document.contains(target) && !target.closest("[hidden]")) target.focus();
+      }, 0);
+    } else {
+      overlayOpener = null;
+    }
+  }
+
   if (frame.paused) {
     clearTransientFx();
   }
 
   applyTheme(frame.theme);
-  handleEngineEvents(frame.events);
+  handleEngineEvents(frame.run_id, frame.events);
   syncBrowserPersistence(frame);
 
   if (asciiMode) {
@@ -1344,6 +1742,7 @@ function renderSnapshot() {
   } else {
     switch (frame.state) {
       case "menu": renderMenuView(frame.view); break;
+      case "tutorial": renderTutorialView(frame.view); break;
       case "game": renderGameView(frame.view); break;
       case "shop": renderShopView(frame.view); break;
       case "audit": renderAuditView(frame.view); break;
@@ -1359,17 +1758,32 @@ function renderSnapshot() {
 
 function stop() {
   active = false;
-  if (rafId !== null) cancelAnimationFrame(rafId);
-  rafId = null;
+  loopToken += 1;
+  if (rafId !== null) {
+    cancelAnimationFrame(rafId);
+    rafId = null;
+  }
   clearTransientFx();
   audio.stopPulse();
 }
 
+function setLoadingPhase(phase, detail = "") {
+  loadingSpinner.hidden = false;
+  loadingErrorActions.hidden = true;
+  retryBtn.hidden = true;
+  loadingTextEl.textContent = phase;
+  loadingDetailEl.textContent = detail;
+  statusEl.textContent = phase;
+}
+
 function fail(err) {
   stop();
-  statusEl.textContent = "Could not load or run the game. Please retry.";
-  byId("loading-text").textContent = "Game unavailable. Check your internet connection and browser settings.";
-  outputEl.textContent = "Game unavailable. Check your internet connection and browser settings.";
+  loadingSpinner.hidden = true;
+  loadingTextEl.textContent = "Could not load Payment Rush";
+  loadingDetailEl.textContent = "The Python runtime or game package could not be loaded. Check your connection and retry, or play offline in your terminal.";
+  loadingErrorActions.hidden = false;
+  statusEl.textContent = "Load failed — retry or play in terminal";
+  outputEl.textContent = "Game unavailable. Retry loading or play in your terminal.";
   showView("loading");
   retryBtn.hidden = false;
   console.error(err);
@@ -1383,13 +1797,12 @@ function fail(err) {
   clearGameDomCaches();
 }
 
-function tickLoop(now) {
-  if (!active) return;
+function tickLoop(token, now) {
+  if (!active || token !== loopToken) return;
   if (document.hidden) {
     lastEngineAt = now;
     lastSyncAt = now;
   } else {
-    // Authoritative 10 Hz engine step (every 100ms), decoupled from 60fps visuals
     if (now - lastEngineAt >= 100) {
       const dt = Math.min((now - lastEngineAt) / 1000, 0.25);
       lastEngineAt = now;
@@ -1404,24 +1817,56 @@ function tickLoop(now) {
       animateVisuals(now);
     }
   }
-  rafId = requestAnimationFrame(tickLoop);
+  if (active && token === loopToken) {
+    rafId = requestAnimationFrame(ts => tickLoop(token, ts));
+  }
 }
 
 function resume() {
-  if (active || !session) return;
+  if (!session) return;
+  if (rafId !== null) {
+    cancelAnimationFrame(rafId);
+    rafId = null;
+  }
   active = true;
+  loopToken += 1;
+  const myToken = loopToken;
   lastEngineAt = performance.now();
   lastSyncAt = lastEngineAt;
+  applyNetworkCollapseState();
   renderSnapshot();
   if (audio.musicEnabled) audio.startPulse();
-  rafId = requestAnimationFrame(tickLoop);
+  rafId = requestAnimationFrame(ts => tickLoop(myToken, ts));
+}
+
+function rememberOverlayOpener(key) {
+  if (["u", "a", "?", "h", "l", "g"].includes(key) && document.activeElement && consoleEl.contains(document.activeElement)) {
+    overlayOpener = document.activeElement;
+  }
 }
 
 function sendKey(key) {
   if (!active || !session) return;
   try {
     audio.ensureContext();
+    rememberOverlayOpener(key);
     session.key(key);
+    lastEngineAt = performance.now();
+    renderSnapshot();
+  } catch (err) {
+    fail(err);
+  }
+}
+
+function sendPaymentAction(key, expectedId) {
+  if (!active || !session) return;
+  try {
+    audio.ensureContext();
+    if (expectedId !== null && expectedId !== undefined && typeof session.act_on_payment === "function") {
+      session.act_on_payment(key, Number(expectedId));
+    } else {
+      session.key(key);
+    }
     lastEngineAt = performance.now();
     renderSnapshot();
   } catch (err) {
@@ -1440,26 +1885,33 @@ function selectPaymentById(id) {
   }
 }
 
-/* ================= Pyodide Runtime Loader ================= */
+/* ================= Pyodide Runtime Loader (Truthful 3-Phase Load & Safe Retry) ================= */
 
-async function loadRuntime() {
+async function loadPyodideRuntime() {
+  if (pyodideInstance) return pyodideInstance;
   if (!window.loadPyodide) {
     await new Promise((resolve, reject) => {
+      // Remove any previously failed script element before retrying
+      document.querySelectorAll('script[data-pr-pyodide="1"]').forEach(el => el.remove());
       const script = document.createElement("script");
+      script.dataset.prPyodide = "1";
       script.src = runtime + "pyodide.js";
       script.onload = resolve;
-      script.onerror = () => { script.remove(); reject(new Error("Python runtime could not load")); };
+      script.onerror = () => {
+        script.remove();
+        reject(new Error("Python runtime could not load"));
+      };
       document.head.append(script);
     });
   }
-  return window.loadPyodide({ indexURL: runtime });
+  pyodideInstance = await window.loadPyodide({ indexURL: runtime });
+  return pyodideInstance;
 }
 
 async function openOnline() {
   requestedPanel = "online";
   terminalPanel.hidden = true;
   onlinePanel.hidden = false;
-  retryBtn.hidden = true;
   if (session) {
     resume();
     (asciiMode ? screenEl : consoleEl).focus();
@@ -1468,14 +1920,30 @@ async function openOnline() {
   if (loading) return;
   loading = true;
   showView("loading");
-  statusEl.textContent = "Loading Python game engine…";
-  byId("loading-text").textContent = "Loading Python simulation engine…";
   try {
-    const [pyodide, response] = await Promise.all([loadRuntime(), fetch(gameURL)]);
+    // Phase 1: Loading Python
+    setLoadingPhase("Loading Python", "Downloading and initializing the Pyodide Python runtime.");
+    const pyodide = await loadPyodideRuntime();
+
+    // Phase 2: Loading game
+    setLoadingPhase("Loading game", "Fetching the Payment Rush portable Python archive.");
+    const response = await fetch(gameURL);
     if (!response.ok) throw new Error("Game package unavailable: " + response.status);
     const archive = new Uint8Array(await response.arrayBuffer());
     pyodide.FS.writeFile("/tmp/payment-rush.pyz", archive);
-    session = pyodide.runPython("import sys\nsys.path.insert(0, '/tmp/payment-rush.pyz')\nfrom payment_rush.browser import BrowserSession\nBrowserSession()");
+
+    // Phase 3: Preparing menu
+    setLoadingPhase("Preparing menu", "Starting the authoritative 10 Hz simulation session.");
+    if (session) {
+      try { session.destroy(); } catch {}
+      session = null;
+    }
+    session = pyodide.runPython(
+      "import sys\n" +
+      "if '/tmp/payment-rush.pyz' not in sys.path: sys.path.insert(0, '/tmp/payment-rush.pyz')\n" +
+      "from payment_rush.browser import BrowserSession\n" +
+      "BrowserSession()"
+    );
     storageReady = browserStorage.available();
     saveEnabled = storageReady && browserStorage.isSaveEnabled();
     session.set_persistence(saveEnabled);
@@ -1510,14 +1978,52 @@ function openTerminal() {
   terminalPanel.scrollIntoView({ block: "start" });
 }
 
-/* ================= Event Wiring ================= */
+/* ================= Event Wiring (Registered Once) ================= */
 
 cacheSvgPaths();
+applyNetworkCollapseState();
 
 byId("online").addEventListener("click", openOnline);
 retryBtn.addEventListener("click", openOnline);
+loadingRetryBtn.addEventListener("click", openOnline);
+loadingTerminalLink.addEventListener("click", e => {
+  e.preventDefault();
+  openTerminal();
+});
 byId("terminal").addEventListener("click", openTerminal);
 byId("back-home").addEventListener("click", closeOnline);
+
+byId("network-toggle-btn").addEventListener("click", () => {
+  const currentlyCollapsed = byId("topology-svg-wrap").hidden;
+  userNetworkPref = !currentlyCollapsed;
+  applyNetworkCollapseState();
+});
+
+byId("btn-metrics-toggle").addEventListener("click", () => {
+  const box = byId("kpi-collapsible");
+  const open = box.classList.toggle("mobile-open");
+  byId("btn-metrics-toggle").setAttribute("aria-expanded", String(open));
+});
+
+byId("mobile-policy-toggle").addEventListener("click", () => {
+  const strip = byId("policy-strip");
+  const open = strip.classList.toggle("mobile-open");
+  byId("mobile-policy-toggle").setAttribute("aria-expanded", String(open));
+});
+
+byId("btn-more").addEventListener("click", () => {
+  if (moreDrawerOpen) closeMoreDrawer(true);
+  else openMoreDrawer();
+});
+
+byId("btn-more-close").addEventListener("click", () => closeMoreDrawer(true));
+
+window.addEventListener("resize", () => {
+  applyNetworkCollapseState();
+  if (window.innerWidth >= 768 && moreDrawerOpen) {
+    closeMoreDrawer(false);
+  }
+});
 
 saveToggleBtn.addEventListener("click", () => {
   if (!storageReady || !session) return;
@@ -1562,14 +2068,14 @@ clearHistoryBtn.addEventListener("click", () => {
 soundToggleBtn.addEventListener("click", () => {
   audio.sfxEnabled = !audio.sfxEnabled;
   soundToggleBtn.setAttribute("aria-pressed", String(audio.sfxEnabled));
-  soundToggleBtn.textContent = audio.sfxEnabled ? "🔊 SFX On" : "🔇 SFX Muted";
+  soundToggleBtn.textContent = audio.sfxEnabled ? "SFX On" : "SFX Muted";
   if (audio.sfxEnabled) audio.play("dispatched");
 });
 
 musicToggleBtn.addEventListener("click", () => {
   audio.musicEnabled = !audio.musicEnabled;
   musicToggleBtn.setAttribute("aria-pressed", String(audio.musicEnabled));
-  musicToggleBtn.textContent = audio.musicEnabled ? "♪ Pulse On" : "♪ Pulse Off";
+  musicToggleBtn.textContent = audio.musicEnabled ? "Pulse On" : "Pulse Off";
   if (audio.musicEnabled) {
     audio.ensureContext();
     audio.startPulse();
@@ -1581,7 +2087,7 @@ musicToggleBtn.addEventListener("click", () => {
 viewToggleBtn.addEventListener("click", () => {
   asciiMode = !asciiMode;
   viewToggleBtn.setAttribute("aria-pressed", String(asciiMode));
-  viewToggleBtn.textContent = asciiMode ? "🖥 Command Center" : "⌨ ASCII View";
+  viewToggleBtn.textContent = asciiMode ? "Command Center" : "ASCII View";
   consoleEl.hidden = asciiMode;
   asciiWrapper.hidden = !asciiMode;
   if (session) renderSnapshot();
@@ -1594,14 +2100,59 @@ byId("menu-theme-btn").addEventListener("click", () => sendKey("t"));
 byId("menu-stage-prev").addEventListener("click", () => sendKey("k"));
 byId("menu-stage-next").addEventListener("click", () => sendKey("j"));
 byId("menu-start-btn").addEventListener("click", () => sendKey("enter"));
+byId("menu-tutorial-btn").addEventListener("click", () => sendKey("g"));
 byId("menu-help-btn").addEventListener("click", () => sendKey("h"));
 byId("menu-ach-btn").addEventListener("click", () => sendKey("a"));
 byId("menu-rec-btn").addEventListener("click", () => sendKey("l"));
 
-// Delegated data-key button handler across Console views
+// Selection-guarded payment action buttons (capture selected ID at press time!)
+function bindPaymentActionButton(btn, key) {
+  btn.addEventListener("pointerdown", () => {
+    const selId = latestFrame && latestFrame.state === "game" && latestFrame.view
+      ? latestFrame.view.selected_id
+      : null;
+    btn.dataset.pressedPaymentId = selId !== null && selId !== undefined ? String(selId) : "";
+  });
+  btn.addEventListener("click", () => {
+    const captured = btn.dataset.pressedPaymentId;
+    delete btn.dataset.pressedPaymentId;
+    const expectedId = captured !== undefined && captured !== ""
+      ? Number(captured)
+      : (latestFrame && latestFrame.state === "game" && latestFrame.view ? latestFrame.view.selected_id : null);
+    sendPaymentAction(key, expectedId);
+  });
+  btn.addEventListener("focus", () => {
+    const reasonEl = byId("control-reason");
+    if (reasonEl && btn.title) reasonEl.textContent = btn.title;
+  });
+}
+
+[1, 2, 3, 4].forEach(num => bindPaymentActionButton(byId(`btn-route-${num}`), String(num)));
+bindPaymentActionButton(byId("btn-check"), "c");
+bindPaymentActionButton(byId("btn-retry"), "r");
+
+// Show unavailable reason beside ops controls on focus
+["btn-failover", "btn-breaker", "btn-dlq", "btn-liquidity"].forEach(id => {
+  const el = byId(id);
+  if (!el) return;
+  el.addEventListener("focus", () => {
+    const reasonEl = byId("control-reason");
+    if (reasonEl && el.title) reasonEl.textContent = el.title;
+  });
+});
+
+// Delegated data-key & tutorial button handler across Console views
 consoleEl.addEventListener("click", event => {
+  const tutBtn = event.target.closest("button[data-tut-key]");
+  if (tutBtn && !tutBtn.disabled) {
+    sendKey(tutBtn.dataset.tutKey);
+    return;
+  }
   const btn = event.target.closest("button[data-key]");
   if (!btn || btn.disabled) return;
+  if (moreDrawerOpen && btn.closest("#ops-more-drawer")) {
+    closeMoreDrawer(false);
+  }
   sendKey(btn.dataset.key);
 });
 
@@ -1619,16 +2170,32 @@ document.addEventListener("visibilitychange", () => {
 
 document.addEventListener("keydown", event => {
   if (!active || event.ctrlKey || event.altKey || event.metaKey ||
-      event.target.closest("input,textarea,select") ||
-      (event.target.closest("button,a") && ["Enter", " "].includes(event.key))) return;
+      event.target.closest("input,textarea,select")) return;
+
+  if (event.key === "Escape" && moreDrawerOpen) {
+    event.preventDefault();
+    closeMoreDrawer(true);
+    return;
+  }
+
+  if (event.target.closest("button,a") && ["Enter", " "].includes(event.key)) return;
+
   const mapped = { ArrowUp: "up", ArrowDown: "down", Enter: "enter", Escape: "escape" };
   const key = mapped[event.key] || event.key.toLowerCase();
-  if (key === "m") {
+
+  // Ignore keyboard auto-repeat on irreversible actions; keep arrow/W/S repetition for navigation
+  const isNavKey = key === "up" || key === "down" || key === "w" || key === "s";
+  if (event.repeat && !isNavKey) {
+    event.preventDefault();
+    return;
+  }
+
+  if (key === "m" && latestFrame && latestFrame.state !== "tutorial") {
     event.preventDefault();
     soundToggleBtn.click();
     return;
   }
-  if (/^[1-6dwstjakhlpucfrqxbve? ]$/.test(key) || ["up", "down", "enter", "escape"].includes(key)) {
+  if (/^[1-6dwstjakhlpucfrqxbvegmn? ]$/.test(key) || ["up", "down", "enter", "escape"].includes(key)) {
     event.preventDefault();
     sendKey(key);
   }
@@ -1652,13 +2219,32 @@ const command = [
   '} finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }'
 ].join("\n");
 
-byId("powershell").textContent = command;
+const powershellEl = byId("powershell");
+powershellEl.textContent = command;
+
+function selectPowerShellCommand() {
+  try {
+    const range = document.createRange();
+    range.selectNodeContents(powershellEl);
+    const sel = window.getSelection();
+    if (sel) {
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+    powershellEl.focus();
+  } catch {}
+}
+
 byId("copy-command").addEventListener("click", async () => {
   try {
+    if (!navigator.clipboard || typeof navigator.clipboard.writeText !== "function") {
+      throw new Error("Clipboard API unavailable");
+    }
     await navigator.clipboard.writeText(command);
-    byId("copy-status").textContent = "Copied.";
+    byId("copy-status").textContent = "Copied to clipboard.";
   } catch {
-    byId("copy-status").textContent = "Select the command above and copy it manually.";
+    selectPowerShellCommand();
+    byId("copy-status").textContent = "Clipboard blocked. Command selected above — press Ctrl+C (or Cmd+C) to copy.";
   }
 });
 

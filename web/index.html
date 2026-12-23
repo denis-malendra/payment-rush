@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Keep the bank alive. Play Payment Rush 2.0 in your browser or terminal.">
+  <meta name="description" content="Keep the bank alive. Play Payment Rush in your browser or terminal.">
   <title>Payment Rush | Play</title>
   <meta property="og:title" content="Payment Rush — Keep the bank alive.">
   <meta property="og:description" content="Every payment counts. Play the banking operations arcade in your browser.">
@@ -13,11 +13,11 @@
   <meta property="og:image:width" content="1672">
   <meta property="og:image:height" content="941">
   <meta property="og:image:alt" content="Retro Payment Rush arcade cover with a payment hub, operator and failing gateway.">
-  <link rel="stylesheet" href="style.css?v=3">
-  <script defer src="app.js?v=3"></script>
+  <link rel="stylesheet" href="style.css?v=4">
+  <script defer src="app.js?v=4"></script>
 </head>
 <body>
-  <main>
+  <main id="page-main">
     <header>
       <a class="brand" href="./">PAYMENT<span>RUSH</span></a>
       <a href="https://github.com/denis-malendra/payment-rush">Source on GitHub ↗</a>
@@ -33,36 +33,45 @@
       <button id="online" class="choice primary" type="button"><strong>▶ Play Online</strong><small>Payment Operations Command Center · No install</small></button>
       <button id="terminal" class="choice" type="button"><strong>⌨ Play in Terminal</strong><small>Original Python ASCII arcade</small></button>
     </nav>
+
     <section id="online-panel" hidden aria-label="Online game">
       <div class="panel-top">
         <span id="status" role="status">Ready to load</span>
         <div class="panel-tools">
-          <button id="save-toggle" type="button" aria-pressed="true" title="Toggle local browser saving (no server or cookies)">💾 Save On</button>
-          <button id="sound-toggle" type="button" aria-pressed="true" title="Toggle synthesized sound effects (M)">🔊 SFX On</button>
-          <button id="music-toggle" type="button" aria-pressed="false" title="Toggle subtle retro synth pulse">♪ Pulse Off</button>
-          <button id="view-toggle" type="button" aria-pressed="false" title="Switch between Command Center and Classic ASCII Terminal">⌨ ASCII View</button>
+          <button id="save-toggle" type="button" aria-pressed="true" title="Toggle local browser saving (no server or cookies)">Save On</button>
+          <button id="sound-toggle" type="button" aria-pressed="true" title="Toggle synthesized sound effects (M)">SFX On</button>
+          <button id="music-toggle" type="button" aria-pressed="false" title="Toggle subtle retro synth pulse">Pulse Off</button>
+          <button id="view-toggle" type="button" aria-pressed="false" title="Switch between Command Center and Classic ASCII Terminal">ASCII View</button>
           <button id="load-retry" type="button" hidden>Retry loading</button>
           <button id="back-home" type="button">Close game</button>
         </div>
       </div>
 
-      <!-- Payment Rush 2.0 Interactive Command Center -->
+      <!-- Screen-reader polite announcer (incidents, selection changes, confirmed outcomes; never deadline ticks) -->
+      <div id="sr-announcements" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+
+      <!-- Payment Rush 2.1 Interactive Command Center -->
       <div id="console" class="console theme-classic" tabindex="0" aria-label="Payment Rush Command Center. Use keyboard or on-screen controls.">
         <div class="crt-backdrop" aria-hidden="true"></div>
-        <div id="toasts" class="toasts" aria-live="polite"></div>
+        <div id="toasts" class="toasts" aria-hidden="true"></div>
         <div id="fx-layer" class="fx-layer" aria-hidden="true"></div>
 
-        <!-- Loading state -->
+        <!-- Loading & Error Recovery View -->
         <div id="view-loading" class="view-pane loading-pane">
-          <div class="loading-spinner" aria-hidden="true"></div>
-          <p id="loading-text">Loading Python simulation engine…</p>
+          <div id="loading-spinner" class="loading-spinner" aria-hidden="true"></div>
+          <p id="loading-text" class="loading-phase">Loading Python</p>
+          <p id="loading-detail" class="loading-detail">Preparing the Python simulation runtime in your browser.</p>
+          <div id="loading-error-actions" class="loading-error-actions" hidden>
+            <button id="loading-retry-btn" type="button" class="btn-start">Retry loading</button>
+            <a id="loading-terminal-link" href="#terminal" class="link-button">Play in Terminal instead</a>
+          </div>
         </div>
 
         <!-- Main Menu View -->
         <div id="view-menu" class="view-pane" hidden>
           <div class="console-header">
             <div>
-              <h1 class="console-title">PAYMENT RUSH <span>2.0</span></h1>
+              <h1 class="console-title">PAYMENT RUSH <span>2.1</span></h1>
               <p class="console-sub">Keep payments moving. Stay calm when production fails.</p>
             </div>
             <div class="menu-badges">
@@ -94,7 +103,10 @@
           </div>
 
           <div class="menu-footer-actions">
-            <button id="menu-start-btn" type="button" class="btn-start">▶ Start Shift <kbd>ENTER</kbd></button>
+            <div class="menu-primary-btns">
+              <button id="menu-start-btn" type="button" class="btn-start">▶ Start shift <kbd>ENTER</kbd></button>
+              <button id="menu-tutorial-btn" type="button" class="btn-guide">Learn to play <kbd>G</kbd></button>
+            </div>
             <div class="menu-secondary-btns">
               <button id="menu-help-btn" type="button">Guide <kbd>H</kbd></button>
               <button id="menu-ach-btn" type="button">Achievements <kbd>A</kbd></button>
@@ -104,210 +116,346 @@
           <p class="disclaimer">All payments and credits are fictional. Powered by the authoritative Python 10 Hz simulation engine.</p>
         </div>
 
+        <!-- Guided First Shift View (Shared Python Exercise) -->
+        <div id="view-tutorial" class="view-pane overlay-pane" hidden>
+          <div class="overlay-head">
+            <div>
+              <h2 id="tut-header">Practice · step 1/5</h2>
+              <p class="overlay-sub">Unscored guided exercise · No timer, no score or career impact</p>
+            </div>
+            <button id="tut-skip-btn" type="button" data-key="escape">Skip <kbd>ESC</kbd></button>
+          </div>
+
+          <div class="policy-strip" id="tut-policy">Repeat → 4 Reject · Risk → 3 Review · Urgent → 1 Instant · Otherwise → 2 Standard</div>
+
+          <div id="tut-active-body" class="tut-body">
+            <div class="tut-instruction-box">
+              <div id="tut-instruction" class="tut-instruction">Regular payment. Choose 2 Standard.</div>
+              <div id="tut-expected" class="tut-expected">Expected: 2 Standard</div>
+            </div>
+
+            <div class="tut-payment-card" id="tut-payment-card">
+              <div class="tut-payment-top">
+                <span class="tut-marker" aria-hidden="true">&gt;</span>
+                <span id="tut-ref" class="mono-strong">#0101</span>
+                <span id="tut-src" class="src-tag">WEB</span>
+                <span id="tut-amt" class="mono-strong tut-amt">120.00 CR</span>
+                <span id="tut-state" class="state-pill state-NEW">NEW</span>
+              </div>
+              <div id="tut-flags" class="tut-flags"></div>
+            </div>
+
+            <div id="tut-lanes-box" class="tut-lanes-box" hidden>
+              <div class="tut-lanes-row">
+                <span class="lane-chip open">INSTANT: OPEN</span>
+                <span id="tut-lane-std" class="lane-chip down">STANDARD: DOWN</span>
+                <span class="lane-chip open">REVIEW: OPEN</span>
+              </div>
+              <div id="tut-credits" class="tut-credits">Practice credits: 100 CR · Backup cost: 35 CR</div>
+            </div>
+
+            <div id="tut-feedback" class="game-message info" role="status">Choose the highlighted action below or press its key.</div>
+
+            <div id="tut-actions" class="tut-actions">
+              <div class="route-actions" role="group" aria-label="Practice route actions">
+                <button type="button" class="route-btn instant" data-tut-key="1"><kbd>1</kbd> Instant</button>
+                <button type="button" class="route-btn standard" data-tut-key="2"><kbd>2</kbd> Standard</button>
+                <button type="button" class="route-btn review" data-tut-key="3"><kbd>3</kbd> Review</button>
+                <button type="button" class="route-btn reject" data-tut-key="4"><kbd>4</kbd> Reject</button>
+              </div>
+              <div id="tut-extra-actions" class="tut-extra-actions" hidden>
+                <button type="button" id="tut-backup-btn" data-tut-key="f"><kbd>F</kbd> Backup (35 CR)</button>
+                <button type="button" id="tut-breaker-btn" data-tut-key="b"><kbd>B</kbd> Circuit Breaker</button>
+              </div>
+            </div>
+
+            <div id="tut-next-row" class="overlay-footer" hidden>
+              <button type="button" id="tut-next-btn" class="btn-start" data-key="enter">Next <kbd>ENTER</kbd></button>
+            </div>
+          </div>
+
+          <div id="tut-finish-body" class="tut-finish" hidden>
+            <h3>Practice complete</h3>
+            <p>You practiced the priority order (Repeat → Risk → Urgent → Standard) and gateway backup failover.</p>
+            <div class="overlay-footer">
+              <button type="button" id="tut-start-arcade-btn" class="btn-start" data-key="enter">Start Arcade <kbd>ENTER</kbd></button>
+              <button type="button" id="tut-menu-btn" data-key="m">Menu <kbd>M</kbd></button>
+            </div>
+          </div>
+        </div>
+
         <!-- Live Gameplay View -->
         <div id="view-game" class="view-pane" hidden>
+          <!-- Top Shift Header -->
           <div class="hud-top">
             <div class="hud-brand">
               <span class="hud-logo">PAYMENT RUSH</span>
               <span id="hud-mode" class="badge-mode">ARCADE</span>
+              <span id="hud-stage" class="badge-stage">Stage 1/8</span>
               <span id="hud-boss" class="badge-boss" hidden>BOSS WAVE</span>
               <span id="hud-paused" class="badge-paused" hidden>PAUSED</span>
             </div>
-            <div class="hud-clock-group">
-              <span id="hud-stage" class="badge-stage">Stage 1/8</span>
-              <span id="hud-clock" class="hud-clock" aria-label="Shift timer">01:30</span>
+            <div class="hud-top-actions">
+              <span id="mobile-clock-chip" class="mobile-hud-chip mono-strong" aria-label="Shift time">01:30</span>
+              <span id="mobile-integrity-chip" class="mobile-hud-chip mono-strong" aria-label="Integrity">Integrity 5/5</span>
+              <button type="button" id="btn-hud-pause" data-key="p" aria-label="Pause shift (P)"><kbd>P</kbd> Pause</button>
+              <button type="button" id="btn-metrics-toggle" class="mobile-only-btn" aria-expanded="false" aria-controls="kpi-collapsible">Stats</button>
             </div>
           </div>
 
-          <div class="kpi-grid">
-            <div class="kpi-card" id="kpi-score-card">
-              <span class="kpi-label">Score</span>
-              <strong id="kpi-score" class="kpi-value">0</strong>
-            </div>
-            <div class="kpi-card" id="kpi-combo-card">
-              <span class="kpi-label">Combo</span>
-              <strong id="kpi-combo" class="kpi-value">×0</strong>
-            </div>
-            <div class="kpi-card" id="kpi-integrity-card">
-              <span class="kpi-label">Integrity</span>
-              <div class="integrity-wrap">
-                <strong id="kpi-integrity-text" class="kpi-value">5/5</strong>
-                <div id="kpi-integrity-pips" class="integrity-pips" aria-hidden="true"></div>
+          <!-- Primary 4 Equal Metrics: Score, Combo, Integrity, Time -->
+          <div id="kpi-collapsible" class="kpi-collapsible">
+            <div class="kpi-grid">
+              <div class="kpi-card" id="kpi-score-card">
+                <span class="kpi-label">Score</span>
+                <strong id="kpi-score" class="kpi-value">0</strong>
+              </div>
+              <div class="kpi-card" id="kpi-combo-card">
+                <span class="kpi-label">Combo</span>
+                <strong id="kpi-combo" class="kpi-value">×0</strong>
+              </div>
+              <div class="kpi-card" id="kpi-integrity-card">
+                <span class="kpi-label">Integrity</span>
+                <div class="integrity-wrap">
+                  <strong id="kpi-integrity-text" class="kpi-value">5/5</strong>
+                  <div id="kpi-integrity-pips" class="integrity-pips" aria-hidden="true"></div>
+                </div>
+              </div>
+              <div class="kpi-card" id="kpi-time-card">
+                <span id="kpi-time-label" class="kpi-label">Time Left</span>
+                <strong id="hud-clock" class="kpi-value hud-clock">01:30</strong>
               </div>
             </div>
-            <div class="kpi-card" id="kpi-credits-card">
-              <span class="kpi-label">Credits</span>
-              <strong id="kpi-credits" class="kpi-value">300</strong>
+
+            <!-- Secondary Operational Strip -->
+            <div class="telemetry-strip" aria-label="Secondary operational telemetry">
+              <div class="tele-item"><span>Credits</span><strong id="kpi-credits">300</strong></div>
+              <div class="tele-item"><span>Accuracy</span><strong id="tele-accuracy">100.0%</strong></div>
+              <div class="tele-item"><span>Active</span><strong id="tele-active">0/8 · 0 flight</strong></div>
+              <div class="tele-item"><span>Broker</span><strong id="tele-broker" class="tele-pill ok">HEALTHY · 0%</strong></div>
+              <div class="tele-item"><span>Liquidity</span><strong id="tele-liquidity" class="tele-pill ok">100%</strong></div>
+              <div class="tele-item"><span>DLQ</span><strong id="tele-dlq" class="tele-pill">0</strong></div>
+              <div class="tele-item"><span>Avail</span><strong id="tele-availability">100.0%</strong></div>
+              <div class="tele-item"><span>Avg</span><strong id="tele-latency">0.0s</strong></div>
             </div>
           </div>
 
-          <div class="telemetry-strip" aria-label="Operational telemetry">
-            <div class="tele-item"><span>Accuracy</span><strong id="tele-accuracy">100.0%</strong></div>
-            <div class="tele-item"><span>Availability</span><strong id="tele-availability">100.0%</strong></div>
-            <div class="tele-item"><span>Avg Latency</span><strong id="tele-latency">0.0s</strong></div>
-            <div class="tele-item"><span>Broker</span><strong id="tele-broker" class="tele-pill ok">HEALTHY · 0%</strong></div>
-            <div class="tele-item"><span>Liquidity</span><strong id="tele-liquidity" class="tele-pill ok">100%</strong></div>
-            <div class="tele-item"><span>DLQ</span><strong id="tele-dlq" class="tele-pill">0</strong></div>
-          </div>
-
-          <!-- Live Network Topology Diagram -->
+          <!-- Network Topology (Collapsible; compact lane summary when collapsed) -->
           <div class="topology-card" id="topology-card">
-            <svg id="topology-svg" class="topology-svg" viewBox="0 0 860 278" role="img" aria-label="Live payment routing network topology">
-              <defs>
-                <filter id="glow-emerald" x="-40%" y="-40%" width="180%" height="180%">
-                  <feGaussianBlur stdDeviation="4" result="blur"></feGaussianBlur>
-                  <feMerge><feMergeNode in="blur"></feMergeNode><feMergeNode in="SourceGraphic"></feMergeNode></feMerge>
-                </filter>
-              </defs>
-              <!-- Inbound Source Paths -->
-              <g class="paths-inbound">
-                <path id="path-src-MOB" class="net-path" d="M 164 42 C 232 42, 248 118, 296 126" />
-                <path id="path-src-WEB" class="net-path" d="M 164 106 C 228 106, 250 132, 296 135" />
-                <path id="path-src-ATM" class="net-path" d="M 164 170 C 228 170, 250 146, 296 144" />
-                <path id="path-src-API" class="net-path" d="M 164 234 C 232 234, 248 160, 296 152" />
-              </g>
-              <!-- Outbound Primary Lane Paths -->
-              <g class="paths-outbound">
-                <path id="path-lane-INSTANT" class="net-path lane-path" d="M 476 138 L 548 138 L 548 52 L 620 52" />
-                <path id="path-lane-STANDARD" class="net-path lane-path" d="M 476 138 L 620 138" />
-                <path id="path-lane-REVIEW" class="net-path lane-path" d="M 476 138 L 548 138 L 548 224 L 620 224" />
-              </g>
-              <!-- Backup Failover Bypass Paths -->
-              <g class="paths-backup">
-                <path id="path-backup-INSTANT" class="net-path backup-path" d="M 476 116 C 516 32, 560 18, 620 34" />
-                <path id="path-backup-STANDARD" class="net-path backup-path" d="M 476 154 C 526 190, 570 186, 620 156" />
-                <path id="path-backup-REVIEW" class="net-path backup-path" d="M 476 160 C 516 248, 560 264, 620 246" />
-              </g>
+            <div class="topology-head">
+              <div class="lane-summary-strip" id="lane-summary-strip" aria-label="Lane status summary">
+                <span class="lane-chip open" id="sum-lane-INSTANT">Instant: ONLINE</span>
+                <span class="lane-chip open" id="sum-lane-STANDARD">Standard: ONLINE</span>
+                <span class="lane-chip open" id="sum-lane-REVIEW">Review: ONLINE</span>
+              </div>
+              <button type="button" id="network-toggle-btn" class="compact-toggle" aria-expanded="true" aria-controls="topology-svg-wrap">Hide network</button>
+            </div>
+            <div id="topology-svg-wrap" class="topology-svg-wrap">
+              <svg id="topology-svg" class="topology-svg" viewBox="0 0 860 278" role="img" aria-label="Live payment routing network topology">
+                <defs>
+                  <filter id="glow-emerald" x="-40%" y="-40%" width="180%" height="180%">
+                    <feGaussianBlur stdDeviation="4" result="blur"></feGaussianBlur>
+                    <feMerge><feMergeNode in="blur"></feMergeNode><feMergeNode in="SourceGraphic"></feMergeNode></feMerge>
+                  </filter>
+                </defs>
+                <!-- Inbound Source Paths -->
+                <g class="paths-inbound">
+                  <path id="path-src-MOB" class="net-path" d="M 164 42 C 232 42, 248 118, 296 126" />
+                  <path id="path-src-WEB" class="net-path" d="M 164 106 C 228 106, 250 132, 296 135" />
+                  <path id="path-src-ATM" class="net-path" d="M 164 170 C 228 170, 250 146, 296 144" />
+                  <path id="path-src-API" class="net-path" d="M 164 234 C 232 234, 248 160, 296 152" />
+                </g>
+                <!-- Outbound Primary Lane Paths -->
+                <g class="paths-outbound">
+                  <path id="path-lane-INSTANT" class="net-path lane-path" d="M 476 138 L 548 138 L 548 52 L 620 52" />
+                  <path id="path-lane-STANDARD" class="net-path lane-path" d="M 476 138 L 620 138" />
+                  <path id="path-lane-REVIEW" class="net-path lane-path" d="M 476 138 L 548 138 L 548 224 L 620 224" />
+                </g>
+                <!-- Backup Failover Bypass Paths -->
+                <g class="paths-backup">
+                  <path id="path-backup-INSTANT" class="net-path backup-path" d="M 476 116 C 516 32, 560 18, 620 34" />
+                  <text id="label-backup-INSTANT" class="backup-label" x="546" y="22" text-anchor="middle">BACKUP</text>
+                  <path id="path-backup-STANDARD" class="net-path backup-path" d="M 476 154 C 526 190, 570 186, 620 156" />
+                  <text id="label-backup-STANDARD" class="backup-label" x="548" y="192" text-anchor="middle">BACKUP</text>
+                  <path id="path-backup-REVIEW" class="net-path backup-path" d="M 476 160 C 516 248, 560 264, 620 246" />
+                  <text id="label-backup-REVIEW" class="backup-label" x="546" y="268" text-anchor="middle">BACKUP</text>
+                </g>
 
-              <!-- Source Nodes -->
-              <g id="node-src-MOB" class="net-node src-node" transform="translate(20, 18)">
-                <rect width="144" height="48" rx="10" />
-                <text x="72" y="29" text-anchor="middle" class="node-title">MOBILE</text>
-              </g>
-              <g id="node-src-WEB" class="net-node src-node" transform="translate(20, 82)">
-                <rect width="144" height="48" rx="10" />
-                <text x="72" y="29" text-anchor="middle" class="node-title">WEB</text>
-              </g>
-              <g id="node-src-ATM" class="net-node src-node" transform="translate(20, 146)">
-                <rect width="144" height="48" rx="10" />
-                <text x="72" y="29" text-anchor="middle" class="node-title">ATM</text>
-              </g>
-              <g id="node-src-API" class="net-node src-node" transform="translate(20, 210)">
-                <rect width="144" height="48" rx="10" />
-                <text x="72" y="29" text-anchor="middle" class="node-title">API</text>
-              </g>
+                <!-- Source Nodes -->
+                <g id="node-src-MOB" class="net-node src-node" transform="translate(20, 18)">
+                  <rect width="144" height="48" rx="10" />
+                  <text x="72" y="29" text-anchor="middle" class="node-title">MOBILE</text>
+                </g>
+                <g id="node-src-WEB" class="net-node src-node" transform="translate(20, 82)">
+                  <rect width="144" height="48" rx="10" />
+                  <text x="72" y="29" text-anchor="middle" class="node-title">WEB</text>
+                </g>
+                <g id="node-src-ATM" class="net-node src-node" transform="translate(20, 146)">
+                  <rect width="144" height="48" rx="10" />
+                  <text x="72" y="29" text-anchor="middle" class="node-title">ATM</text>
+                </g>
+                <g id="node-src-API" class="net-node src-node" transform="translate(20, 210)">
+                  <rect width="144" height="48" rx="10" />
+                  <text x="72" y="29" text-anchor="middle" class="node-title">API</text>
+                </g>
 
-              <!-- Central Payment Hub + Broker & Liquidity Gauges -->
-              <g id="node-hub" class="net-node hub-node" transform="translate(296, 66)">
-                <rect width="180" height="144" rx="14" />
-                <text x="90" y="34" text-anchor="middle" class="hub-title">PAYMENT</text>
-                <text x="90" y="56" text-anchor="middle" class="hub-title">HUB</text>
-                <text id="hub-broker-label" x="90" y="80" text-anchor="middle" class="hub-sub">BROKER · 0/8</text>
-                <rect x="22" y="88" width="136" height="7" rx="3.5" class="gauge-track" />
-                <rect id="hub-broker-bar" x="22" y="88" width="4" height="7" rx="3.5" class="gauge-fill broker-fill" />
-                <text id="hub-liq-label" x="90" y="114" text-anchor="middle" class="hub-sub">LIQUIDITY · 100%</text>
-                <rect x="22" y="121" width="136" height="7" rx="3.5" class="gauge-track" />
-                <rect id="hub-liq-bar" x="22" y="121" width="136" height="7" rx="3.5" class="gauge-fill liq-fill" />
-              </g>
+                <!-- Central Payment Hub -->
+                <g id="node-hub" class="net-node hub-node" transform="translate(296, 66)">
+                  <rect width="180" height="144" rx="14" />
+                  <text x="90" y="34" text-anchor="middle" class="hub-title">PAYMENT</text>
+                  <text x="90" y="56" text-anchor="middle" class="hub-title">HUB</text>
+                  <text id="hub-broker-label" x="90" y="80" text-anchor="middle" class="hub-sub">BROKER · 0/8</text>
+                  <rect x="22" y="88" width="136" height="7" rx="3.5" class="gauge-track" />
+                  <rect id="hub-broker-bar" x="22" y="88" width="4" height="7" rx="3.5" class="gauge-fill broker-fill" />
+                  <text id="hub-liq-label" x="90" y="114" text-anchor="middle" class="hub-sub">LIQUIDITY · 100%</text>
+                  <rect x="22" y="121" width="136" height="7" rx="3.5" class="gauge-track" />
+                  <rect id="hub-liq-bar" x="22" y="121" width="136" height="7" rx="3.5" class="gauge-fill liq-fill" />
+                </g>
 
-              <!-- Destination Lane Nodes -->
-              <g id="node-lane-INSTANT" class="net-node lane-node state-OPEN" transform="translate(620, 16)">
-                <rect width="220" height="72" rx="12" />
-                <text x="110" y="32" text-anchor="middle" class="lane-title">INSTANT</text>
-                <text id="status-lane-INSTANT" x="110" y="54" text-anchor="middle" class="lane-status">ONLINE</text>
-              </g>
-              <g id="node-lane-STANDARD" class="net-node lane-node state-OPEN" transform="translate(620, 102)">
-                <rect width="220" height="72" rx="12" />
-                <text x="110" y="32" text-anchor="middle" class="lane-title">STANDARD</text>
-                <text id="status-lane-STANDARD" x="110" y="54" text-anchor="middle" class="lane-status">ONLINE</text>
-              </g>
-              <g id="node-lane-REVIEW" class="net-node lane-node state-OPEN" transform="translate(620, 188)">
-                <rect width="220" height="72" rx="12" />
-                <text x="110" y="32" text-anchor="middle" class="lane-title">REVIEW</text>
-                <text id="status-lane-REVIEW" x="110" y="54" text-anchor="middle" class="lane-status">ONLINE</text>
-              </g>
+                <!-- Destination Lane Nodes -->
+                <g id="node-lane-INSTANT" class="net-node lane-node state-OPEN" transform="translate(620, 16)">
+                  <rect width="220" height="72" rx="12" />
+                  <text x="110" y="32" text-anchor="middle" class="lane-title">INSTANT</text>
+                  <text id="status-lane-INSTANT" x="110" y="54" text-anchor="middle" class="lane-status">ONLINE</text>
+                </g>
+                <g id="node-lane-STANDARD" class="net-node lane-node state-OPEN" transform="translate(620, 102)">
+                  <rect width="220" height="72" rx="12" />
+                  <text x="110" y="32" text-anchor="middle" class="lane-title">STANDARD</text>
+                  <text id="status-lane-STANDARD" x="110" y="54" text-anchor="middle" class="lane-status">ONLINE</text>
+                </g>
+                <g id="node-lane-REVIEW" class="net-node lane-node state-OPEN" transform="translate(620, 188)">
+                  <rect width="220" height="72" rx="12" />
+                  <text x="110" y="32" text-anchor="middle" class="lane-title">REVIEW</text>
+                  <text id="status-lane-REVIEW" x="110" y="54" text-anchor="middle" class="lane-status">ONLINE</text>
+                </g>
 
-              <!-- Dynamic Animated Packets & Effects Layer -->
-              <g id="packet-layer"></g>
-            </svg>
+                <!-- Dynamic Animated Packets Layer -->
+                <g id="packet-layer"></g>
+              </svg>
+            </div>
           </div>
 
-          <!-- Animated Payment Lifecycle Strip -->
-          <div id="lifecycle-strip" class="lifecycle-strip" aria-live="off">
-            <div class="lifecycle-head">
-              <span id="lc-tx" class="lc-tx">TRANSACTION —</span>
-              <span id="lc-state" class="lc-state">STANDBY</span>
-            </div>
-            <div class="lifecycle-track">
-              <span id="lc-src" class="lc-node">SRC</span>
-              <span class="lc-line"><span id="lc-dot-in" class="lc-dot" hidden></span></span>
-              <span class="lc-node hub">HUB</span>
-              <span class="lc-line"><span id="lc-dot-out" class="lc-dot" hidden></span></span>
-              <span id="lc-dest" class="lc-node">LANE</span>
-            </div>
-            <div id="lc-caption" class="lc-caption">Select a payment and route by policy: repeat &gt; risk &gt; urgent &gt; standard.</div>
-          </div>
+          <!-- Main Operations Workspace: Fluid Queue + 300px Status Column (Desktop) -->
+          <div class="ops-workspace">
+            <div class="ops-main-col">
+              <!-- Reserved Incident Banner directly above Queue -->
+              <div id="incident-slot" class="incident-slot">
+                <div id="incident-banner" class="incident-banner" hidden>
+                  <div class="incident-lead-row">
+                    <div id="incident-lead-text" class="incident-lead-text"></div>
+                    <div id="incident-lead-actions" class="incident-lead-actions"></div>
+                  </div>
+                  <div id="incident-expanded" class="incident-expanded" hidden></div>
+                </div>
+                <div id="incident-calm" class="incident-calm">Infrastructure normal · All primary lanes operational</div>
+              </div>
 
-          <!-- Incident Alert Banner(s) -->
-          <div id="incident-banner" class="incident-stack" role="alert" hidden></div>
+              <!-- Policy Strip (First Match Wins) -->
+              <div class="policy-strip" id="policy-strip">Repeat → 4 Reject · Risk → 3 Review · Urgent → 1 Instant · Otherwise → 2 Standard</div>
 
-          <!-- Incoming Payments Queue -->
-          <div class="queue-card">
-            <div class="queue-head">
-              <h2>Incoming payments</h2>
-              <div class="queue-meta">
-                <span id="queue-count">0/8</span>
-                <span id="queue-policy" class="policy-hint">Policy: repeat &gt; risk &gt; urgent &gt; regular</span>
+              <!-- Incoming Payments Queue (Single accessible list: desktop grid columns / mobile cards) -->
+              <div class="queue-card">
+                <div class="queue-head">
+                  <h2>Incoming payments <span id="queue-count" class="queue-count-pill">0/8</span></h2>
+                  <button type="button" id="mobile-policy-toggle" class="compact-toggle mobile-only-btn" aria-expanded="false" aria-controls="policy-strip">Policy</button>
+                </div>
+                <div class="queue-columns-head" aria-hidden="true">
+                  <span>Reference</span>
+                  <span>Source</span>
+                  <span class="num-col">Amount</span>
+                  <span>Flags</span>
+                  <span>State</span>
+                  <span>SLA</span>
+                </div>
+                <div id="queue-list" class="queue-list" role="listbox" aria-label="Incoming payments queue"></div>
+                <div id="queue-empty" class="queue-empty" hidden>Queue clear. Waiting for payments.</div>
+              </div>
+
+              <!-- Sticky Action Dock (Mobile sticky bottom / Landscape right / Desktop inline) -->
+              <div id="action-dock" class="action-dock">
+                <!-- Selected Payment Summary (always strictly bound to queue.find(selected)) -->
+                <div id="selected-summary" class="selected-summary" aria-label="Selected payment summary">
+                  <span id="sel-summary-main" class="sel-summary-main">Queue clear. Waiting for payments.</span>
+                  <span id="sel-summary-hint" class="sel-summary-hint"></span>
+                </div>
+
+                <!-- Four Equal Route Buttons in Numeric Order -->
+                <div class="route-actions" role="group" aria-label="Routing actions">
+                  <button type="button" id="btn-route-1" class="route-btn instant" data-route-key="1">
+                    <span class="route-btn-main"><kbd>1</kbd> Instant</span>
+                    <span class="route-lane-tag" id="tag-lane-INSTANT" hidden></span>
+                  </button>
+                  <button type="button" id="btn-route-2" class="route-btn standard" data-route-key="2">
+                    <span class="route-btn-main"><kbd>2</kbd> Standard</span>
+                    <span class="route-lane-tag" id="tag-lane-STANDARD" hidden></span>
+                  </button>
+                  <button type="button" id="btn-route-3" class="route-btn review" data-route-key="3">
+                    <span class="route-btn-main"><kbd>3</kbd> Review</span>
+                    <span class="route-lane-tag" id="tag-lane-REVIEW" hidden></span>
+                  </button>
+                  <button type="button" id="btn-route-4" class="route-btn reject" data-route-key="4">
+                    <span class="route-btn-main"><kbd>4</kbd> Reject</span>
+                  </button>
+                </div>
+
+                <!-- Recovery + Mobile More Bar -->
+                <div class="recovery-bar" role="group" aria-label="Recovery and navigation actions">
+                  <button type="button" id="btn-sel-up" class="desktop-only-btn" data-key="up" aria-label="Select previous payment (Up arrow)">↑ Prev</button>
+                  <button type="button" id="btn-sel-down" class="desktop-only-btn" data-key="down" aria-label="Select next payment (Down arrow)">↓ Next</button>
+                  <button type="button" id="btn-check" data-payment-key="c"><kbd>C</kbd> Check</button>
+                  <button type="button" id="btn-retry" data-payment-key="r"><kbd>R</kbd> Retry</button>
+                  <button type="button" id="btn-more" class="mobile-only-btn" aria-expanded="false" aria-controls="ops-more-drawer">More</button>
+                </div>
+
+                <!-- Operational & Contingency Controls (Directly visible on desktop/tablet; inside More drawer on mobile) -->
+                <div id="ops-more-drawer" class="ops-more-drawer" role="region" aria-label="Operations and shift controls">
+                  <div class="more-drawer-head mobile-only-flex">
+                    <div>
+                      <strong>Operations &amp; Shift</strong>
+                      <span id="more-clock-note" class="more-clock-note">Shift clock running · Press P to pause</span>
+                    </div>
+                    <button type="button" id="btn-more-close" aria-label="Close more controls">Close</button>
+                  </div>
+                  <div class="ops-actions" role="group" aria-label="Infrastructure and menu controls">
+                    <button type="button" id="btn-failover" data-key="f"><kbd>F</kbd> Backup <span id="btn-failover-cost">35 CR</span></button>
+                    <button type="button" id="btn-breaker" data-key="b"><kbd>B</kbd> Breaker</button>
+                    <button type="button" id="btn-dlq" data-key="e"><kbd>E</kbd> DLQ <span id="btn-dlq-badge">0</span></button>
+                    <button type="button" id="btn-liquidity" data-key="v"><kbd>V</kbd> Liquidity</button>
+                    <button type="button" id="btn-shop" data-key="u"><kbd>U</kbd> Shop</button>
+                    <button type="button" id="btn-audit" data-key="a"><kbd>A</kbd> Audit</button>
+                    <button type="button" id="btn-pause" data-key="p"><kbd>P</kbd> Pause</button>
+                    <button type="button" id="btn-help" data-key="?"><kbd>?</kbd> Help</button>
+                    <button type="button" id="btn-survival-end" data-key="x" hidden><kbd>X</kbd> Finish &amp; Save</button>
+                    <button type="button" id="btn-end-shift" data-key="q" class="btn-danger"><kbd>Q</kbd> End Shift</button>
+                  </div>
+                  <div id="control-reason" class="control-reason" aria-live="off"></div>
+                </div>
               </div>
             </div>
-            <div class="queue-table-wrap">
-              <table class="queue-table" aria-label="Incoming payments queue">
-                <thead>
-                  <tr>
-                    <th>Reference</th>
-                    <th>Source</th>
-                    <th>Amount</th>
-                    <th>Flags</th>
-                    <th>State</th>
-                    <th>SLA</th>
-                  </tr>
-                </thead>
-                <tbody id="queue-body"></tbody>
-              </table>
-            </div>
-            <div id="queue-empty" class="queue-empty" hidden>Queue clear — awaiting incoming payments…</div>
-          </div>
 
-          <!-- Live Operator Message & Objectives Bar -->
-          <div class="status-row">
-            <div id="game-message" class="game-message info" role="status">Select a payment; press 1–4 to send it.</div>
-            <div id="objectives-strip" class="objectives-strip" aria-label="Mission objectives"></div>
-          </div>
+            <!-- 300px Status Column (Desktop) / Collapsible Details (Tablet/Mobile) -->
+            <aside class="ops-status-col" aria-label="Selection, transit and feedback status">
+              <div class="status-card" id="card-selected">
+                <div class="status-card-label">Selected</div>
+                <div id="status-selected-body" class="status-card-body">Queue clear. Waiting for payments.</div>
+                <div id="status-selected-meta" class="status-card-meta"></div>
+              </div>
 
-          <!-- Primary Route Controls -->
-          <div class="route-actions" role="group" aria-label="Routing actions">
-            <button type="button" class="route-btn instant" data-key="1"><kbd>1</kbd> · Instant</button>
-            <button type="button" class="route-btn standard" data-key="2"><kbd>2</kbd> · Standard</button>
-            <button type="button" class="route-btn review" data-key="3"><kbd>3</kbd> · Review</button>
-            <button type="button" class="route-btn reject" data-key="4"><kbd>4</kbd> · Reject</button>
-          </div>
+              <div class="status-card" id="card-transit">
+                <div class="status-card-label">In transit</div>
+                <div id="status-transit-body" class="status-card-body muted-text">No payments in transit</div>
+              </div>
 
-          <!-- Operational & Contingency Controls -->
-          <div class="ops-actions" role="group" aria-label="Operations and contingency controls">
-            <button type="button" id="btn-sel-up" data-key="up" aria-label="Select previous payment">↑ Prev</button>
-            <button type="button" id="btn-sel-down" data-key="down" aria-label="Select next payment">↓ Next</button>
-            <button type="button" id="btn-check" data-key="c"><kbd>C</kbd> Check</button>
-            <button type="button" id="btn-retry" data-key="r"><kbd>R</kbd> Retry</button>
-            <button type="button" id="btn-failover" data-key="f"><kbd>F</kbd> Backup</button>
-            <button type="button" id="btn-breaker" data-key="b"><kbd>B</kbd> Breaker</button>
-            <button type="button" id="btn-dlq" data-key="e"><kbd>E</kbd> DLQ <span id="btn-dlq-badge">0</span></button>
-            <button type="button" id="btn-liquidity" data-key="v"><kbd>V</kbd> Liquidity</button>
-            <button type="button" id="btn-shop" data-key="u"><kbd>U</kbd> Shop</button>
-            <button type="button" id="btn-audit" data-key="a"><kbd>A</kbd> Audit</button>
-            <button type="button" id="btn-pause" data-key="p"><kbd>P</kbd> Pause</button>
-            <button type="button" id="btn-help" data-key="?"><kbd>?</kbd> Help</button>
-            <button type="button" id="btn-survival-end" data-key="x" hidden><kbd>X</kbd> Finish &amp; Save</button>
-            <button type="button" id="btn-end-shift" data-key="q" class="btn-danger"><kbd>Q</kbd> End Shift</button>
+              <div class="status-card" id="card-last-event">
+                <div class="status-card-label">Last event</div>
+                <div id="game-message" class="status-card-body info">Select a payment; press 1–4 to send it.</div>
+              </div>
+
+              <details class="status-card objectives-card" id="objectives-details" open>
+                <summary class="status-card-label">Mission objectives</summary>
+                <div id="objectives-strip" class="objectives-strip" aria-label="Mission objectives"></div>
+              </details>
+            </aside>
           </div>
         </div>
 
@@ -351,6 +499,33 @@
             </div>
             <div id="res-grade" class="grade-badge" aria-label="Operational grade">A</div>
           </div>
+
+          <!-- Prioritized Key Outcomes -->
+          <div class="results-hero-grid" aria-label="Primary shift results">
+            <div class="res-hero-card">
+              <span class="kpi-label">Score</span>
+              <strong id="res-hero-score" class="kpi-value">0</strong>
+            </div>
+            <div class="res-hero-card">
+              <span class="kpi-label">Personal Best</span>
+              <strong id="res-hero-best" class="kpi-value">—</strong>
+            </div>
+            <div class="res-hero-card">
+              <span class="kpi-label">Accuracy</span>
+              <strong id="res-hero-accuracy" class="kpi-value">100.0%</strong>
+            </div>
+            <div class="res-hero-card">
+              <span class="kpi-label">Max Combo</span>
+              <strong id="res-hero-combo" class="kpi-value">×0</strong>
+            </div>
+            <div class="res-hero-card" id="res-hero-inc-card">
+              <span class="kpi-label">Incidents</span>
+              <strong id="res-hero-incidents" class="kpi-value">0</strong>
+            </div>
+          </div>
+
+          <!-- Single Actionable Tip (only rendered when attributable error exists) -->
+          <div id="res-tip" class="res-tip" hidden></div>
 
           <div class="results-layout">
             <div class="results-table-box">
@@ -409,7 +584,9 @@
               </ul>
             </div>
           </div>
+          <p id="help-practice-note" class="overlay-sub" hidden>Guided practice is available from the main menu after ending this shift.</p>
           <div class="overlay-footer">
+            <button type="button" id="help-tutorial-btn" class="btn-guide" data-key="g">Learn to play <kbd>G</kbd></button>
             <button type="button" id="help-return-btn" class="btn-start" data-key="enter">Return <kbd>ENTER</kbd></button>
           </div>
         </div>
@@ -468,26 +645,26 @@
         </div>
       </div>
 
-      <!-- Classic ASCII Terminal View (optional toggle) -->
+      <!-- Classic ASCII Terminal View (independent web toggle) -->
       <div id="ascii-wrapper" hidden>
         <div class="screen" id="screen" tabindex="0" aria-label="Payment Rush classic ASCII terminal. Use keyboard or buttons below."><pre id="output">Loading game…</pre></div>
         <div id="actions" class="actions" aria-label="Classic terminal game controls"></div>
       </div>
 
-      <p class="note">Keyboard, mouse and touch controls supported. Scores, career progress, achievements and run history are saved locally in this browser only (no accounts, cookies or uploads). Pause saving or clear saved data anytime. The simulation pauses when the tab is hidden.</p>
+      <p class="note">Keyboard, mouse and touch controls supported. Scores, career progress, achievements and run history can be saved locally in this browser only (no accounts, cookies or uploads). Pause saving or clear saved data anytime. The simulation pauses when the tab is hidden.</p>
     </section>
 
-    <section id="terminal-panel" hidden>
+    <section id="terminal-panel" hidden aria-label="Play in Terminal">
       <h2>Play in Terminal</h2>
-      <p>With Python 3.10+ already installed, paste this command into PowerShell. It downloads the portable game into a temporary directory, starts it, and removes that package when you exit. You can review the command before running it.</p>
-      <pre id="powershell" class="command"></pre>
+      <p>Requires <strong>Python 3.10+</strong>. Paste this PowerShell command to download the portable package into a temporary folder, verify its <strong>SHA-256 checksum</strong> against the published digest, launch Payment Rush, and automatically remove the temporary download when you exit.</p>
+      <pre id="powershell" class="command" tabindex="0" aria-label="PowerShell launch command"></pre>
       <div class="copy-row">
         <button id="copy-command" type="button">Copy PowerShell command</button>
         <span id="copy-status" role="status"></span>
       </div>
-      <p>Don't have Python? Download a native build for Windows, macOS or Linux when available.</p>
-      <a class="link-button" href="https://github.com/denis-malendra/payment-rush/releases">GitHub Releases ↗</a>
-      <p class="note">Native builds may be unsigned. Follow the repository's checksum and platform guidance. Played locally, the game stores its normal personal profile on your device.</p>
+      <p>Don't have Python installed? Download a standalone native build for Windows, macOS, or Linux from GitHub Releases.</p>
+      <a class="link-button" href="https://github.com/denis-malendra/payment-rush/releases">GitHub Releases (Native Builds) ↗</a>
+      <p class="note">Native builds may be unsigned. Verify the published SHA-256 checksum before running. Played locally, the terminal game stores its normal personal profile on your device and works offline after download.</p>
     </section>
     <footer>All payments and credits are fictional. No account, telemetry or banking connections.</footer>
   </main>
