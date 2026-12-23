@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased — Payment Rush 2.1 (Visual Polish & Guided Play)
+
+### Shared Presentation Contract & Visual Language (PR21-01)
+- Unified payment selection, state hints (`NEW`, `UNKNOWN`, `MISMATCH`, `CHECK`, `RECONCILE`, `RETRY`, empty), and policy strip wording across terminal and browser without changing simulation rules, scoring, RNG, or difficulty.
+- Added canonical engine deadline and breaker-hold calculation (`deadline_metrics`, `Game.is_deadline_held`, `Payment.held_ticks`) so `ceil(remaining_ticks / 10)` seconds, 60/30-tick thresholds (`4s` at 31, `! 3s` at 30), and breaker-held fill fractions freeze cleanly without drift or simulated between-frame expiry.
+- Added press-to-release selection race protection (`BrowserSession.act_on_payment`) that cancels stale activations and announces `"Selection changed. Choose a payment."`, plus keyboard auto-repeat suppression on irreversible actions while keeping Arrow/`W`/`S` navigation repeat.
+- Refined the dark dashboard visual tokens (`#080F1A` / `#101C2C`, cyan `#22D3EE` selection, amber `#FBBF24` focus ring, purple `#C084FC` combo milestones) and added an optional `navy` terminal palette alongside Classic, Matrix, Amber, and Ice.
+
+### PowerShell & Terminal Layouts (PR21-02)
+- Added terminal menu setting **Display Auto / Classic / Enhanced** (`V` on menu, `--display` CLI flag) with interactive UTF-8 capability detection, independent color/`NO_COLOR` handling, ANSI-safe display-cell clipping reserving the last column, and safe ASCII/compact fallbacks.
+- Implemented the Enhanced 30-line layout at ≥ 100×30 (6 visible rows with 6-cell deadline bars `[##----]`, full policy strip, per-field ANSI styling with reverse-video selected reference) and up to 10 queue rows + feedback history at ≥ 120×35 while retaining the 78×25 compact budget and resize pause-state preservation.
+
+### Browser Dashboard & Mobile Play (PR21-03, PR21-04)
+- Reorganized desktop (≥ 1100px, max 1440px) into four equal headline metrics (Score, Combo, Integrity, Time), secondary operational telemetry, collapsible network topology (auto-collapsed below 800px height or 768px width with compact lane summary), reserved expandable incident banner with live free/paid/insufficient-credit backup cues, fluid queue, and a 300px status column separating **Selected**, **In transit**, and **Last event**.
+- Replaced the shrunken mobile table with a single accessible queue list (`role="listbox"`) that adapts cleanly from desktop grid columns to two-line mobile cards with zero horizontal scrolling, sticky bottom action dock (`≥ 44×44px` targets, safe-area inset, unstuck at 200% zoom), landscape split layout (< 520px height), and an Escape-dismissible **More** drawer with focus restoration.
+
+### Guided First Shift, Feedback & Resilience (PR21-05, PR21-06, PR21-07, PR21-08)
+- Added the shared, isolated 5-step **Learn to play (`G`)** exercise (`payment_rush/tutorial.py`) available in both terminal and browser menus and menu-help (never forced, unscored, optional `tutorial_v1_seen` flag only when saving is enabled).
+- Scoped browser event deduplication to `run_id`, separated dispatch (`"sent"`) from confirmed settlement, added 1-second purple combo milestone accents at 10/25/50 and 180ms lane arrival glows (respecting `prefers-reduced-motion`), and prioritized end-of-shift results with verified personal best and a single attributable actionable tip when applicable.
+- Added truthful three-phase browser loading (`Loading Python`, `Loading game`, `Preparing menu`), single-loop safe retry recovery with a direct Terminal link, manual-selection clipboard fallback for the PowerShell SHA-256 command, and quiet screen-reader live-region announcements excluding deadline ticks.
+- Added `tests/test_v21.py` and expanded `tests/browser_smoke.cjs` to cover T01–T12 across terminal layouts, deadline/breaker holds, selection races, guided tutorial, boss wave, load recovery, and 8 responsive browser viewports.
+
+---
+
 ## Unreleased — Payment Rush 2.0
 
 ### Browser Command Center & Animations

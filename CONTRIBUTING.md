@@ -15,7 +15,7 @@ Bug reports, balance feedback, scenario JSON, accessibility improvements and new
    node --check dist/web/app.js
    node tests/browser_smoke.cjs
    ```
-4. Include tests for gameplay rule changes and verify both the browser UI (desktop + mobile, reduced motion) and the minimum 78×25 terminal.
+4. Include tests for gameplay, layout, or tutorial changes (`tests/test_game.py`, `tests/test_browser.py`, `tests/test_v21.py`) and verify both the browser UI (desktop/tablet/mobile 8-viewport matrix, reduced motion, load recovery) and terminal layouts (compact 78×25 and enhanced 100×30+/120×35+).
 5. Keep generated build products (`dist/`, `release-assets/`) and temporary `.patch` files out of tracked source.
 6. Open a PR describing the problem, the player-facing result, and your test environment.
 
