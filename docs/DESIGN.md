@@ -52,4 +52,4 @@ The game uses a 10 Hz deterministic, single-threaded engine (`TICKS = 10`). Arri
 
 ## Simplifications
 
-Risk is a plainly marked fictional flag, repeated references are explicitly identified, liquidity is a virtual percentage pool, and credits are not money. No real fraud model, balances, ledger, AML decision, bank connectivity, Kafka client, or operational security control exists. Browser profiles remain memory-only per tab; opt-in browser persistence is deferred as a separate privacy-reviewed change.
+Risk is a plainly marked fictional flag, repeated references are explicitly identified, liquidity is a virtual percentage pool, and credits are not money. No real fraud model, balances, ledger, AML decision, bank connectivity, Kafka client, or operational security control exists. In the browser edition, each player's validated profile and recent shift history (up to 50 finished runs) persist locally in `localStorage` with a pause-saving toggle and one-click clear control; no servers, accounts, cookies, or uploads are used.

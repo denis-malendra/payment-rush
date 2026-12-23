@@ -11,7 +11,7 @@ from .engine import (
     UPGRADES,
 )
 from .__main__ import ROUTES, make_game
-from .storage import ACHIEVEMENTS, fresh, record_run
+from .storage import ACHIEVEMENTS, achievement_progress, fresh, record_run, validate_profile
 from . import ui
 
 SCHEMA_VERSION = 2
@@ -33,8 +33,39 @@ class BrowserSession:
         self.paused = False
         self.new = []
         self.save_status = ""
+        self.persistence_enabled = False
+        self.profile_revision = 0
         self._event_cursor = 0
         self._session_events = []
+
+    def set_persistence(self, enabled):
+        """Inform session whether browser localStorage saving is enabled."""
+        self.persistence_enabled = bool(enabled)
+
+    def export_profile(self):
+        """Return validated JSON string of the current profile and run history."""
+        return json.dumps(validate_profile(self.profile))
+
+    def import_profile(self, raw_json):
+        """Load and sanitize profile/history JSON persisted in the user's browser."""
+        try:
+            data = json.loads(raw_json) if isinstance(raw_json, str) else raw_json
+        except (TypeError, ValueError):
+            return False
+        if not isinstance(data, dict):
+            return False
+        self.profile = validate_profile(data)
+        self.theme = self.profile["theme"]
+        self.stage = max(1, min(self.profile["career_unlocked"], self.stage))
+        return True
+
+    def clear_profile(self):
+        """Clear saved profile, personal bests, career progress and run history."""
+        self.profile = fresh()
+        self.theme = self.profile["theme"]
+        self.stage = 1
+        self.profile_revision += 1
+        return True
 
     def _push_session_event(self, kind, **data):
         entry = {"seq": f"s-{len(self._session_events)+1}-{self.g.tick if self.g else 0}", "kind": kind}
@@ -61,7 +92,12 @@ class BrowserSession:
             self.save_status = "Shift ended early. Score not recorded."
         else:
             self.new = record_run(self.profile, self.g, self.session_day)
-            self.save_status = "Score recorded for this browser session."
+            self.profile_revision += 1
+            self.save_status = (
+                "Saved locally in this browser."
+                if self.persistence_enabled
+                else "Score recorded for this browser session."
+            )
             for key in self.new:
                 title, desc = ACHIEVEMENTS[key]
                 self._push_session_event("achievement_unlocked", id=key, title=title, desc=desc)
@@ -112,6 +148,7 @@ class BrowserSession:
             elif key == "t":
                 self.theme = ui.THEMES[(ui.THEMES.index(self.theme)+1) % len(ui.THEMES)]
                 self.profile["theme"] = self.theme
+                self.profile_revision += 1
             elif key in ("h", "a", "l"):
                 self.state = {"h":"help", "a":"achievements", "l":"records"}[key]
             elif enter or key == " ":
@@ -376,6 +413,8 @@ class BrowserSession:
                 "achievements_unlocked": len(self.profile["achievements"]),
                 "achievements_total": len(ACHIEVEMENTS),
                 "runs": self.profile["stats"]["runs"],
+                "history_count": len(self.profile.get("history", [])),
+                "persistence_enabled": self.persistence_enabled,
             }
         if state in ("game", "shop", "audit", "gamehelp"):
             return self._game_snapshot()
@@ -413,21 +452,38 @@ class BrowserSession:
                 ],
             }
         if state == "achievements":
+            progress = achievement_progress(self.profile)
             return {
                 "items": [
-                    {"id": k, "title": title, "desc": desc, "unlocked": k in self.profile["achievements"]}
+                    {
+                        "id": k,
+                        "title": title,
+                        "desc": desc,
+                        "unlocked": k in self.profile["achievements"],
+                        "progress": progress[k],
+                    }
                     for k, (title, desc) in ACHIEVEMENTS.items()
                 ],
+                "persistence_enabled": self.persistence_enabled,
                 "runs": self.profile["stats"]["runs"],
                 "correct": self.profile["stats"]["correct"],
             }
         if state == "records":
             keys = sorted(self.profile["best"], key=lambda k: self.profile["best"][k], reverse=True)
+            history = [
+                {
+                    **item,
+                    "mode_name": ui.NAMES.get(item["mode"], item["mode"]),
+                }
+                for item in self.profile.get("history", [])
+            ]
             return {
                 "rows": [
                     {"key": k, "label": k.replace(":", " / ").upper(), "score": self.profile["best"][k]}
                     for k in keys[:15]
                 ],
+                "history": history,
+                "persistence_enabled": self.persistence_enabled,
                 "career_completed": len(self.profile["career_completed"]),
                 "career_unlocked": self.profile["career_unlocked"],
             }
@@ -476,12 +532,16 @@ class BrowserSession:
             else:
                 lines = ui.records(self.profile, theme, True)
             actions = [("enter","Return to shift" if state in ("audit","gamehelp") else "Main menu",False)]
-        lines = [line.replace("LOCAL PROFILE","BROWSER SESSION").replace("LOCAL ONLY","SESSION ONLY") for line in lines]
+        scope = "THIS BROWSER" if self.persistence_enabled else "SESSION ONLY"
+        profile_label = "LOCAL BROWSER" if self.persistence_enabled else "BROWSER SESSION"
+        lines = [line.replace("LOCAL PROFILE", profile_label).replace("LOCAL ONLY", scope) for line in lines]
         return json.dumps({
             "schema_version": SCHEMA_VERSION,
             "state": state,
             "theme": theme,
             "paused": self.paused,
+            "persistence_enabled": self.persistence_enabled,
+            "profile_revision": self.profile_revision,
             "lines": lines,
             "actions": actions,
             "view": self._view_payload(),

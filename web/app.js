@@ -12,11 +12,68 @@ const outputEl = byId("output");
 const actionsEl = byId("actions");
 const statusEl = byId("status");
 const retryBtn = byId("load-retry");
+const saveToggleBtn = byId("save-toggle");
+const clearHistoryBtn = byId("clear-history-btn");
 const soundToggleBtn = byId("sound-toggle");
 const musicToggleBtn = byId("music-toggle");
 const viewToggleBtn = byId("view-toggle");
 const toastsEl = byId("toasts");
 const fxLayerEl = byId("fx-layer");
+
+const STORAGE_PROFILE_KEY = "payment_rush.profile.v1";
+const STORAGE_PREF_KEY = "payment_rush.save_enabled.v1";
+
+const browserStorage = {
+  available() {
+    try {
+      const k = "__pr_test__";
+      window.localStorage.setItem(k, "1");
+      window.localStorage.removeItem(k);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  isSaveEnabled() {
+    try {
+      const val = window.localStorage.getItem(STORAGE_PREF_KEY);
+      return val === null ? true : val === "1";
+    } catch {
+      return false;
+    }
+  },
+  setSaveEnabled(enabled) {
+    try {
+      window.localStorage.setItem(STORAGE_PREF_KEY, enabled ? "1" : "0");
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  loadProfile() {
+    try {
+      return window.localStorage.getItem(STORAGE_PROFILE_KEY);
+    } catch {
+      return null;
+    }
+  },
+  saveProfile(jsonStr) {
+    try {
+      window.localStorage.setItem(STORAGE_PROFILE_KEY, jsonStr);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  clearProfile() {
+    try {
+      window.localStorage.removeItem(STORAGE_PROFILE_KEY);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+};
 
 const runtime = "https://cdn.jsdelivr.net/pyodide/v0.27.7/full/";
 const gameURL = new URL("payment-rush.pyz", window.location.href).href;
@@ -55,6 +112,10 @@ let lastIntegrityKey = "";
 let lastIncidentSig = "";
 let lastObjectivesSig = "";
 let lastLifecycle = null;
+let storageReady = false;
+let saveEnabled = false;
+let lastSavedRevision = -1;
+let clearConfirmTimer = null;
 
 // Stable DOM maps to prevent full-DOM rebuilds every frame
 const queueRowMap = new Map();
@@ -1060,7 +1121,8 @@ function renderResultsView(v) {
 
 function renderAchievementsView(v) {
   showView("achievements");
-  byId("ach-stats").textContent = `Session runs: ${v.runs} · Correct routes: ${v.correct}`;
+  const scope = v.persistence_enabled ? "Saved locally in this browser" : "Saving paused (session only)";
+  byId("ach-stats").textContent = `Finished runs: ${v.runs} · Correct routes: ${v.correct} · ${scope}`;
   const grid = byId("ach-grid");
   grid.replaceChildren();
   v.items.forEach(item => {
@@ -1071,26 +1133,102 @@ function renderAchievementsView(v) {
     const small = document.createElement("small");
     small.textContent = item.desc;
     card.append(strong, small);
+    if (item.progress) {
+      const prog = document.createElement("div");
+      prog.className = "ach-progress";
+      const track = document.createElement("div");
+      track.className = "ach-progress-track";
+      const fill = document.createElement("div");
+      fill.className = "ach-progress-fill";
+      const pct = Math.min(100, Math.round((item.progress.current / Math.max(1, item.progress.target)) * 100));
+      fill.style.width = `${pct}%`;
+      track.append(fill);
+      const label = document.createElement("span");
+      label.className = "ach-progress-label";
+      label.textContent = `${item.progress.current}/${item.progress.target}`;
+      prog.append(track, label);
+      card.append(prog);
+    }
     grid.append(card);
   });
 }
 
+function updateSaveUi() {
+  if (!storageReady) {
+    saveToggleBtn.disabled = true;
+    saveToggleBtn.setAttribute("aria-pressed", "false");
+    saveToggleBtn.textContent = "💾 Session Only";
+    if (session) statusEl.textContent = "Online · Payment Rush 2.0 · Session only";
+    return;
+  }
+  saveToggleBtn.disabled = false;
+  saveToggleBtn.setAttribute("aria-pressed", String(saveEnabled));
+  saveToggleBtn.textContent = saveEnabled ? "💾 Save On" : "💾 Save Paused";
+  if (session) {
+    statusEl.textContent = saveEnabled
+      ? "Online · Payment Rush 2.0 · Saved in this browser"
+      : "Online · Payment Rush 2.0 · Saving paused (session only)";
+  }
+}
+
+function syncBrowserPersistence(frame) {
+  if (!session || !storageReady || !saveEnabled) return;
+  if (typeof frame.profile_revision === "number" && frame.profile_revision !== lastSavedRevision) {
+    if (browserStorage.saveProfile(session.export_profile())) {
+      lastSavedRevision = frame.profile_revision;
+    }
+  }
+}
+
+function formatUtcTimestamp(ts) {
+  if (!ts) return "—";
+  return ts.replace("T", " ").replace("Z", "").slice(0, 16);
+}
+
 function renderRecordsView(v) {
   showView("records");
-  byId("rec-career").textContent = `Career cleared: ${v.career_completed}/8 · Missions unlocked: ${v.career_unlocked}`;
+  const modeNote = v.persistence_enabled ? "Saved locally in this browser" : "Saving paused (session only)";
+  byId("rec-career").textContent = `Career cleared: ${v.career_completed}/8 · Missions unlocked: ${v.career_unlocked} · ${modeNote}`;
+
   const tbody = byId("rec-table-body");
   tbody.replaceChildren();
   if (!v.rows.length) {
     const tr = document.createElement("tr");
-    tr.innerHTML = `<td>No records yet in this browser session.</td><td class="num">-</td>`;
+    tr.innerHTML = `<td>No records yet. Complete a shift to save your best score.</td><td class="num">-</td>`;
     tbody.append(tr);
-    return;
+  } else {
+    v.rows.forEach(r => {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `<td>${escapeHtml(r.label)}</td><td class="num">${r.score.toLocaleString()}</td>`;
+      tbody.append(tr);
+    });
   }
-  v.rows.forEach(r => {
+
+  const history = Array.isArray(v.history) ? v.history : [];
+  byId("rec-history-heading").textContent = `Recent Shift History (${history.length})`;
+  const hbody = byId("rec-history-body");
+  hbody.replaceChildren();
+  if (!history.length) {
     const tr = document.createElement("tr");
-    tr.innerHTML = `<td>${escapeHtml(r.label)}</td><td class="num">${r.score.toLocaleString()}</td>`;
-    tbody.append(tr);
-  });
+    tr.innerHTML = `<td colspan="6">No completed shifts recorded yet. Sandbox and abandoned runs are not added to history.</td>`;
+    hbody.append(tr);
+  } else {
+    history.forEach(item => {
+      const tr = document.createElement("tr");
+      const modeDetail = item.mode === "career"
+        ? `${item.mode_name} · S${item.stage}`
+        : `${item.mode_name} · ${item.difficulty.toUpperCase()}`;
+      const outcomeLabel = item.won ? "CLEARED" : "ENDED";
+      tr.innerHTML =
+        `<td>${escapeHtml(formatUtcTimestamp(item.timestamp))}</td>` +
+        `<td>${escapeHtml(modeDetail)}</td>` +
+        `<td class="num">${item.score.toLocaleString()}</td>` +
+        `<td class="num">${Number(item.accuracy).toFixed(1)}%</td>` +
+        `<td><span class="mini-grade grade-${escapeHtml(item.grade)}">${escapeHtml(item.grade)}</span></td>` +
+        `<td><span class="outcome-pill ${item.won ? "won" : ""}">${outcomeLabel}</span></td>`;
+      hbody.append(tr);
+    });
+  }
 }
 
 function renderHelpView(state) {
@@ -1199,6 +1337,7 @@ function renderSnapshot() {
 
   applyTheme(frame.theme);
   handleEngineEvents(frame.events);
+  syncBrowserPersistence(frame);
 
   if (asciiMode) {
     renderAscii(frame);
@@ -1337,7 +1476,15 @@ async function openOnline() {
     const archive = new Uint8Array(await response.arrayBuffer());
     pyodide.FS.writeFile("/tmp/payment-rush.pyz", archive);
     session = pyodide.runPython("import sys\nsys.path.insert(0, '/tmp/payment-rush.pyz')\nfrom payment_rush.browser import BrowserSession\nBrowserSession()");
-    statusEl.textContent = "Online · Payment Rush 2.0 · Session only";
+    storageReady = browserStorage.available();
+    saveEnabled = storageReady && browserStorage.isSaveEnabled();
+    session.set_persistence(saveEnabled);
+    if (storageReady) {
+      const saved = browserStorage.loadProfile();
+      if (saved) session.import_profile(saved);
+    }
+    lastSavedRevision = session.profile_revision;
+    updateSaveUi();
     if (requestedPanel === "online") {
       resume();
       (asciiMode ? screenEl : consoleEl).focus();
@@ -1371,6 +1518,46 @@ byId("online").addEventListener("click", openOnline);
 retryBtn.addEventListener("click", openOnline);
 byId("terminal").addEventListener("click", openTerminal);
 byId("back-home").addEventListener("click", closeOnline);
+
+saveToggleBtn.addEventListener("click", () => {
+  if (!storageReady || !session) return;
+  saveEnabled = !saveEnabled;
+  browserStorage.setSaveEnabled(saveEnabled);
+  session.set_persistence(saveEnabled);
+  if (saveEnabled) {
+    browserStorage.saveProfile(session.export_profile());
+    lastSavedRevision = session.profile_revision;
+    showToast("Browser Saving Enabled", "Scores, career progress and run history will persist locally in this browser.", "good");
+  } else {
+    showToast("Browser Saving Paused", "New changes stay in memory for this tab until you resume saving.", "warn");
+  }
+  updateSaveUi();
+  renderSnapshot();
+});
+
+clearHistoryBtn.addEventListener("click", () => {
+  if (!session) return;
+  if (clearHistoryBtn.dataset.confirm !== "1") {
+    clearHistoryBtn.dataset.confirm = "1";
+    clearHistoryBtn.textContent = "Confirm clear?";
+    clearConfirmTimer = window.setTimeout(() => {
+      clearHistoryBtn.dataset.confirm = "0";
+      clearHistoryBtn.textContent = "Clear saved data";
+    }, 4000);
+    return;
+  }
+  if (clearConfirmTimer !== null) {
+    clearTimeout(clearConfirmTimer);
+    clearConfirmTimer = null;
+  }
+  clearHistoryBtn.dataset.confirm = "0";
+  clearHistoryBtn.textContent = "Clear saved data";
+  if (storageReady) browserStorage.clearProfile();
+  session.clear_profile();
+  lastSavedRevision = session.profile_revision;
+  renderSnapshot();
+  showToast("Saved Data Cleared", "Local browser records, career progress and run history were reset.", "warn");
+});
 
 soundToggleBtn.addEventListener("click", () => {
   audio.sfxEnabled = !audio.sfxEnabled;

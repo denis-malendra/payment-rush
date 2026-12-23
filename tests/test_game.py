@@ -413,6 +413,67 @@ class ProfileTests(unittest.TestCase):
         record_run(p,g,"2026-12-22")
         self.assertEqual(p["daily"]["2026-12-22"],800)
         self.assertIn("daily",p["achievements"])
+        self.assertEqual(len(p["history"]),1)
+        self.assertEqual(p["history"][0]["mode"],"daily")
+        self.assertEqual(p["history"][0]["score"],800)
+
+    def test_history_validation_migration_and_limit(self):
+        from payment_rush.storage import validate_profile, HISTORY_LIMIT
+        # Legacy v1.0 profile without history migrates cleanly.
+        legacy={"best":{"arcade:normal":1200},"career_unlocked":2,"career_completed":[1],"theme":"matrix"}
+        migrated=validate_profile(legacy)
+        self.assertEqual(migrated["best"]["arcade:normal"],1200)
+        self.assertEqual(migrated["history"],[])
+        # Invalid history entries are ignored, valid ones retained and bounded.
+        p=fresh()
+        for i in range(HISTORY_LIMIT+5):
+            g=Game("survival",seed=i)
+            g.ended=True; g.score=100+i
+            record_run(p,g,timestamp=f"2026-12-22T12:{i%60:02d}:00Z")
+        self.assertEqual(len(p["history"]),HISTORY_LIMIT)
+        self.assertEqual(p["history"][0]["score"],100+HISTORY_LIMIT+4)
+        sanitized=validate_profile({"history":[{"mode":"bad"},p["history"][0]]})
+        self.assertEqual(len(sanitized["history"]),1)
+
+    def test_all_ten_achievements_dynamic_engine_thresholds(self):
+        from payment_rush.storage import ACHIEVEMENTS, achievement_progress
+        p=fresh()
+        # 1. Just below thresholds -> nothing unlocks
+        g=Game("survival",seed=1)
+        g.tick=1799; g.best_combo=19; g.reviewed=12; g.rejected=12
+        g.failovers=4; g.retries=4; g.upgrades=[2,1,0,0]; g.ended=True
+        self.assertEqual(record_run(p,g),[])
+        prog=achievement_progress(p)
+        self.assertEqual(prog["fraud"],{"current":24,"target":25})
+        self.assertEqual(prog["firefighter"],{"current":4,"target":5})
+        self.assertEqual(prog["safe_retry"],{"current":4,"target":5})
+        self.assertEqual(prog["cto"],{"current":0,"target":8})
+
+        # 2. Crossing survival, combo, fraud, firefighter, safe_retry, architect
+        g2=Game("survival",seed=2)
+        g2.tick=1800; g2.best_combo=20; g2.reviewed=1; g2.failovers=1; g2.retries=1
+        g2.upgrades=[2,2,0,0]; g2.ended=True
+        unlocked=record_run(p,g2)
+        self.assertSetEqual(set(unlocked),{"survivor","combo","fraud","firefighter","safe_retry","architect"})
+
+        # 3. Timed daily with zero errors -> first_shift, perfect, daily
+        g3=Game("daily",seed=3)
+        g3.tick=g3.duration; g3.wrong=0; g3.missed=0
+        unlocked3=record_run(p,g3,"2026-12-22")
+        self.assertSetEqual(set(unlocked3),{"first_shift","perfect","daily"})
+
+        # 4. Complete all 8 career stages -> cto
+        for stage in range(1,9):
+            gc=Game("career",seed=stage,stage=stage)
+            gc.tick=gc.duration
+            res=record_run(p,gc)
+            if stage<8:
+                self.assertNotIn("cto",res)
+            else:
+                self.assertIn("cto",res)
+
+        self.assertSetEqual(set(p["achievements"]),set(ACHIEVEMENTS))
+        self.assertEqual(achievement_progress(p)["cto"],{"current":8,"target":8})
 
     def test_scenario_validation(self):
         with tempfile.TemporaryDirectory() as d:

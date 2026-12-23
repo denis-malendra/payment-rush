@@ -156,6 +156,37 @@ class BrowserSessionTests(unittest.TestCase):
         self.assertIn("grade", res["view"]["report"])
         self.assertEqual(len(res["view"]["table_rows"]), 10)
 
+    def test_browser_profile_export_import_and_clear_history(self):
+        s = BrowserSession()
+        s.set_persistence(True)
+        rev0 = s.profile_revision
+        s.key("3")  # Survival
+        s.key("enter")
+        s.g.score = 420
+        s.key("x")  # Finish & record
+        self.assertEqual(s.state, "results")
+        self.assertGreater(s.profile_revision, rev0)
+        self.assertIn("Saved locally in this browser", s.save_status)
+        exported = s.export_profile()
+
+        # Import into a fresh session (simulating page reload)
+        s2 = BrowserSession()
+        s2.set_persistence(True)
+        self.assertTrue(s2.import_profile(exported))
+        self.assertFalse(s2.import_profile("not valid json"))
+        s2.key("l")
+        rec = self.frame(s2)
+        self.assertEqual(len(rec["view"]["history"]), 1)
+        self.assertEqual(rec["view"]["history"][0]["score"], 420)
+        self.assertEqual(rec["view"]["rows"][0]["score"], 420)
+        self.assertIn("THIS BROWSER", "".join(rec["lines"]))
+
+        # Clear saved data
+        s2.clear_profile()
+        rec_after = self.frame(s2)
+        self.assertEqual(rec_after["view"]["history"], [])
+        self.assertEqual(rec_after["view"]["rows"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

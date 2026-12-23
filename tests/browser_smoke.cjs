@@ -81,10 +81,46 @@ const { setTimeout: delay } = require("node:timers/promises");
     assert((await page.locator("#res-table").innerText()).includes("Score"));
     assert(["S", "A", "B", "C", "D"].includes((await page.locator("#res-grade").innerText()).trim()));
 
-    // Return to main menu, verify zero browser storage persistence
+    // Return to main menu, then run & finish a Survival shift to test browser history persistence
     await page.locator("#view-results button[data-key='enter']").click();
     await page.locator("#view-menu").waitFor({ state: "visible" });
-    assert.equal(await page.evaluate(() => localStorage.length + sessionStorage.length), 0);
+
+    // Start Survival, route/finish with X so it records into local browser history
+    await page.locator("#menu-modes button", { hasText: "Survival" }).click();
+    await page.locator("#menu-start-btn").click();
+    await page.locator("#view-game").waitFor({ state: "visible" });
+    await page.locator("#btn-survival-end").click();
+    await page.locator("#view-results").waitFor({ state: "visible" });
+    assert((await page.locator("#res-save-status").innerText()).includes("Saved locally in this browser"));
+    await page.locator("#view-results button[data-key='enter']").click();
+
+    // Open Records & History and verify entry is shown and persisted in localStorage
+    await page.locator("#menu-rec-btn").click();
+    await page.locator("#view-records").waitFor({ state: "visible" });
+    assert((await page.locator("#rec-history-heading").innerText()).includes("(1)"));
+    assert(await page.evaluate(() => Boolean(localStorage.getItem("payment_rush.profile.v1"))));
+
+    // Full page reload: verify user's browser history & records survive refresh
+    await page.reload();
+    await page.getByRole("button", { name: /Play Online/ }).click();
+    await page.waitForFunction(() => document.querySelector("#status").textContent.startsWith("Online"), {}, { timeout: 120000 });
+    await page.locator("#view-menu").waitFor({ state: "visible" });
+    await page.locator("#menu-rec-btn").click();
+    await page.locator("#view-records").waitFor({ state: "visible" });
+    assert((await page.locator("#rec-history-heading").innerText()).includes("(1)"));
+    assert((await page.locator("#rec-history-body").innerText()).includes("Survival"));
+
+    // Test pause-saving toggle and one-click Clear saved data (2-click confirm)
+    await page.locator("#save-toggle").click();
+    assert.equal(await page.locator("#save-toggle").getAttribute("aria-pressed"), "false");
+    await page.locator("#save-toggle").click();
+    assert.equal(await page.locator("#save-toggle").getAttribute("aria-pressed"), "true");
+    await page.locator("#clear-history-btn").click();
+    await page.locator("#clear-history-btn").click();
+    assert((await page.locator("#rec-history-heading").innerText()).includes("(0)"));
+    assert.equal(await page.evaluate(() => localStorage.getItem("payment_rush.profile.v1")), null);
+    await page.locator("#view-records button[data-key='enter']").click();
+    await page.locator("#view-menu").waitFor({ state: "visible" });
 
     // 2. Mobile Gameplay smoke (390x844) — landing, menu, active gameplay, and results
     await page.locator("#back-home").click();
@@ -117,9 +153,9 @@ const { setTimeout: delay } = require("node:timers/promises");
     await page.locator("#view-results button[data-key='enter']").click();
     await page.locator("#view-menu").waitFor({ state: "visible" });
 
-    assert.equal(await page.evaluate(() => localStorage.length + sessionStorage.length), 0);
+    assert.equal(await page.evaluate(() => sessionStorage.length), 0);
     assert.deepEqual(pageErrors, []);
-    console.log("Payment Rush 2.0 desktop, mobile gameplay, reduced-motion, ASCII toggle, terminal launcher and memory-only profile passed.");
+    console.log("Payment Rush 2.0 desktop, mobile gameplay, browser history reload persistence, clear-data, reduced-motion, ASCII toggle and terminal launcher passed.");
   } finally {
     if (browser) await browser.close();
     if (server.exitCode === null) {
