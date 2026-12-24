@@ -20,6 +20,8 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: python -m unittest discover -s tests -v
       - run: python -m payment_rush --headless-demo --seed 42
+      - run: python -m payment_rush --headless-demo --mode career --stage 8 --seed 42
+      - run: python -m payment_rush --headless-demo --mode sandbox --scenario scenarios/incident-drill.json
       - run: python -m payment_rush --headless-demo --ruleset operations --seed 42
   web-check:
     runs-on: ubuntu-24.04

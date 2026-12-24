@@ -69,22 +69,28 @@ class BrowserSessionTests(unittest.TestCase):
             self.assertIn("SESSION ONLY", "".join(self.frame(s)["lines"]))
             self.assertEqual(BrowserSession().profile["stats"]["runs"], 0)
 
-    def test_daily_fixed_and_replay_seed(self):
+    def test_replay_seed_preserves_difficulty_and_seed(self):
         s = BrowserSession()
         s.key("d")
-        s.key("5")
+        self.assertEqual(s.diff, "hard")
+        s.key("1")
         s.key("enter")
-        self.assertEqual(s.g.difficulty, "normal")
+        self.assertEqual(s.g.mode, "arcade")
+        self.assertEqual(s.g.difficulty, "hard")
         seed = s.g.seed
         s.key("q")
         s.key("r")
         self.assertEqual(s.g.seed, seed)
+        self.assertEqual(s.g.difficulty, "hard")
 
-    def test_survival_finish_once(self):
+    def test_menu_ignores_five_and_six_and_completes_timed_run_once(self):
         s = BrowserSession()
-        s.key("3")
+        s.key("5")
+        s.key("6")
+        self.assertEqual(s.menu_entry, "arcade")
         s.key("enter")
-        s.key("x")
+        s.g.tick = s.g.duration - 1
+        s.tick(.1)
         self.assertEqual(s.state, "results")
         self.assertEqual(s.profile["stats"]["runs"], 1)
         s.tick(.25)
@@ -92,8 +98,9 @@ class BrowserSessionTests(unittest.TestCase):
 
     def test_sandbox_does_not_record(self):
         s = BrowserSession()
-        s.key("6")
+        s.key("3")
         s.key("enter")
+        self.assertEqual(s.g.mode, "sandbox")
         s.key("q")
         self.assertEqual(s.profile["stats"]["runs"], 0)
 
@@ -160,10 +167,12 @@ class BrowserSessionTests(unittest.TestCase):
         s = BrowserSession()
         s.set_persistence(True)
         rev0 = s.profile_revision
-        s.key("3")  # Survival
+        s.key("1")  # Arcade
         s.key("enter")
+        s.g.queue = []
         s.g.score = 420
-        s.key("x")  # Finish & record
+        s.g.tick = s.g.duration - 1
+        s.tick(.1)  # Complete & record
         self.assertEqual(s.state, "results")
         self.assertGreater(s.profile_revision, rev0)
         self.assertIn("Saved locally in this browser", s.save_status)
@@ -186,6 +195,27 @@ class BrowserSessionTests(unittest.TestCase):
         rec_after = self.frame(s2)
         self.assertEqual(rec_after["view"]["history"], [])
         self.assertEqual(rec_after["view"]["rows"], [])
+
+    def test_ascii_menu_sections_and_viewport_sizing(self):
+        from payment_rush import ui
+        s = BrowserSession()
+        compact = [ui.plain(ln) for ln in self.frame(s)["lines"]]
+        self.assertLessEqual(len(compact), ui.MIN_ROWS)
+        self.assertIn("  GAME MODES", compact)
+        self.assertIn("  GAME SETTINGS", compact)
+        self.assertIn("  DISCLAIMER", compact)
+        self.assertIn("  All payments are fictional. No connection to banking systems.", compact)
+        self.assertIn("  DEVELOPED BY: Denis Malendra", compact)
+        self.assertFalse(any("[Q] Quit" in ln for ln in compact))
+
+        s.set_ascii_viewport(100, 30)
+        spacious = [ui.plain(ln) for ln in self.frame(s)["lines"]]
+        self.assertLessEqual(len(spacious), 30)
+        self.assertIn("  GAME MODES", spacious)
+        self.assertIn("  [A]     Achievements: 0/10", spacious)
+        self.assertIn("  [T]     Theme: classic", spacious)
+        self.assertIn("  [V]     Display: AUTO", spacious)
+        self.assertFalse(any("[Q] Quit" in ln for ln in spacious))
 
 
 if __name__ == "__main__":
