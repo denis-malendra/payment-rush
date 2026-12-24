@@ -2,6 +2,9 @@
 
 ## Unreleased — Payment Rush 2.4 (Single-Screen Payment Details)
 
+### Fixes
+- Browser and terminal profiles now retain valid progress when history contains oversized numbers or invalid difficulty values. Only valid runs count toward the 50-entry history limit.
+
 ### Single-Screen Terminal & Browser ASCII Payment Details
 - Replaced the paginated *Decision* / *Parties* / *History* terminal and browser ASCII payment detail views with a single-screen table (`ui.resolve_detail_geometry`, `ui.payment_detail_screen`, `ui.DetailScrollState`) that fits transaction fields, processing state, side-by-side sender/beneficiary parties, prior match & screening evidence, and reverse-chronological history at the minimum `78×25` terminal size.
 - Added responsive single-screen detail layouts evaluated from largest to smallest: **Compact** (`78×25`, ≥3 events), **Full** (`100×30`, ≥5 events), **Extended** (`120×35`, ≥8 events with 2 extra evidence/feedback rows), and live **Split** (`140×40+`, ≥10 events with engine-ordered queue and 6-row network summary beside a `≥100`-cell detail table). Audit always uses a full-width read-only table, native `classic` display mode forces Compact ASCII with spare rows allocated to history, and non-UTF-8/no-color terminals preserve exact geometry safely.
