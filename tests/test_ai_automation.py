@@ -181,6 +181,70 @@ class Dispatch(unittest.TestCase):
 
 
 class Review(unittest.TestCase):
+    @patch.dict(os.environ, BOT="bot")
+    @patch.object(ai, "repo", "org/repo")
+    @patch.object(ai, "base", "main-dev")
+    @patch.object(ai, "latest", return_value="AI implementation head abc — passed")
+    @patch.object(ai, "api")
+    def test_development_merge(self, api, latest):
+        threads = {"nodes": [], "pageInfo": {"hasNextPage": False}}
+        review = {"reviewThreads": threads, "reviewDecision": None}
+        repository = {"defaultBranchRef": {"name": "main"}, "pullRequest": review}
+        query = {"data": {"repository": repository}}
+        pull = {
+            "base": {"ref": "main-dev"},
+            "head": {"repo": {"full_name": "org/repo"}, "ref": ai.branch(1), "sha": "abc"},
+            "user": {"login": "bot"},
+            "body": "Closes #1\n\nAI implementation abc",
+            "state": "open",
+            "draft": False,
+            "mergeable_state": "clean",
+        }
+        for obj, change in [
+            (pull, {"base": {"ref": "main"}}),
+            (pull, {"head": dict(pull["head"], sha="changed")}),
+            (pull, {"draft": True}),
+            (pull, {"mergeable_state": "blocked"}),
+            (pull, {"state": "closed"}),
+            (repository, {"defaultBranchRef": {"name": "main-dev"}}),
+            (review, {"reviewDecision": "CHANGES_REQUESTED"}),
+            (review, {"reviewDecision": "REVIEW_REQUIRED"}),
+            (threads, {"nodes": [{"isResolved": False}]}),
+            (threads["pageInfo"], {"hasNextPage": True}),
+        ]:
+            with self.subTest(change=change), patch.dict(obj, change):
+                api.side_effect = [query, pull]
+                self.assertFalse(ai.merge_development(1, 2, "abc"))
+        api.reset_mock()
+        with patch.object(ai, "base", "main"):
+            self.assertFalse(ai.merge_development(1, 2, "abc"))
+        latest.return_value = "AI implementation head old — passed"
+        self.assertFalse(ai.merge_development(1, 2, "abc"))
+        api.assert_not_called()
+        latest.return_value = "AI implementation head abc — passed"
+        api.side_effect = [query, pull, {"merged": True}]
+        self.assertTrue(ai.merge_development(1, 2, "abc"))
+        api.assert_called_with(
+            "pulls/2/merge", {"sha": "abc", "merge_method": "merge"}, "PUT"
+        )
+
+    @patch.object(ai, "current", return_value=True)
+    @patch.object(ai, "attempts", return_value=0)
+    @patch.object(ai, "comment")
+    @patch.object(ai, "ci")
+    @patch.object(ai, "merge_development")
+    def test_only_confirmed_merge_completes_review(self, merge, ci, *_):
+        b = Mock(items={1: {"state": ai.review}})
+        for verdict, checks in [("findings", "success"), ("pass", "pending"), ("pass", "failed")]:
+            ci.return_value = checks
+            ai.decide(b, 1, 2, "abc", verdict, "evidence")
+        merge.assert_not_called()
+        ci.return_value = "success"
+        for merged, state in [(False, ai.human), (True, ai.done)]:
+            merge.return_value = merged
+            ai.decide(b, 1, 2, "abc", "pass", "evidence")
+            b.move.assert_called_with(1, state)
+
     def test_gate(self):
         for verdict, ci, auto, count, want in [
             ("pass", "pending", False, 0, ai.review),
