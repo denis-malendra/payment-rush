@@ -15,6 +15,7 @@ from .engine import (
     UPGRADES,
     selected_hint,
 )
+from .payment_details import RULESET_LABELS, format_payment_id
 from .storage import ACHIEVEMENTS
 
 MIN_COLS, MIN_ROWS = 78, 25
@@ -161,9 +162,16 @@ def _format_flags(tx):
     return parts
 
 
-def menu(mode, diff, stage, profile, day, theme, color, display_mode="auto"):
+def menu(mode, diff, stage, profile, day, theme, color, display_mode="auto", ruleset="standard"):
     p = lambda t, c: paint(t, c, theme, color)
     disp = (display_mode or profile.get("display_mode", "auto")).upper()
+    eff_ruleset = ruleset if mode == "arcade" else "standard"
+    ruleset_lbl = RULESET_LABELS.get(eff_ruleset, "Standard play")
+    rules_line = (
+        f"  Ruleset: {ruleset_lbl:<14} [O] Standard/Operations   [I] Ops practice"
+        if mode == "arcade"
+        else f"  Ruleset: {ruleset_lbl:<14} (Operations available in Arcade mode)"
+    )
     return [
         p("  PAYMENT RUSH    /    OPERATIONS ARCADE", "accent"),
         "  Keep payments moving. Stay calm when production fails.",
@@ -175,6 +183,7 @@ def menu(mode, diff, stage, profile, day, theme, color, display_mode="auto"):
         ],
         "-" * 76,
         f"  Difficulty: {('normal (fixed)' if mode == 'daily' else diff.upper())}   [D] change difficulty",
+        p(rules_line, "info" if eff_ruleset == "operations" else "text"),
         f"  Career: {stage}/8  {MISSIONS[stage-1][0]}   [J/K] select unlocked mission",
         f"  {MISSIONS[stage-1][1]}",
         f"  Best today ({day} UTC): {profile['daily'].get(day, 0):,}",
@@ -197,7 +206,7 @@ def help_screen(theme, color, in_shift=False):
     return [
         p("  HOW TO PLAY / QUICK GUIDE", "accent"),
         "-" * 76,
-        "  Every row is a fictional payment. Move with arrows or W/S.",
+        "  Every row is a fictional payment. Arrows/W/S select; ENTER opens details.",
         "  Route by the FIRST matching condition:",
         p("  4 REJECT    Repeated reference (even if it is also risky/urgent)", "warn"),
         "  3 REVIEW    Risk alert (even if urgent)",
@@ -205,14 +214,14 @@ def help_screen(theme, color, in_shift=False):
         "  2 STANDARD  All other new payments",
         "",
         "  SLA is the time left before a payment expires. Watch the queue.",
-        "  Bright moving dots in lanes show payments being processed.",
-        "  A wrong choice or missed deadline costs integrity and breaks combo.",
+        "  In details: LEFT/RIGHT switch pages; ESC returns; UP/DOWN switch queued.",
+        "  Operations ruleset (Arcade): inspect evidence before routing with 1-4/C/R.",
         "",
         p("  UNKNOWN/MISMATCH: C checks/reconciles. RETRY: R reuses original ref.", "info"),
         "  Never blindly retry an unknown payment. A settled outcome is final.",
         "  DOWN: F activates backup (credits); B trips free circuit breaker.",
         "  E recovers dead-letter queue (DLQ); V rebalances settlement liquidity.",
-        "  U shop; A audit/KPIs; P pause; Q end shift; X finish & save Survival.",
+        "  U shop; A audit/Payments; P pause; Q end shift; X finish & save Survival.",
         practice_line,
         "",
         p(footer, "accent"),
@@ -307,6 +316,292 @@ def tutorial_screen(snap, theme, color, cols=MIN_COLS, rows=MIN_ROWS):
         lines.append(" " + "   ".join(rendered))
         lines.append(" [ESC / Q] Skip practice and return to menu")
     return [clip_ansi(ln, cols - 1) for ln in lines[:rows]]
+
+
+def operations_practice_screen(snap, theme, color, cols=MIN_COLS, rows=MIN_ROWS):
+    """Render the 4-step untimed Operations investigation practice within 78x25+."""
+    p = lambda t, c: paint(t, c, theme, color)
+    width = min(76, max(74, cols - 2))
+    sep = "-" * width
+    header = snap["header"].replace("\u00b7", "-")
+    lines = [
+        p(f" PAYMENT RUSH   /   {header.upper()}", "accent"),
+        sep,
+        f" Policy: {POLICY_STRIP_COMPACT}",
+        " Untimed Operations practice. No records or credits awarded.",
+        sep,
+    ]
+    if snap["finished"]:
+        lines += [
+            "",
+            p("  OPERATIONS PRACTICE COMPLETE", "good"),
+            "  You inspected evidence, applied precedence, checked UNKNOWN with C,",
+            "  saw blocked early R, and retried safely after confirming NOT SETTLED.",
+            "",
+            p("  [ENTER] Start Operations shift      [M / ESC] Main menu", "accent"),
+        ]
+        return [clip_ansi(ln, cols - 1) for ln in lines[:rows]]
+
+    tx = snap["payment"]
+    parties = tx["parties"]
+    prior_txt = tx["prior_match"] or "None"
+    lines += [
+        p(f" {tx['display_id']}   {tx['status']}   Ref {tx['reference']}", "info"),
+        f" {tx['source_name']}   {tx['amount_display']}   Purpose: {tx['purpose']}   Priority: {tx['priority']}",
+        f" Sender: {parties['sender_name']} ({parties['sender_account_masked']}, {parties['sender_bank']})",
+        f" Benef.: {parties['beneficiary_name']} ({parties['beneficiary_account_masked']}, {parties['beneficiary_bank']})",
+        p(f" Previous submission: {prior_txt}"[:width], "bad" if tx["prior_match"] else "muted"),
+        p(f" Screening: {tx['screening']}"[:width], "warn" if tx["screening"] != "Screening clear" else "good"),
+        sep,
+    ]
+    for ev in tx["events"][-3:]:
+        lines.append(f" {ev['time']}  {ev['label']}"[:width])
+    lines.append(sep)
+    for ln in (wrap(snap["instruction"], width - 2) or [""])[:2]:
+        lines.append(p(" " + ln, "info"))
+    if snap["feedback"]:
+        for ln in (wrap(snap["feedback"], width - 2) or [""])[:2]:
+            lines.append(p(" " + ln, snap["feedback_kind"]))
+    lines.append(sep)
+    if snap["step_complete"]:
+        lines.append(p(" [ENTER / SPACE] Next payment          [ESC / Q] Skip to menu", "good"))
+    else:
+        lines.append(" [1] Instant  [2] Standard  [3] Review  [4] Reject  [C] Check  [R] Retry")
+        lines.append(" [ESC / Q] Skip practice and return to menu")
+    return [clip_ansi(ln, cols - 1) for ln in lines[:rows]]
+
+
+def _format_ops_compact_row(g, tx, is_selected, p):
+    """Operations queue row: ID, source, amount, attention, and SLA ONLY (no routing flags)."""
+    dl = g.payment_deadline(tx, cells=6)
+    marker = p(" >  ", "sel_mark") if is_selected else "    "
+    pid_txt = format_payment_id(tx.id)
+    pid_str = p(f"{pid_txt:<10}", "sel_ref") if is_selected else p(f"{pid_txt:<10}", "text")
+    src_amt = f"  {tx.source:<3} {tx.cents/100:>10,.2f} CR  "
+    is_exc = tx.state in ("UNKNOWN", "MISMATCH", "CHECK", "RECONCILE", "RETRY")
+    is_crit = dl["remaining_ticks"] <= 30 and not dl["held"]
+    if is_exc or tx.from_dlq or is_crit:
+        att_lbl = "! Attention"
+        att_str = p(f"{att_lbl:<15}", "warn" if is_exc or tx.from_dlq else "bad")
+    else:
+        att_str = p(f"{'-':<15}", "muted")
+    sec = dl["remaining_seconds"]
+    if dl["held"]:
+        sla_str = p(f"HELD {sec:>2}s", "warn")
+    elif dl["urgency"] == "bad":
+        sla_str = p(f"! {sec:>2}s", "bad")
+    elif dl["urgency"] == "warn":
+        sla_str = p(f"  {sec:>2}s", "warn")
+    else:
+        sla_str = p(f"  {sec:>2}s", "text")
+    return f"{marker}{pid_str}{src_amt}{att_str} {sla_str}"
+
+
+def _format_ops_enhanced_row(g, tx, is_selected, p, inner_w):
+    """Operations enhanced queue row: ID, source, amount, attention, and deadline bar ONLY."""
+    dl = g.payment_deadline(tx, cells=6)
+    marker = p(">", "sel_mark") if is_selected else " "
+    pid_txt = format_payment_id(tx.id)
+    pid_str = p(f"{pid_txt:<10}", "sel_ref") if is_selected else p(f"{pid_txt:<10}", "text")
+    src_str = f"{tx.source:<3}"
+    amt_str = f"{tx.cents/100:>10,.2f} CR"
+    is_exc = tx.state in ("UNKNOWN", "MISMATCH", "CHECK", "RECONCILE", "RETRY")
+    is_crit = dl["remaining_ticks"] <= 30 and not dl["held"]
+    if is_exc or tx.from_dlq or is_crit:
+        att_str = p(f"{'! Attention':<22}", "warn" if is_exc or tx.from_dlq else "bad")
+    else:
+        att_str = p(f"{'-':<22}", "muted")
+    bar_txt = _deadline_bar(dl["filled_cells"], 6)
+    sec = dl["remaining_seconds"]
+    if dl["held"]:
+        dl_str = p(f"{bar_txt} HELD {sec:>2}s", "warn")
+    elif dl["urgency"] == "bad":
+        dl_str = p(f"{bar_txt} ! {sec:>2}s", "bad")
+    elif dl["urgency"] == "warn":
+        dl_str = p(f"{bar_txt}   {sec:>2}s", "warn")
+    else:
+        dl_str = p(f"{bar_txt}   {sec:>2}s", "good")
+    body = f" {marker} {pid_str}  {src_str}  {amt_str}  {att_str} {dl_str}"
+    body = clip_ansi(body, inner_w)
+    pad = max(0, inner_w - cell_width(body))
+    return body + (" " * pad)
+
+
+def payment_detail_screen(g, detail, paused, theme, color, page=0, rows=MIN_ROWS, cols=MIN_COLS, read_only=False):
+    """Dedicated payment details screen for 78x25 and 100x30+ terminals and ASCII view.
+
+    At 78x25: lines 1-3 header/status/SLA/incident, 4-18 content, 19-21 queue summary & feedback, 22-25 controls.
+    Left/Right changes pages between Decision, Parties, and History (newest page first).
+    """
+    p = lambda t, c: paint(t, c, theme, color)
+    max_w = max(MIN_COLS - 1, cols - 1)
+    rows_total = max(MIN_ROWS, rows)
+    sep = "-" * min(max_w, max(76, max_w))
+    content_budget = rows_total - 10  # 15 lines at 25 rows; 20+ lines at 30+ rows
+
+    # Build History pages first (newest page first) so total page count is exact.
+    events_newest_first = list(reversed(detail["events"]))
+    hist_entries = [f" {ev['time']}  {ev['label']}" for ev in events_newest_first]
+    if detail.get("omitted_events", 0) > 0:
+        hist_entries.append(f" ({detail['omitted_events']} earlier events omitted)")
+    if not hist_entries:
+        hist_entries = [" No recorded events yet."]
+
+    hist_per_page = max(4, content_budget - 2)
+    hist_pages = [
+        hist_entries[i:i + hist_per_page]
+        for i in range(0, len(hist_entries), hist_per_page)
+    ] or [[" No recorded events yet."]]
+    total_pages = 2 + len(hist_pages)
+    clamped_page = max(0, min(int(page), total_pages - 1))
+
+    # --- Lines 1-3: ID, status, SLA, incident ---
+    if detail["remaining_seconds"] is not None:
+        if detail["held"]:
+            sla_txt = f"HELD {detail['remaining_seconds']}s"
+            sla_kind = "warn"
+        elif detail["sla_urgency"] == "bad":
+            sla_txt = f"! {detail['remaining_seconds']}s"
+            sla_kind = "bad"
+        elif detail["sla_urgency"] == "warn":
+            sla_txt = f"{detail['remaining_seconds']}s"
+            sla_kind = "warn"
+        else:
+            sla_txt = f"{detail['remaining_seconds']}s"
+            sla_kind = "good"
+    else:
+        sla_txt = "Closed"
+        sla_kind = "muted"
+
+    page_name = "Decision" if clamped_page == 0 else "Parties" if clamped_page == 1 else f"History {clamped_page - 1}/{len(hist_pages)}"
+    page_tag = f"Page {clamped_page + 1}/{total_pages} ({page_name})"
+    st_kind = (
+        "warn" if detail["state"] in ("UNKNOWN", "MISMATCH", "DLQ")
+        else "info" if detail["state"] in ("CHECK", "RECONCILE", "FLIGHT")
+        else "good" if detail["state"] in ("RETRY", "settled", "reviewed", "rejected")
+        else "bad" if detail["state"] in ("wrong_choice", "expired", "duplicate_prevented", "recovery_skipped")
+        else "text"
+    )
+    line1 = (
+        p(f" {detail['display_id']}", "accent")
+        + "  " + p(detail["status"], st_kind)
+        + "  " + p(f"SLA {sla_txt}", sla_kind)
+        + "  " + p(page_tag, "info")
+    )
+    if read_only:
+        line2 = p(" READ-ONLY AUDIT RECORD  |  Payment actions disabled in Audit view", "info")
+    else:
+        inc_txt, inc_kind = _incident_summary(g, paused, False, sep="|")
+        line2 = p(" " + inc_txt, inc_kind)
+    header_lines = [line1, line2, sep]
+
+    # --- Lines 4-(rows_total-7): Content ---
+    content = []
+    if clamped_page == 0:
+        content.append(p(" DECISION EVIDENCE", "info"))
+        content.append(
+            f" Reference: {detail['reference']}   Channel: {detail['source_name']} ({detail['source']})   "
+            f"Priority: {detail['priority']}"
+        )
+        content.append(f" Amount: {detail['amount_display']}   Purpose: {detail['purpose']}   Received: {detail['created_time']}")
+        prior = detail.get("prior_match")
+        if prior is not None:
+            for ln in wrap(f"Previous submission: {prior['summary']}", max_w - 2)[:2]:
+                content.append(p(" " + ln, "bad"))
+        else:
+            content.append(" Previous submission: None")
+        scr_kind = "warn" if detail["screening"] != "Screening clear" else "good"
+        content.append(p(f" Screening: {detail['screening']}", scr_kind))
+        lane_txt = detail["lane"] or "None"
+        held_txt = "  HELD" if detail["held"] else ""
+        content.append(f" Processing: Lane {lane_txt}   Dispatches: {detail['attempts']}{held_txt}")
+        if detail.get("last_result"):
+            content.append(f" Last result: {detail['last_result']}")
+        if detail.get("recovery"):
+            rec_info = detail["recovery"]
+            content.append(p(f" Recovery: {rec_info['reason'] or 'DLQ'} - {rec_info['note']}", "warn"))
+        if detail.get("wrong_choice"):
+            wc = detail["wrong_choice"]
+            content.append(p(f" Mistake: Chose {wc['chosen']}, expected {wc['expected']}.", "bad"))
+            for ln in wrap(wc["explanation"] or "", max_w - 2)[:2]:
+                content.append(p(" " + ln, "warn"))
+        elif detail.get("closed_reason") and not detail.get("recovery"):
+            content.append(p(f" Outcome: {detail['closed_reason']}", "warn"))
+        # At 100x30 or larger, use extra vertical room for recent history preview.
+        if cols >= ENHANCED_MIN_COLS and rows_total >= ENHANCED_MIN_ROWS and len(content) < content_budget - 2:
+            content.append(p(" RECENT HISTORY (newest first)", "info"))
+            for hline in hist_entries[:max(1, content_budget - len(content))]:
+                content.append(hline)
+    elif clamped_page == 1:
+        parties = detail["parties"]
+        content.append(p(" PARTIES & INSTRUCTION", "info"))
+        content.append(f" Sender:       {parties['sender_name']}")
+        content.append(f" Sender bank:  {parties['sender_bank']}   Account {parties['sender_account_masked']}")
+        content.append("")
+        content.append(f" Beneficiary:  {parties['beneficiary_name']}")
+        content.append(f" Benef. bank:  {parties['beneficiary_bank']}   Account {parties['beneficiary_account_masked']}")
+        content.append("")
+        content.append(f" Reference: {detail['reference']}   Amount: {detail['amount_display']}   Purpose: {detail['purpose']}")
+        content.append(f" Channel: {detail['source_name']} ({detail['source']})   Priority: {detail['priority']}")
+        content.append(f" Received: {detail['created_time']}   Shift elapsed: {detail['elapsed_time']}")
+        if cols >= ENHANCED_MIN_COLS and rows_total >= ENHANCED_MIN_ROWS and len(content) < content_budget - 2:
+            content.append("")
+            content.append(p(" RECENT HISTORY (newest first)", "info"))
+            for hline in hist_entries[:max(1, content_budget - len(content))]:
+                content.append(hline)
+    else:
+        hist_idx = clamped_page - 2
+        content.append(p(f" PAYMENT HISTORY (newest first · part {hist_idx + 1}/{len(hist_pages)})", "info"))
+        content.extend(hist_pages[hist_idx])
+
+    # Pad or trim content strictly to content_budget lines.
+    content = content[:content_budget]
+    while len(content) < content_budget:
+        content.append("")
+
+    # --- Lines 19-21 (3 lines): Queue summary and feedback ---
+    other_slas = [
+        g.payment_deadline(tx, cells=6)["remaining_seconds"]
+        for tx in g.queue
+        if tx.id != detail["id"]
+    ]
+    other_txt = f"Next SLA {min(other_slas)}s" if other_slas else "No other queued"
+    q_summary = f" QUEUE {len(g.queue)}/{g.queue_limit}  |  {other_txt}  |  DLQ {len(g.dlq)}  |  {POLICY_STRIP_COMPACT}"
+    fb_line = p(" " + g.message, g.message_type)
+    mid_lines = [sep, q_summary, fb_line]
+
+    # --- Lines 22-25 (4 lines): Controls ---
+    actions = set(detail["actions"])
+    def act_tag(key_ch, label):
+        txt = f"[{key_ch.upper()}] {label}"
+        return p(txt, "text") if key_ch in actions else p(txt, "muted")
+
+    if read_only:
+        ctrl_lines = [
+            p(f" AUDIT RECORD {detail['display_id']} (READ-ONLY)   [LEFT/RIGHT] Pages", "info"),
+            " [ESC] Back to Payments list       [A / Q] Return to shift",
+            " Payment routing, check, and retry commands are disabled in Audit view.",
+            "",
+        ]
+    else:
+        ctrl_lines = [
+            p(f" ACTIONS FOR {detail['display_id']}   [LEFT/RIGHT] Pages   [UP/DOWN] Adjacent queued", "info"),
+            " " + "   ".join((
+                act_tag("1", "Instant"),
+                act_tag("2", "Standard"),
+                act_tag("3", "Review"),
+                act_tag("4", "Reject"),
+            )),
+            " " + "   ".join((
+                act_tag("c", "Check"),
+                act_tag("r", "Retry"),
+                "[ESC] Back",
+            )),
+            " [F] Backup  [B] Breaker  [E] DLQ  [V] Liquidity  [P] Pause  [Q] End",
+        ]
+
+    all_lines = header_lines + content + mid_lines + ctrl_lines
+    return [clip_ansi(ln, max_w) for ln in all_lines[:rows_total]], clamped_page
 
 
 def _flow(g, lane, p, width=15):
@@ -522,13 +817,22 @@ def _enhanced_game_screen(g, paused, theme, color, demo, rows, cols, unicode_bor
 
     # Lines 10-11: Queue headings + selected-item hint
     sel = g.selected
-    hint, perm = selected_hint(sel)
-    if sel is not None:
-        sel_meta = f" Selected: #{sel.reference} {sep} {sel.source} {sep} {sel.cents/100:,.2f} CR {sep} {hint} ({perm})"
+    is_ops = getattr(g, "ruleset", "standard") == "operations"
+    if is_ops:
+        if sel is not None:
+            sel_meta = f" Selected: {format_payment_id(sel.id)} {sep} {sel.source} {sep} {sel.cents/100:,.2f} CR {sep} Press ENTER to open details"
+        else:
+            sel_meta = " Waiting for payments"
+        lines.append(frame_line(p(sel_meta, "info")))           # 10
+        lines.append(frame_line("   ID          SRC     AMOUNT(CR)  ATTENTION              DEADLINE"))  # 11
     else:
-        sel_meta = f" {hint}"
-    lines.append(frame_line(p(sel_meta, "info")))           # 10
-    lines.append(frame_line("   REF    SRC  AMOUNT(CR)  FLAGS                STATE     DEADLINE"))  # 11
+        hint, perm = selected_hint(sel)
+        if sel is not None:
+            sel_meta = f" Selected: #{sel.reference} {sep} {sel.source} {sep} {sel.cents/100:,.2f} CR {sep} {hint} ({perm}) {sep} ENTER Details"
+        else:
+            sel_meta = f" {hint}"
+        lines.append(frame_line(p(sel_meta, "info")))           # 10
+        lines.append(frame_line("   REF    SRC  AMOUNT(CR)  FLAGS                STATE     DEADLINE"))  # 11
 
     # Lines 12-17 (+ extra rows at >= 120x35 or >30 height)
     extra_rows = max(0, rows - ENHANCED_MIN_ROWS)
@@ -540,10 +844,13 @@ def _enhanced_game_screen(g, paused, theme, color, demo, rows, cols, unicode_bor
     start = max(0, min(g.selection - queue_rows // 2, max(0, len(g.queue) - queue_rows)))
     for i in range(start, start + queue_rows):
         if i >= len(g.queue):
-            empty_msg = "   Queue clear. Waiting for payments." if i == 0 else ""
+            empty_msg = "   Waiting for payments" if i == 0 else ""
             lines.append(frame_line(p(empty_msg, "muted")))
             continue
-        lines.append(frame_line(_format_enhanced_row(g, g.queue[i], i == g.selection, p, inner_w)))
+        if is_ops:
+            lines.append(frame_line(_format_ops_enhanced_row(g, g.queue[i], i == g.selection, p, inner_w)))
+        else:
+            lines.append(frame_line(_format_enhanced_row(g, g.queue[i], i == g.selection, p, inner_w)))
 
     # Range line (18)
     rng_start = start + 1 if g.queue else 0
@@ -645,18 +952,29 @@ def game_screen(g, paused, theme, color, demo=False, rows=MIN_ROWS, cols=MIN_COL
     ]
     if rows >= 30:
         lines.append("-" * 76)
-    hint, perm = selected_hint(g.selected)
-    hint_tail = f" / {hint} ({perm})" if g.selected is not None else f" / {hint}"
-    lines += [
-        p(" INCOMING PAYMENTS", "info") + clip_ansi(hint_tail, 56),
-        "    REF     SRC  AMOUNT(CR)  PRIORITY RSK RPT STATE      SLA",
-    ]
+    is_ops = getattr(g, "ruleset", "standard") == "operations"
+    if is_ops:
+        hint_tail = " / Press ENTER to open payment details" if g.selected is not None else " / Waiting for payments"
+        lines += [
+            p(" INCOMING PAYMENTS", "info") + clip_ansi(hint_tail, 56),
+            "    ID          SRC     AMOUNT(CR)  ATTENTION        SLA",
+        ]
+    else:
+        hint, perm = selected_hint(g.selected)
+        hint_tail = f" / {hint} ({perm})" if g.selected is not None else f" / {hint}"
+        lines += [
+            p(" INCOMING PAYMENTS", "info") + clip_ansi(hint_tail, 56),
+            "    REF     SRC  AMOUNT(CR)  PRIORITY RSK RPT STATE      SLA",
+        ]
     start = max(0, min(g.selection - queue_rows // 2, max(0, len(g.queue) - queue_rows)))
     for i in range(start, start + queue_rows):
         if i >= len(g.queue):
-            lines.append("    -- queue clear --" if i == 0 else "")
+            lines.append("    Waiting for payments" if i == 0 else "")
             continue
-        lines.append(_format_compact_row(g, g.queue[i], i == g.selection, p))
+        if is_ops:
+            lines.append(_format_ops_compact_row(g, g.queue[i], i == g.selection, p))
+        else:
+            lines.append(_format_compact_row(g, g.queue[i], i == g.selection, p))
     lines.append(
         f" Showing {start+1 if g.queue else 0}-{min(start+queue_rows, len(g.queue))} of {len(g.queue)}"
         f"   Approved {g.approved} | Review {g.reviewed} | Reject {g.rejected}"
@@ -690,18 +1008,51 @@ def upgrades(g, theme, color):
     return lines
 
 
-def audit(g, theme, color):
+def audit(g, theme, color, tab="log", payments=None, selection=0, rows=MIN_ROWS, cols=MIN_COLS):
     p = lambda t, c: paint(t, c, theme, color)
     rep = g.shift_report()
     summary = f" GRADE {rep['grade']} | AVAIL {g.availability:5.1f}% | BROKER {g.broker_status} | LIQ {g.liquidity}% | DLQ {len(g.dlq)}"
-    return [
+    tab_bar = (
+        p(" [Audit Log]", "accent") + "   Payments   "
+        if tab != "payments"
+        else "  Audit Log   " + p("[Payments]", "accent") + "  "
+    ) + p("([TAB] or [LEFT/RIGHT] switch)", "muted")
+    if tab == "payments":
+        items = payments or []
+        max_rows = max(8, rows - 9)
+        sel = max(0, min(selection, max(0, len(items) - 1)))
+        start = max(0, min(sel - max_rows // 2, max(0, len(items) - max_rows)))
+        body = ["    ID          SRC     AMOUNT(CR)  STATUS                   TIME"]
+        if not items:
+            body.append("    No payments recorded in this shift yet.")
+        else:
+            for idx in range(start, min(len(items), start + max_rows)):
+                it = items[idx]
+                mark = p(" > ", "sel_mark") if idx == sel else "   "
+                pid = p(f"{it['display_id']:<10}", "sel_ref") if idx == sel else f"{it['display_id']:<10}"
+                st = it["status"][:23]
+                body.append(f"{mark} {pid}  {it['source']:<3} {it['cents']/100:>10,.2f} CR  {st:<23} {it['last_activity_time']}")
+        lines = [
+            p(" AUDIT / PAYMENTS (READ-ONLY) / SIMULATION PAUSED", "accent"),
+            tab_bar,
+            "-" * 76,
+            p(summary[:75], "info"),
+            *body,
+            "",
+            " [UP/DOWN] Select  [ENTER] Inspect  [TAB] Audit Log  [ESC/A] Return",
+        ]
+        return [clip_ansi(ln, cols - 1) for ln in lines[:rows]]
+
+    lines = [
         p(" AUDIT LOG & LIVE KPIs / SIMULATION PAUSED", "accent"),
+        tab_bar,
         "-" * 76,
         p(summary[:75], "info"),
-        *[p(f" {t/10:6.1f}s {kind.upper():<5} {msg[:60]}", kind) for t, kind, msg in g.log[:15]],
+        *[p(f" {t/10:6.1f}s {kind.upper():<5} {msg[:60]}", kind) for t, kind, msg in g.log[:14]],
         "",
-        " [ENTER / A / Q] Return to shift",
+        " [TAB] Payments tab    [ENTER / A / Q] Return to shift",
     ]
+    return [clip_ansi(ln, cols - 1) for ln in lines[:rows]]
 
 
 def achievements(profile, theme, color):

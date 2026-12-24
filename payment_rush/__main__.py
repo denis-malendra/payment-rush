@@ -9,9 +9,16 @@ import sys
 import time
 from . import __version__
 from .engine import Game, Route, DIFFICULTIES, MODES, MISSIONS, EVENTS
+from .payment_details import (
+    RULESETS,
+    build_audit_payments,
+    build_payment_detail,
+    disabled_action_reason,
+    permitted_actions_for,
+)
 from .storage import load_profile, save_profile, record_run
 from .terminal import Terminal
-from .tutorial import TutorialSession
+from .tutorial import OperationsPracticeSession, TutorialSession
 from . import ui
 
 ROUTES=dict(zip("1234",(Route.INSTANT,Route.STANDARD,Route.REVIEW,Route.REJECT)))
@@ -33,22 +40,26 @@ def read_scenario(path):
         raise ValueError("events must be a non-empty list of known incident names.")
     return {"interval_ticks":rate,"incidents":enabled,"events":events}
 
-def make_game(mode,difficulty,stage,seed,sandbox,day):
+def make_game(mode,difficulty,stage,seed,sandbox,day,ruleset="standard"):
     return Game(mode, "normal" if mode=="daily" else difficulty,
-                daily_seed(day) if mode=="daily" else seed, stage, sandbox)
+                daily_seed(day) if mode=="daily" else seed, stage, sandbox, ruleset=ruleset)
 
 def headless(args,sandbox):
     """Short terminal-independent smoke/autoplay simulation; no profile writes."""
     mode=args.mode
+    ruleset=getattr(args,"ruleset","standard")
     day=datetime.now(timezone.utc).date().isoformat()
-    g=make_game(mode,args.difficulty,args.stage,args.seed if args.seed is not None else 42,sandbox,day)
+    g=make_game(mode,args.difficulty,args.stage,args.seed if args.seed is not None else 42,sandbox,day,ruleset=ruleset)
     for i in range(900 if mode in ("survival","sandbox") else 1250):
         if g.over: break
         g.auto_action()
         g.advance(.1)
-    print(json.dumps({"version":__version__,"mode":g.mode,"seed":g.seed,"seconds":g.time,
-                      "score":g.score,"accuracy":g.accuracy,"correct":g.correct,
-                      "health":g.health,"completed":g.won,"incidents":g.incidents}))
+    out={"version":__version__,"mode":g.mode,"seed":g.seed,"seconds":g.time,
+         "score":g.score,"accuracy":g.accuracy,"correct":g.correct,
+         "health":g.health,"completed":g.won,"incidents":g.incidents}
+    if ruleset!="standard":
+        out["ruleset"]=g.ruleset
+    print(json.dumps(out))
     return 0 if g.correct>0 else 1
 
 def play(args,sandbox):
@@ -57,21 +68,65 @@ def play(args,sandbox):
     display_mode=args.display or profile.get("display_mode","auto")
     color=not args.no_color and "NO_COLOR" not in os.environ
     mode,diff,stage=args.mode,args.difficulty,min(args.stage,profile["career_unlocked"])
+    ruleset=getattr(args,"ruleset","standard")
     day=datetime.now(timezone.utc).date().isoformat()
     state="menu"
     g=None
     tutorial=None
+    ops_practice=None
     paused=False
     new=[]
     save_status=""
     demo=args.demo
     session_day=day
+    run_counter=0
+    opened_id=None
+    detail_page=0
+    audit_tab="log"
+    audit_selection=0
+    audit_opened_id=None
+    audit_detail_page=0
     if demo:
-        g=make_game(mode,diff,args.stage,args.seed,sandbox,day)
+        run_counter+=1
+        g=make_game(mode,diff,args.stage,args.seed,sandbox,day,ruleset=ruleset)
         state="game"
+    def start_new_game(replay=False):
+        nonlocal g,paused,state,run_counter,opened_id,detail_page,audit_tab,audit_selection,audit_opened_id,audit_detail_page,session_day
+        run_counter+=1
+        opened_id=None
+        detail_page=0
+        audit_tab="log"
+        audit_selection=0
+        audit_opened_id=None
+        audit_detail_page=0
+        if replay:
+            g=make_game(g.mode,g.difficulty,g.stage,g.seed,sandbox,session_day,ruleset=g.ruleset)
+        else:
+            session_day=datetime.now(timezone.utc).date().isoformat()
+            eff_ruleset=ruleset if mode=="arcade" else "standard"
+            g=make_game(mode,diff,stage,args.seed,sandbox,session_day,ruleset=eff_ruleset)
+        paused,state=False,"game"
+    def open_live_payment(pid):
+        nonlocal opened_id,detail_page
+        if g is None or g.get_record(pid) is None: return False
+        opened_id=pid
+        detail_page=0
+        g.record_store.set_pinned(pid,g._live_record_ids())
+        for idx,tx in enumerate(g.queue):
+            if tx.id==pid:
+                g.selection=idx
+                break
+        return True
+    def close_live_payment():
+        nonlocal opened_id,detail_page
+        opened_id=None
+        detail_page=0
+        if g is not None: g.record_store.set_pinned(None,g._live_record_ids())
     def finalize(abandoned=False):
-        nonlocal state,new,save_status
+        nonlocal state,new,save_status,opened_id,detail_page,audit_opened_id
         new=[]
+        close_live_payment()
+        audit_opened_id=None
         if demo or g.mode=="sandbox":
             save_status="Practice/demo: scores not recorded."
         elif abandoned:
@@ -104,12 +159,22 @@ def play(args,sandbox):
                     finalize()
                     keys=[]
             was_small=False
+            # Treat one terminal input batch as targeting the record visible before that batch,
+            # discarding additional payment commands after a target or state change.
+            batch_payment_locked=False
             for key in keys:
                 if key=="\x03": raise KeyboardInterrupt
                 if state=="menu":
                     day=datetime.now(timezone.utc).date().isoformat()
                     if key=="q": return 0
-                    if key in "123456" and key: mode=MODES[int(key)-1]
+                    if key in "123456" and key:
+                        mode=MODES[int(key)-1]
+                        if mode!="arcade": ruleset="standard"
+                    elif key=="o":
+                        if mode=="arcade": ruleset="operations" if ruleset=="standard" else "standard"
+                        else:
+                            mode="arcade"
+                            ruleset="operations"
                     elif key=="d":
                         opts=list(DIFFICULTIES)
                         diff=opts[(opts.index(diff)+1)%len(opts)]
@@ -127,13 +192,15 @@ def play(args,sandbox):
                         tutorial=TutorialSession()
                         state="tutorial"
                         break
+                    elif key=="i":
+                        ops_practice=OperationsPracticeSession()
+                        state="ops_practice"
+                        break
                     elif key=="h": state="help"
                     elif key=="a": state="achievements"
                     elif key=="l": state="records"
                     elif key in ("\r","\n"," "):
-                        session_day=day
-                        g=make_game(mode,diff,stage,args.seed,sandbox,session_day)
-                        paused,state=False,"game"
+                        start_new_game(replay=False)
                         break
                 elif state=="tutorial":
                     action=tutorial.handle_key(key)
@@ -143,9 +210,21 @@ def play(args,sandbox):
                         tutorial=None
                         if action=="start_arcade":
                             mode="arcade"
-                            session_day=datetime.now(timezone.utc).date().isoformat()
-                            g=make_game("arcade",diff,stage,args.seed,sandbox,session_day)
-                            paused,state=False,"game"
+                            ruleset="standard"
+                            start_new_game(replay=False)
+                        else:
+                            state="menu"
+                        break
+                elif state=="ops_practice":
+                    action=ops_practice.handle_key(key)
+                    if action in ("skip","menu","start_operations"):
+                        profile["operations_practice_seen"]=True
+                        save_profile(profile)
+                        ops_practice=None
+                        if action=="start_operations":
+                            mode="arcade"
+                            ruleset="operations"
+                            start_new_game(replay=False)
                         else:
                             state="menu"
                         break
@@ -153,6 +232,10 @@ def play(args,sandbox):
                     if key=="g":
                         tutorial=TutorialSession()
                         state="tutorial"
+                        break
+                    elif key=="i":
+                        ops_practice=OperationsPracticeSession()
+                        state="ops_practice"
                         break
                     elif key in ("\r","\n","q","\x1b"): state="menu"
                 elif state in ("achievements","records"):
@@ -163,22 +246,88 @@ def play(args,sandbox):
                         finalize(abandoned=True)
                         break
                     elif key=="p": paused=not paused
-                    elif key=="u" and not demo: state="shop"
-                    elif key=="a": state="audit"
-                    elif key=="?": state="gamehelp"
+                    elif key=="u" and not demo:
+                        state="shop"
+                        break
+                    elif key=="a":
+                        audit_tab="log"
+                        audit_selection=0
+                        audit_opened_id=None
+                        audit_detail_page=0
+                        state="audit"
+                        break
+                    elif key=="?":
+                        state="gamehelp"
+                        break
                     elif key=="x" and g.mode=="survival":
                         if g.end_survival(): finalize()
                         break
+                    elif key=="\x1b" and opened_id is not None:
+                        close_live_payment()
+                        batch_payment_locked=True
+                    elif opened_id is not None and key=="left":
+                        detail_page=max(0,detail_page-1)
+                    elif opened_id is not None and key=="right":
+                        detail_page+=1
                     elif not paused and not demo:
-                        if key in ROUTES: g.route(ROUTES[key])
-                        elif key in ("up","w"): g.move(-1)
-                        elif key in ("down","s"): g.move(1)
-                        elif key=="c": g.check()
-                        elif key=="r": g.retry()
-                        elif key=="f": g.failover()
-                        elif key=="b": g.trip_breaker()
-                        elif key=="e": g.recover_dlq()
-                        elif key=="v": g.rebalance_liquidity()
+                        is_pay_cmd=key in ("1","2","3","4","c","r")
+                        if is_pay_cmd and batch_payment_locked:
+                            continue
+                        if opened_id is not None:
+                            if key in ("up","w","down","s"):
+                                q_ids=[tx.id for tx in g.queue]
+                                if opened_id in q_ids:
+                                    idx=q_ids.index(opened_id)
+                                    delta=-1 if key in ("up","w") else 1
+                                    new_idx=max(0,min(len(q_ids)-1,idx+delta))
+                                    if new_idx!=idx:
+                                        open_live_payment(q_ids[new_idx])
+                                        batch_payment_locked=True
+                            elif is_pay_cmd:
+                                q_idx=next((i for i,tx in enumerate(g.queue) if tx.id==opened_id),None)
+                                if q_idx is None:
+                                    rec=g.get_record(opened_id)
+                                    st="FLIGHT" if any(f.payment.id==opened_id for f in g.flights) else ("DLQ" if any(d.payment.id==opened_id for d in g.dlq) else (rec.closed_kind if rec and rec.closed_kind else "expired"))
+                                    g.notify(disabled_action_reason(key,st,in_queue=False,read_only=True),"warn")
+                                    batch_payment_locked=True
+                                else:
+                                    tx=g.queue[q_idx]
+                                    legal=permitted_actions_for(tx.state,in_queue=True,read_only=False,game_over=g.over)
+                                    if key not in legal:
+                                        g.notify(disabled_action_reason(key,tx.state,in_queue=True,read_only=False),"warn")
+                                        batch_payment_locked=True
+                                    else:
+                                        g.selection=q_idx
+                                        if key in ROUTES: g.route(ROUTES[key])
+                                        elif key=="c": g.check()
+                                        elif key=="r": g.retry()
+                                        batch_payment_locked=True
+                            elif key=="f": g.failover()
+                            elif key=="b": g.trip_breaker()
+                            elif key=="e": g.recover_dlq()
+                            elif key=="v": g.rebalance_liquidity()
+                        else:
+                            if key in ("\r","\n"):
+                                if g.selected is not None:
+                                    open_live_payment(g.selected.id)
+                                    batch_payment_locked=True
+                            elif key in ("up","w"):
+                                g.move(-1)
+                                batch_payment_locked=True
+                            elif key in ("down","s"):
+                                g.move(1)
+                                batch_payment_locked=True
+                            elif is_pay_cmd:
+                                if g.ruleset=="operations":
+                                    g.notify("Open a payment with Enter first","warn")
+                                elif key in ROUTES: g.route(ROUTES[key])
+                                elif key=="c": g.check()
+                                elif key=="r": g.retry()
+                                batch_payment_locked=True
+                            elif key=="f": g.failover()
+                            elif key=="b": g.trip_breaker()
+                            elif key=="e": g.recover_dlq()
+                            elif key=="v": g.rebalance_liquidity()
                         if g.over:
                             finalize()
                             break
@@ -188,25 +337,69 @@ def play(args,sandbox):
                 elif state=="gamehelp":
                     if key in ("\r","\n","q","?","\x1b"): state="game"
                 elif state=="audit":
-                    if key in ("\r","\n","a","q","\x1b"): state="game"
+                    if audit_opened_id is not None:
+                        if key in ("\x1b","backspace"):
+                            audit_opened_id=None
+                            audit_detail_page=0
+                        elif key=="left":
+                            audit_detail_page=max(0,audit_detail_page-1)
+                        elif key=="right":
+                            audit_detail_page+=1
+                        elif key in ("a","q"):
+                            audit_opened_id=None
+                            state="game"
+                    else:
+                        if key in ("tab","left","right"):
+                            audit_tab="payments" if audit_tab=="log" else "log"
+                            audit_selection=0
+                        elif audit_tab=="payments":
+                            items=build_audit_payments(g)
+                            if key in ("up","w"):
+                                audit_selection=max(0,audit_selection-1)
+                            elif key in ("down","s"):
+                                audit_selection=min(max(0,len(items)-1),audit_selection+1)
+                            elif key in ("\r","\n"):
+                                if items and 0<=audit_selection<len(items):
+                                    audit_opened_id=items[audit_selection]["id"]
+                                    audit_detail_page=0
+                            elif key in ("a","q","\x1b"): state="game"
+                        elif key in ("\r","\n","a","q","\x1b"): state="game"
                 else:
                     if key=="q": return 0
                     if key=="r":
-                        g=make_game(g.mode,g.difficulty,g.stage,g.seed,sandbox,session_day)
-                        paused,state=False,"game"
+                        start_new_game(replay=True)
                         break
                     if key in ("\r","\n"):
                         if g.mode=="career" and g.won and not demo: stage=min(profile["career_unlocked"],g.stage+1)
                         state="menu"
-            if state=="menu": lines=ui.menu(mode,diff,stage,profile,day,theme,color,display_mode)
+            if state=="menu": lines=ui.menu(mode,diff,stage,profile,day,theme,color,display_mode,ruleset=ruleset)
             elif state=="tutorial": lines=ui.tutorial_screen(tutorial.snapshot(),theme,color,cols=size.columns,rows=size.lines)
+            elif state=="ops_practice": lines=ui.operations_practice_screen(ops_practice.snapshot(),theme,color,cols=size.columns,rows=size.lines)
             elif state=="help": lines=ui.help_screen(theme,color,in_shift=False)
             elif state=="achievements": lines=ui.achievements(profile,theme,color)
             elif state=="records": lines=ui.records(profile,theme,color)
             elif state=="gamehelp": lines=ui.help_screen(theme,color,in_shift=True)
-            elif state=="game": lines=ui.game_screen(g,paused,theme,color,demo,rows=size.lines,cols=size.columns,display_mode=display_mode,unicode_ok=unicode_ok)
+            elif state=="game":
+                if opened_id is not None:
+                    det=build_payment_detail(g,opened_id,f"run-{run_counter}",read_only=False)
+                    if det is not None:
+                        lines,detail_page=ui.payment_detail_screen(g,det,paused,theme,color,page=detail_page,rows=size.lines,cols=size.columns,read_only=False)
+                    else:
+                        close_live_payment()
+                        lines=ui.game_screen(g,paused,theme,color,demo,rows=size.lines,cols=size.columns,display_mode=display_mode,unicode_ok=unicode_ok)
+                else:
+                    lines=ui.game_screen(g,paused,theme,color,demo,rows=size.lines,cols=size.columns,display_mode=display_mode,unicode_ok=unicode_ok)
             elif state=="shop": lines=ui.upgrades(g,theme,color)
-            elif state=="audit": lines=ui.audit(g,theme,color)
+            elif state=="audit":
+                if audit_opened_id is not None:
+                    det=build_payment_detail(g,audit_opened_id,f"run-{run_counter}",read_only=True)
+                    if det is not None:
+                        lines,audit_detail_page=ui.payment_detail_screen(g,det,True,theme,color,page=audit_detail_page,rows=size.lines,cols=size.columns,read_only=True)
+                    else:
+                        audit_opened_id=None
+                        lines=ui.audit(g,theme,color,tab=audit_tab,payments=build_audit_payments(g),selection=audit_selection,rows=size.lines,cols=size.columns)
+                else:
+                    lines=ui.audit(g,theme,color,tab=audit_tab,payments=build_audit_payments(g),selection=audit_selection,rows=size.lines,cols=size.columns)
             else: lines=ui.results(g,new,save_status,theme,color,demo,rows_avail=size.lines)
             terminal.draw(lines)
             time.sleep(.075)
@@ -215,6 +408,7 @@ def main(argv=None):
     parser=argparse.ArgumentParser(description="Payment Rush - fictional payment operations arcade.")
     parser.add_argument("--version",action="version",version=__version__)
     parser.add_argument("--mode",choices=MODES,default="arcade")
+    parser.add_argument("--ruleset",choices=RULESETS,default="standard",help="Ruleset: standard or operations (Arcade only).")
     parser.add_argument("--difficulty",choices=DIFFICULTIES,default="normal")
     parser.add_argument("--stage",type=int,choices=range(1,len(MISSIONS)+1),default=1)
     parser.add_argument("--seed",type=int,help="Repeat a deterministic payment sequence.")
@@ -226,6 +420,8 @@ def main(argv=None):
     parser.add_argument("--headless-demo",action="store_true",help="Run a fast simulation and print JSON.")
     args=parser.parse_args(argv)
     try:
+        if args.ruleset=="operations" and args.mode!="arcade":
+            raise ValueError("Operations ruleset is only available in Arcade mode.")
         sandbox=read_scenario(args.scenario)
         return headless(args,sandbox) if args.headless_demo else play(args,sandbox)
     except (KeyboardInterrupt,EOFError): return 0

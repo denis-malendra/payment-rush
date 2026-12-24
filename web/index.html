@@ -71,7 +71,7 @@
         <div id="view-menu" class="view-pane" hidden>
           <div class="console-header">
             <div>
-              <h1 class="console-title">PAYMENT RUSH <span>2.1</span></h1>
+              <h1 class="console-title">PAYMENT RUSH <span>2.3</span></h1>
               <p class="console-sub">Keep payments moving. Stay calm when production fails.</p>
             </div>
             <div class="menu-badges">
@@ -86,6 +86,13 @@
             <div class="config-block">
               <span class="config-label">Difficulty <kbd>D</kbd></span>
               <button id="menu-diff-btn" type="button" class="chip-btn">NORMAL</button>
+            </div>
+            <div class="config-block" id="menu-ruleset-box">
+              <span class="config-label">Ruleset <kbd>O</kbd></span>
+              <div class="ruleset-toggle" role="group" aria-label="Choose ruleset">
+                <button id="btn-ruleset-standard" type="button" class="chip-btn" aria-pressed="true">Standard play</button>
+                <button id="btn-ruleset-operations" type="button" class="chip-btn" aria-pressed="false">Operations</button>
+              </div>
             </div>
             <div class="config-block">
               <span class="config-label">Palette <kbd>T</kbd></span>
@@ -102,10 +109,19 @@
             </div>
           </div>
 
+          <div id="menu-ops-offer" class="ops-offer-banner" hidden>
+            <div>
+              <strong>New to Operations?</strong>
+              <span>Practice inspecting payment evidence, rule precedence, and safe timeout retries (untimed, skippable).</span>
+            </div>
+            <button id="menu-ops-offer-btn" type="button" class="btn-guide">Try Operations practice <kbd>I</kbd></button>
+          </div>
+
           <div class="menu-footer-actions">
             <div class="menu-primary-btns">
               <button id="menu-start-btn" type="button" class="btn-start">▶ Start shift <kbd>ENTER</kbd></button>
               <button id="menu-tutorial-btn" type="button" class="btn-guide">Learn to play <kbd>G</kbd></button>
+              <button id="menu-ops-practice-btn" type="button" class="btn-guide" hidden>Operations practice <kbd>I</kbd></button>
             </div>
             <div class="menu-secondary-btns">
               <button id="menu-help-btn" type="button">Guide <kbd>H</kbd></button>
@@ -184,6 +200,94 @@
           </div>
         </div>
 
+        <!-- Operations Practice View (Untimed Investigation Exercise) -->
+        <div id="view-ops-practice" class="view-pane overlay-pane" hidden>
+          <div class="overlay-head">
+            <div>
+              <h2 id="opsp-header">Operations Practice · step 1/4</h2>
+              <p class="overlay-sub">Untimed investigation exercise · No records or credits awarded</p>
+            </div>
+            <button id="opsp-skip-btn" type="button" data-key="escape">Skip <kbd>ESC</kbd></button>
+          </div>
+
+          <div class="policy-strip">Repeat → 4 Reject · Screening finding → 3 Review · Urgent → 1 Instant · Regular &amp; clear → 2 Standard</div>
+
+          <div id="opsp-active-body" class="tut-body">
+            <div class="tut-instruction-box">
+              <div id="opsp-instruction" class="tut-instruction">Inspect the evidence below and choose the matching disposition.</div>
+              <span id="opsp-status-pill" class="state-pill state-NEW">Pending routing</span>
+            </div>
+
+            <div class="detail-card opsp-detail-card">
+              <div class="detail-top-meta">
+                <strong id="opsp-id" class="mono-strong">PAY-000101</strong>
+                <span id="opsp-ref" class="mono-strong">Ref 000101</span>
+                <span id="opsp-src" class="src-tag">Web</span>
+                <span id="opsp-purpose" class="pill">Invoice</span>
+                <strong id="opsp-amt" class="mono-strong detail-amount">120.00 CR</strong>
+              </div>
+              <div class="detail-evidence-grid">
+                <div class="detail-field">
+                  <span class="detail-label">Priority</span>
+                  <strong id="opsp-priority">Regular</strong>
+                </div>
+                <div class="detail-field">
+                  <span class="detail-label">Previous submission</span>
+                  <strong id="opsp-prior">None</strong>
+                </div>
+                <div class="detail-field detail-field-wide">
+                  <span class="detail-label">Screening</span>
+                  <strong id="opsp-screening">Screening clear</strong>
+                </div>
+              </div>
+              <div class="detail-parties-grid">
+                <div class="detail-party">
+                  <span class="detail-label">Sender</span>
+                  <strong id="opsp-sender-name"></strong>
+                  <small id="opsp-sender-bank"></small>
+                </div>
+                <div class="detail-party">
+                  <span class="detail-label">Beneficiary</span>
+                  <strong id="opsp-benef-name"></strong>
+                  <small id="opsp-benef-bank"></small>
+                </div>
+              </div>
+              <div class="detail-events-box">
+                <span class="detail-label">Timeline</span>
+                <ul id="opsp-events" class="detail-event-list"></ul>
+              </div>
+            </div>
+
+            <div id="opsp-feedback" class="game-message info" role="status">Review the evidence and choose an action.</div>
+
+            <div id="opsp-actions" class="tut-actions">
+              <div class="route-actions" role="group" aria-label="Operations practice routing actions">
+                <button type="button" class="route-btn instant" data-opsp-key="1"><kbd>1</kbd> Instant</button>
+                <button type="button" class="route-btn standard" data-opsp-key="2"><kbd>2</kbd> Standard</button>
+                <button type="button" class="route-btn review" data-opsp-key="3"><kbd>3</kbd> Review</button>
+                <button type="button" class="route-btn reject" data-opsp-key="4"><kbd>4</kbd> Reject</button>
+              </div>
+              <div class="recovery-bar" role="group" aria-label="Operations practice recovery actions">
+                <button type="button" data-opsp-key="c"><kbd>C</kbd> Check settlement</button>
+                <button type="button" data-opsp-key="r"><kbd>R</kbd> Retry payment</button>
+              </div>
+            </div>
+
+            <div id="opsp-next-row" class="overlay-footer" hidden>
+              <button type="button" id="opsp-next-btn" class="btn-start" data-key="enter">Next payment <kbd>ENTER</kbd></button>
+            </div>
+          </div>
+
+          <div id="opsp-finish-body" class="tut-finish" hidden>
+            <h3>Operations practice complete</h3>
+            <p>You inspected evidence, applied policy precedence (Repeat → Screening → Urgent → Standard), checked an unconfirmed timeout with C, saw why early R is blocked, and retried safely.</p>
+            <div class="overlay-footer">
+              <button type="button" id="opsp-start-btn" class="btn-start" data-key="enter">Start Operations shift <kbd>ENTER</kbd></button>
+              <button type="button" id="opsp-menu-btn" data-key="m">Menu <kbd>M</kbd></button>
+            </div>
+          </div>
+        </div>
+
         <!-- Live Gameplay View -->
         <div id="view-game" class="view-pane" hidden>
           <!-- Top Shift Header -->
@@ -191,6 +295,7 @@
             <div class="hud-brand">
               <span class="hud-logo">PAYMENT RUSH</span>
               <span id="hud-mode" class="badge-mode">ARCADE</span>
+              <span id="hud-ruleset" class="badge-ruleset" hidden>OPERATIONS</span>
               <span id="hud-stage" class="badge-stage">Stage 1/8</span>
               <span id="hud-boss" class="badge-boss" hidden>BOSS WAVE</span>
               <span id="hud-paused" class="badge-paused" hidden>PAUSED</span>
@@ -335,31 +440,31 @@
             </div>
           </div>
 
-          <!-- Main Operations Workspace: Fluid Queue + 300px Status Column (Desktop) -->
-          <div class="ops-workspace">
-            <div class="ops-main-col">
-              <!-- Reserved Incident Banner directly above Queue -->
-              <div id="incident-slot" class="incident-slot">
-                <div id="incident-banner" class="incident-banner" hidden>
-                  <div class="incident-lead-row">
-                    <div id="incident-lead-text" class="incident-lead-text"></div>
-                    <div id="incident-lead-actions" class="incident-lead-actions"></div>
-                  </div>
-                  <div id="incident-expanded" class="incident-expanded" hidden></div>
+          <!-- Main Operations Workspace: Queue + Details (40/60 when open on >=1000px; full sheet <1000px) -->
+          <div id="ops-workspace" class="ops-workspace">
+            <!-- Reserved Incident Banner directly above Queue -->
+            <div id="incident-slot" class="incident-slot">
+              <div id="incident-banner" class="incident-banner" hidden>
+                <div class="incident-lead-row">
+                  <div id="incident-lead-text" class="incident-lead-text"></div>
+                  <div id="incident-lead-actions" class="incident-lead-actions"></div>
                 </div>
-                <div id="incident-calm" class="incident-calm">Infrastructure normal · All primary lanes operational</div>
+                <div id="incident-expanded" class="incident-expanded" hidden></div>
               </div>
+              <div id="incident-calm" class="incident-calm">Infrastructure normal · All primary lanes operational</div>
+            </div>
 
-              <!-- Policy Strip (First Match Wins) -->
-              <div class="policy-strip" id="policy-strip">Repeat → 4 Reject · Risk → 3 Review · Urgent → 1 Instant · Otherwise → 2 Standard</div>
+            <!-- Policy Strip (First Match Wins) -->
+            <div class="policy-strip" id="policy-strip">Repeat → 4 Reject · Risk → 3 Review · Urgent → 1 Instant · Otherwise → 2 Standard</div>
 
+            <div class="ops-main-col">
               <!-- Incoming Payments Queue (Single accessible list: desktop grid columns / mobile cards) -->
-              <div class="queue-card">
+              <div id="queue-card" class="queue-card">
                 <div class="queue-head">
-                  <h2>Incoming payments <span id="queue-count" class="queue-count-pill">0/8</span></h2>
+                  <h2 id="queue-heading" tabindex="-1">Incoming payments <span id="queue-count" class="queue-count-pill">0/8</span></h2>
                   <button type="button" id="mobile-policy-toggle" class="compact-toggle mobile-only-btn" aria-expanded="false" aria-controls="policy-strip">Policy</button>
                 </div>
-                <div class="queue-columns-head" aria-hidden="true">
+                <div id="queue-columns-head" class="queue-columns-head" aria-hidden="true">
                   <span>Reference</span>
                   <span>Source</span>
                   <span class="num-col">Amount</span>
@@ -368,14 +473,92 @@
                   <span>SLA</span>
                 </div>
                 <div id="queue-list" class="queue-list" role="listbox" aria-label="Incoming payments queue"></div>
-                <div id="queue-empty" class="queue-empty" hidden>Queue clear. Waiting for payments.</div>
+                <div id="queue-empty" class="queue-empty" hidden>Waiting for payments</div>
               </div>
 
-              <!-- Sticky Action Dock (Mobile sticky bottom / Landscape right / Desktop inline) -->
+              <!-- Payment Details Panel (Desktop right 60% column / Mobile full-width sheet) -->
+              <section id="payment-detail-panel" class="payment-detail-panel" role="region" aria-labelledby="detail-id" hidden>
+                <div class="detail-pinned-head">
+                  <div class="detail-head-row">
+                    <button type="button" id="detail-back-btn" class="detail-back-btn" aria-label="Back to queue (Escape)">← Back <kbd>ESC</kbd></button>
+                    <div class="detail-head-id">
+                      <strong id="detail-id" class="mono-strong">PAY-000000</strong>
+                      <span id="detail-status" class="state-pill">Pending routing</span>
+                    </div>
+                    <span id="detail-sla" class="detail-sla-chip mono-strong">18s</span>
+                  </div>
+                  <div class="detail-sheet-context">
+                    <span id="detail-ctx-queue" class="detail-ctx-pill">Queue 0/8</span>
+                    <span id="detail-ctx-other-sla" class="detail-ctx-pill">Next SLA: —</span>
+                    <span id="detail-ctx-incident" class="detail-ctx-pill warn" hidden></span>
+                  </div>
+                </div>
+
+                <div id="detail-scroll-body" class="detail-scroll-body">
+                  <div class="detail-top-meta">
+                    <span id="detail-ref" class="mono-strong">Ref 000000</span>
+                    <span id="detail-source" class="src-tag">Mobile</span>
+                    <span id="detail-purpose" class="pill">Invoice</span>
+                    <strong id="detail-amount" class="mono-strong detail-amount">0.00 CR</strong>
+                  </div>
+
+                  <div class="detail-evidence-grid" aria-label="Decision evidence">
+                    <div class="detail-field">
+                      <span class="detail-label">Priority</span>
+                      <strong id="detail-priority">Regular</strong>
+                    </div>
+                    <div class="detail-field">
+                      <span class="detail-label">Processing</span>
+                      <strong id="detail-processing">Lane: None · Attempts: 0</strong>
+                    </div>
+                    <div class="detail-field detail-field-wide">
+                      <span class="detail-label">Previous submission</span>
+                      <strong id="detail-prior">None</strong>
+                    </div>
+                    <div class="detail-field detail-field-wide">
+                      <span class="detail-label">Screening</span>
+                      <strong id="detail-screening">Screening clear</strong>
+                    </div>
+                  </div>
+
+                  <div id="detail-outcome-banner" class="detail-outcome-banner" hidden></div>
+                  <div id="detail-recovery-banner" class="detail-recovery-banner" hidden></div>
+
+                  <div class="detail-parties-grid" aria-label="Payment parties">
+                    <div class="detail-party">
+                      <span class="detail-label">Sender</span>
+                      <strong id="detail-sender-name"></strong>
+                      <small id="detail-sender-meta"></small>
+                    </div>
+                    <div class="detail-party">
+                      <span class="detail-label">Beneficiary</span>
+                      <strong id="detail-benef-name"></strong>
+                      <small id="detail-benef-meta"></small>
+                    </div>
+                  </div>
+
+                  <div class="detail-events-box" aria-label="Payment history">
+                    <div class="detail-events-head">
+                      <span class="detail-label">History</span>
+                      <span id="detail-created-time" class="detail-meta-time"></span>
+                    </div>
+                    <div id="detail-omitted-note" class="detail-omitted-note" hidden></div>
+                    <ul id="detail-event-list" class="detail-event-list"></ul>
+                  </div>
+                </div>
+              </section>
+
+              <!-- Sticky Action Dock (Mobile sticky bottom / Desktop inline or under details) -->
               <div id="action-dock" class="action-dock">
-                <!-- Selected Payment Summary (always strictly bound to queue.find(selected)) -->
+                <!-- Action Target Banner shown when details are open (replaces repeated selected summary) -->
+                <div id="detail-action-target" class="detail-action-target" hidden>
+                  <span id="detail-action-id" class="mono-strong">PAY-000000</span>
+                  <span id="detail-action-hint" class="sel-summary-hint"></span>
+                </div>
+
+                <!-- Selected Payment Summary (hidden when details are open) -->
                 <div id="selected-summary" class="selected-summary" aria-label="Selected payment summary">
-                  <span id="sel-summary-main" class="sel-summary-main">Queue clear. Waiting for payments.</span>
+                  <span id="sel-summary-main" class="sel-summary-main">Waiting for payments</span>
                   <span id="sel-summary-hint" class="sel-summary-hint"></span>
                 </div>
 
@@ -402,6 +585,7 @@
                 <div class="recovery-bar" role="group" aria-label="Recovery and navigation actions">
                   <button type="button" id="btn-sel-up" class="desktop-only-btn" data-key="up" aria-label="Select previous payment (Up arrow)">↑ Prev</button>
                   <button type="button" id="btn-sel-down" class="desktop-only-btn" data-key="down" aria-label="Select next payment (Down arrow)">↓ Next</button>
+                  <button type="button" id="btn-open-selected" class="desktop-only-btn" data-key="enter" aria-label="Open selected payment details (Enter)"><kbd>ENTER</kbd> Details</button>
                   <button type="button" id="btn-check" data-payment-key="c"><kbd>C</kbd> Check</button>
                   <button type="button" id="btn-retry" data-payment-key="r"><kbd>R</kbd> Retry</button>
                   <button type="button" id="btn-more" class="mobile-only-btn" aria-expanded="false" aria-controls="ops-more-drawer">More</button>
@@ -437,7 +621,7 @@
             <aside class="ops-status-col" aria-label="Selection, transit and feedback status">
               <div class="status-card" id="card-selected">
                 <div class="status-card-label">Selected</div>
-                <div id="status-selected-body" class="status-card-body">Queue clear. Waiting for payments.</div>
+                <div id="status-selected-body" class="status-card-body">Waiting for payments</div>
                 <div id="status-selected-meta" class="status-card-meta"></div>
               </div>
 
@@ -475,18 +659,59 @@
           </div>
         </div>
 
-        <!-- Audit Log Overlay -->
+        <!-- Audit Log & Current-Shift Payments Overlay -->
         <div id="view-audit" class="view-pane overlay-pane" hidden>
           <div class="overlay-head">
             <div>
-              <h2>Audit Log &amp; Live Operational KPIs</h2>
-              <p class="overlay-sub">Simulation paused. Recent confirmed events.</p>
+              <h2>Audit Log &amp; Shift Payments</h2>
+              <p class="overlay-sub">Simulation paused. Read-only inspection of current-shift records.</p>
             </div>
             <span id="audit-kpi-pill" class="pill">Availability: 100%</span>
           </div>
-          <div id="audit-list" class="audit-list"></div>
+          <div class="audit-tabs" role="tablist" aria-label="Audit views">
+            <button type="button" id="audit-tab-log" role="tab" aria-selected="true" class="chip-btn">Audit Log</button>
+            <button type="button" id="audit-tab-payments" role="tab" aria-selected="false" class="chip-btn">Payments <span id="audit-payments-count">(0)</span></button>
+          </div>
+          <div id="audit-log-panel">
+            <div id="audit-list" class="audit-list"></div>
+          </div>
+          <div id="audit-payments-panel" hidden>
+            <div id="audit-payments-list" class="audit-payments-list" role="listbox" aria-label="Current shift payments"></div>
+            <section id="audit-detail-panel" class="payment-detail-panel audit-detail-panel" role="region" aria-label="Read-only payment record" hidden>
+              <div class="detail-head-row">
+                <button type="button" id="audit-detail-back" class="detail-back-btn">← Back to Payments <kbd>ESC</kbd></button>
+                <div class="detail-head-id">
+                  <strong id="audit-det-id" class="mono-strong">PAY-000000</strong>
+                  <span id="audit-det-status" class="state-pill">Read-only</span>
+                </div>
+                <span class="pill">Read-only</span>
+              </div>
+              <div class="detail-top-meta">
+                <span id="audit-det-ref" class="mono-strong"></span>
+                <span id="audit-det-src" class="src-tag"></span>
+                <span id="audit-det-purpose" class="pill"></span>
+                <strong id="audit-det-amt" class="mono-strong detail-amount"></strong>
+              </div>
+              <div class="detail-evidence-grid">
+                <div class="detail-field"><span class="detail-label">Priority</span><strong id="audit-det-priority"></strong></div>
+                <div class="detail-field"><span class="detail-label">Processing</span><strong id="audit-det-processing"></strong></div>
+                <div class="detail-field detail-field-wide"><span class="detail-label">Previous submission</span><strong id="audit-det-prior"></strong></div>
+                <div class="detail-field detail-field-wide"><span class="detail-label">Screening</span><strong id="audit-det-screening"></strong></div>
+              </div>
+              <div id="audit-det-outcome" class="detail-outcome-banner" hidden></div>
+              <div class="detail-parties-grid">
+                <div class="detail-party"><span class="detail-label">Sender</span><strong id="audit-det-sender-name"></strong><small id="audit-det-sender-meta"></small></div>
+                <div class="detail-party"><span class="detail-label">Beneficiary</span><strong id="audit-det-benef-name"></strong><small id="audit-det-benef-meta"></small></div>
+              </div>
+              <div class="detail-events-box">
+                <span class="detail-label">History</span>
+                <div id="audit-det-omitted" class="detail-omitted-note" hidden></div>
+                <ul id="audit-det-events" class="detail-event-list"></ul>
+              </div>
+            </section>
+          </div>
           <div class="overlay-footer">
-            <button type="button" class="btn-start" data-key="enter">Return to shift <kbd>ENTER</kbd></button>
+            <button type="button" id="audit-return-btn" class="btn-start" data-key="enter">Return to shift <kbd>ENTER</kbd></button>
           </div>
         </div>
 
@@ -587,6 +812,7 @@
           <p id="help-practice-note" class="overlay-sub" hidden>Guided practice is available from the main menu after ending this shift.</p>
           <div class="overlay-footer">
             <button type="button" id="help-tutorial-btn" class="btn-guide" data-key="g">Learn to play <kbd>G</kbd></button>
+            <button type="button" id="help-ops-practice-btn" class="btn-guide" data-key="i">Operations practice <kbd>I</kbd></button>
             <button type="button" id="help-return-btn" class="btn-start" data-key="enter">Return <kbd>ENTER</kbd></button>
           </div>
         </div>
