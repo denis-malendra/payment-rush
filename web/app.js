@@ -117,6 +117,10 @@ let lastEngineAt = 0;
 let lastSyncAt = 0;
 let requestedPanel = null;
 let asciiMode = false;
+let asciiColsSent = 78;
+let asciiRowsSent = 25;
+let asciiMeasureRaf = null;
+let asciiResizeObserver = null;
 let latestFrame = null;
 let previousAsciiActions = "";
 
@@ -687,6 +691,94 @@ function renderAnsiLine(line) {
   return frag;
 }
 
+function measureAsciiCells() {
+  if (!asciiMode || !screenEl || !outputEl) return null;
+  if (onlinePanel.hidden || asciiWrapper.hidden) return null;
+  const rect = screenEl.getBoundingClientRect();
+  if (!rect || rect.width <= 0 || rect.height <= 0) return null;
+
+  const screenStyle = window.getComputedStyle(screenEl);
+  const padX = (parseFloat(screenStyle.paddingLeft) || 0) + (parseFloat(screenStyle.paddingRight) || 0);
+  const padY = (parseFloat(screenStyle.paddingTop) || 0) + (parseFloat(screenStyle.paddingBottom) || 0);
+  const borderX = (parseFloat(screenStyle.borderLeftWidth) || 0) + (parseFloat(screenStyle.borderRightWidth) || 0);
+  const borderY = (parseFloat(screenStyle.borderTopWidth) || 0) + (parseFloat(screenStyle.borderBottomWidth) || 0);
+
+  const availW = Math.max(0, rect.width - borderX - padX);
+  const availH = Math.max(0, rect.height - borderY - padY);
+  if (availW <= 0 || availH <= 0) return null;
+
+  const outStyle = window.getComputedStyle(outputEl);
+  const fontSize = parseFloat(outStyle.fontSize) || 12;
+  let lineH = parseFloat(outStyle.lineHeight);
+  if (!Number.isFinite(lineH) || lineH <= 0) {
+    lineH = fontSize * 1.25;
+  }
+
+  let charW = 0;
+  const probe = document.createElement("span");
+  probe.textContent = "M".repeat(80);
+  probe.style.position = "absolute";
+  probe.style.visibility = "hidden";
+  probe.style.pointerEvents = "none";
+  probe.style.whiteSpace = "pre";
+  probe.style.font = outStyle.font;
+  probe.style.fontFamily = outStyle.fontFamily;
+  probe.style.fontSize = outStyle.fontSize;
+  probe.style.fontWeight = outStyle.fontWeight;
+  probe.style.letterSpacing = outStyle.letterSpacing;
+  outputEl.appendChild(probe);
+  const probeW = probe.getBoundingClientRect().width;
+  probe.remove();
+  charW = probeW > 0 ? probeW / 80 : fontSize * 0.6;
+
+  if (!Number.isFinite(charW) || charW <= 0 || !Number.isFinite(lineH) || lineH <= 0) return null;
+
+  const rawCols = Math.floor(availW / charW);
+  const rawRows = Math.floor(availH / lineH);
+  // Clamp smaller browser viewports to a scrollable 78x25 grid; never pause simulation.
+  return {
+    cols: Math.max(78, rawCols),
+    rows: Math.max(25, rawRows),
+  };
+}
+
+function syncAsciiViewportNow(forceRender = false) {
+  if (asciiMeasureRaf !== null) {
+    cancelAnimationFrame(asciiMeasureRaf);
+    asciiMeasureRaf = null;
+  }
+  if (!asciiMode || !session || typeof session.set_ascii_viewport !== "function") return;
+  const measured = measureAsciiCells();
+  if (!measured) return;
+  if (measured.cols !== asciiColsSent || measured.rows !== asciiRowsSent) {
+    asciiColsSent = measured.cols;
+    asciiRowsSent = measured.rows;
+    session.set_ascii_viewport(measured.cols, measured.rows);
+    if (active) renderSnapshot();
+  } else if (forceRender && active) {
+    renderSnapshot();
+  }
+}
+
+function scheduleAsciiViewportSync() {
+  if (!asciiMode || asciiMeasureRaf !== null) return;
+  asciiMeasureRaf = requestAnimationFrame(() => {
+    asciiMeasureRaf = null;
+    syncAsciiViewportNow(false);
+  });
+}
+
+function isAsciiDetailOpen() {
+  if (!asciiMode || !latestFrame || !latestFrame.view) return false;
+  if (latestFrame.state === "game") {
+    return Boolean(latestFrame.view.detail || latestFrame.view.opened_id !== null);
+  }
+  if (latestFrame.state === "audit") {
+    return Boolean(latestFrame.view.audit_detail);
+  }
+  return false;
+}
+
 function renderAscii(frame) {
   const frag = document.createDocumentFragment();
   frame.lines.forEach((line, i) => {
@@ -702,8 +794,18 @@ function renderAscii(frame) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.textContent = label;
-      if (frame.state === "menu" && /^[1-6]$/.test(key)) btn.setAttribute("aria-pressed", String(selected));
-      btn.addEventListener("click", () => sendKey(key));
+      if ((frame.state === "menu" && /^[1-6]$/.test(key)) || key === ".") {
+        btn.setAttribute("aria-pressed", String(selected));
+      }
+      btn.addEventListener("click", () => {
+        if (latestFrame && latestFrame.state === "game" && latestFrame.view && latestFrame.view.detail &&
+            ["1", "2", "3", "4", "c", "r"].includes(key)) {
+          const d = latestFrame.view.detail;
+          sendPaymentAction(key, d.id, d.shift, d.revision);
+        } else {
+          sendKey(key);
+        }
+      });
       actionsEl.append(btn);
     });
   }
@@ -2212,6 +2314,10 @@ function stop() {
     cancelAnimationFrame(rafId);
     rafId = null;
   }
+  if (asciiMeasureRaf !== null) {
+    cancelAnimationFrame(asciiMeasureRaf);
+    asciiMeasureRaf = null;
+  }
   clearTransientFx();
   audio.stopPulse();
 }
@@ -2242,6 +2348,8 @@ function fail(err) {
   }
   latestFrame = null;
   lastTrackedRunId = 0;
+  asciiColsSent = 78;
+  asciiRowsSent = 25;
   previousAsciiActions = "";
   actionsEl.replaceChildren();
   clearGameDomCaches();
@@ -2284,6 +2392,7 @@ function resume() {
   lastEngineAt = performance.now();
   lastSyncAt = lastEngineAt;
   applyNetworkCollapseState();
+  if (asciiMode) syncAsciiViewportNow(false);
   renderSnapshot();
   if (audio.musicEnabled) audio.startPulse();
   rafId = requestAnimationFrame(ts => tickLoop(myToken, ts));
@@ -2537,7 +2646,27 @@ window.addEventListener("resize", () => {
   if (window.innerWidth >= 768 && moreDrawerOpen) {
     closeMoreDrawer(false);
   }
+  scheduleAsciiViewportSync();
 });
+
+if (window.visualViewport) {
+  window.visualViewport.addEventListener("resize", () => {
+    scheduleAsciiViewportSync();
+  });
+}
+
+if (typeof ResizeObserver === "function" && asciiWrapper) {
+  asciiResizeObserver = new ResizeObserver(() => {
+    scheduleAsciiViewportSync();
+  });
+  asciiResizeObserver.observe(asciiWrapper);
+}
+
+if (document.fonts && document.fonts.ready) {
+  document.fonts.ready.then(() => {
+    scheduleAsciiViewportSync();
+  });
+}
 
 saveToggleBtn.addEventListener("click", () => {
   if (!storageReady || !session) return;
@@ -2604,7 +2733,14 @@ viewToggleBtn.addEventListener("click", () => {
   viewToggleBtn.textContent = asciiMode ? "Command Center" : "ASCII View";
   consoleEl.hidden = asciiMode;
   asciiWrapper.hidden = !asciiMode;
-  if (session) renderSnapshot();
+  if (session) {
+    if (asciiMode) {
+      syncAsciiViewportNow(true);
+      scheduleAsciiViewportSync();
+    } else {
+      renderSnapshot();
+    }
+  }
   (asciiMode ? screenEl : consoleEl).focus();
 });
 
@@ -2750,8 +2886,10 @@ document.addEventListener("keydown", event => {
   };
   const key = mapped[event.key] || event.key.toLowerCase();
 
-  // Ignore keyboard auto-repeat on actions; keep Arrow/W/S repetition for navigation
-  const isNavKey = key === "up" || key === "down" || key === "w" || key === "s";
+  // Ignore keyboard auto-repeat on actions; keep navigation and ASCII history scroll repeat
+  const asciiDetailActive = isAsciiDetailOpen();
+  const isNavKey = key === "up" || key === "down" || key === "w" || key === "s"
+    || (asciiDetailActive && (key === "left" || key === "right"));
   if (event.repeat && !isNavKey) {
     event.preventDefault();
     return;
@@ -2768,8 +2906,35 @@ document.addEventListener("keydown", event => {
     return;
   }
 
+  // Route period (.) overflow toggle strictly to ASCII details
+  if (key === ".") {
+    if (asciiDetailActive) {
+      event.preventDefault();
+      sendKey(".");
+    }
+    return;
+  }
+
+  // Route Left/Right history scrolling strictly to ASCII details (preserve Audit tab switching)
+  if ((key === "left" || key === "right") && latestFrame) {
+    if (latestFrame.state === "game") {
+      if (asciiDetailActive) {
+        event.preventDefault();
+        sendKey(key);
+      }
+      return;
+    }
+    if (latestFrame.state === "audit" && latestFrame.view && latestFrame.view.audit_detail) {
+      if (asciiMode) {
+        event.preventDefault();
+        sendKey(key);
+      }
+      return;
+    }
+  }
+
   // Route live game payment commands through shift+ID+revision boundary when details are open
-  if (latestFrame && latestFrame.state === "game" && !asciiMode && latestFrame.view && latestFrame.view.detail &&
+  if (latestFrame && latestFrame.state === "game" && latestFrame.view && latestFrame.view.detail &&
       ["1", "2", "3", "4", "c", "r"].includes(key)) {
     event.preventDefault();
     const d = latestFrame.view.detail;

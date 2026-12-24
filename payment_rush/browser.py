@@ -54,11 +54,13 @@ class BrowserSession:
         self.profile_revision = 0
         self.run_id = 0
         self.opened_id = None
-        self.detail_page = 0
+        self.detail_scroll = ui.DetailScrollState()
         self.audit_tab = "log"
         self.audit_selection = 0
         self.audit_opened_id = None
-        self.audit_detail_page = 0
+        self.audit_detail_scroll = ui.DetailScrollState()
+        self.ascii_cols = ui.MIN_COLS
+        self.ascii_rows = ui.MIN_ROWS
         self.last_abandoned = False
         self.last_personal_best = None
         self.last_is_new_best = False
@@ -78,6 +80,17 @@ class BrowserSession:
     def set_persistence(self, enabled):
         """Inform session whether browser localStorage saving is enabled."""
         self.persistence_enabled = bool(enabled)
+
+    def set_ascii_viewport(self, cols, rows):
+        """Presentation-only ASCII viewport size (integer columns and rows). Never alters simulation."""
+        try:
+            c = max(ui.MIN_COLS, min(400, int(cols)))
+            r = max(ui.MIN_ROWS, min(200, int(rows)))
+        except (TypeError, ValueError):
+            return False
+        self.ascii_cols = c
+        self.ascii_rows = r
+        return True
 
     def export_profile(self):
         """Return validated JSON string of the current profile and run history."""
@@ -132,11 +145,11 @@ class BrowserSession:
         self.paused, self.state = False, "game"
         self.run_id += 1
         self.opened_id = None
-        self.detail_page = 0
+        self.detail_scroll.reset()
         self.audit_tab = "log"
         self.audit_selection = 0
         self.audit_opened_id = None
-        self.audit_detail_page = 0
+        self.audit_detail_scroll.reset()
         self.last_abandoned = False
         self.last_personal_best = None
         self.last_is_new_best = False
@@ -164,9 +177,9 @@ class BrowserSession:
     def finish(self, abandoned=False):
         self.new = []
         self.opened_id = None
-        self.detail_page = 0
+        self.detail_scroll.reset()
         self.audit_opened_id = None
-        self.audit_detail_page = 0
+        self.audit_detail_scroll.reset()
         if self.g is not None:
             self.g.record_store.set_pinned(None, self.g._live_record_ids())
         self.last_abandoned = bool(abandoned)
@@ -238,12 +251,12 @@ class BrowserSession:
         if self.state == "audit":
             self.audit_tab = "payments"
             self.audit_opened_id = target_id
-            self.audit_detail_page = 0
+            self.audit_detail_scroll.reset()
             return True
         if self.state != "game" or self.g.over:
             return False
         self.opened_id = target_id
-        self.detail_page = 0
+        self.detail_scroll.reset()
         self.g.record_store.set_pinned(target_id, self.g._live_record_ids())
         for i, p in enumerate(self.g.queue):
             if p.id == target_id:
@@ -255,11 +268,11 @@ class BrowserSession:
         """Close the currently opened payment detail (or read-only audit detail)."""
         if self.state == "audit" and self.audit_opened_id is not None:
             self.audit_opened_id = None
-            self.audit_detail_page = 0
+            self.audit_detail_scroll.reset()
             return True
         if self.opened_id is not None:
             self.opened_id = None
-            self.detail_page = 0
+            self.detail_scroll.reset()
             if self.g is not None:
                 self.g.record_store.set_pinned(None, self.g._live_record_ids())
             return True
@@ -271,7 +284,7 @@ class BrowserSession:
             return False
         self.audit_tab = "payments" if str(tab).lower() == "payments" else "log"
         self.audit_opened_id = None
-        self.audit_detail_page = 0
+        self.audit_detail_scroll.reset()
         self.audit_selection = 0
         return True
 
@@ -495,7 +508,7 @@ class BrowserSession:
                     self.audit_tab = "log"
                     self.audit_selection = 0
                     self.audit_opened_id = None
-                    self.audit_detail_page = 0
+                    self.audit_detail_scroll.reset()
                 self.state = {"u":"shop", "a":"audit", "?":"gamehelp"}[key]
             elif key == "x" and self.g.mode == "survival":
                 if self.g.end_survival():
@@ -503,9 +516,11 @@ class BrowserSession:
             elif key in ("escape", "\x1b"):
                 self.close_payment()
             elif self.opened_id is not None and key == "left":
-                self.detail_page = max(0, self.detail_page - 1)
+                self.detail_scroll.move(-1)
             elif self.opened_id is not None and key == "right":
-                self.detail_page += 1
+                self.detail_scroll.move(1)
+            elif self.opened_id is not None and key == ".":
+                self.detail_scroll.toggle_overflow()
             elif not self.paused:
                 if self.opened_id is not None:
                     if key in ("up", "w", "down", "s"):
@@ -564,13 +579,16 @@ class BrowserSession:
             if self.audit_opened_id is not None:
                 if key in ("escape", "\x1b", "backspace"):
                     self.audit_opened_id = None
-                    self.audit_detail_page = 0
+                    self.audit_detail_scroll.reset()
                 elif key == "left":
-                    self.audit_detail_page = max(0, self.audit_detail_page - 1)
+                    self.audit_detail_scroll.move(-1)
                 elif key == "right":
-                    self.audit_detail_page += 1
+                    self.audit_detail_scroll.move(1)
+                elif key == ".":
+                    self.audit_detail_scroll.toggle_overflow()
                 elif key in ("a", "q"):
                     self.audit_opened_id = None
+                    self.audit_detail_scroll.reset()
                     self.state = "game"
             else:
                 if key in ("tab", "left", "right"):
@@ -1117,29 +1135,51 @@ class BrowserSession:
                 ]
         elif state == "game":
             top_detail = view.get("detail") if isinstance(view, dict) else None
-            if top_detail is not None:
-                lines, self.detail_page = ui.payment_detail_screen(
-                    g, top_detail, self.paused, theme, True, page=self.detail_page, rows=25, cols=78
+            if self.opened_id is not None:
+                lines, det_state = ui.payment_detail_screen(
+                    g,
+                    top_detail,
+                    self.paused,
+                    theme,
+                    True,
+                    scroll=self.detail_scroll,
+                    rows=self.ascii_rows,
+                    cols=self.ascii_cols,
+                    display_mode="auto",
+                    unicode_ok=False,
+                    read_only=False,
                 )
-                actions = [
-                    ("escape", "Back", False),
-                    ("left", "Prev page", False),
-                    ("right", "Next page", False),
-                    ("up", "Prev queued", False),
-                    ("down", "Next queued", False),
-                    ("1", "Instant", False),
-                    ("2", "Standard", False),
-                    ("3", "Review", False),
-                    ("4", "Reject", False),
-                    ("c", "Check", False),
-                    ("r", "Retry", False),
-                    ("f", "Backup", False),
-                    ("b", "Breaker", False),
-                    ("e", "DLQ", False),
-                    ("v", "Liquidity", False),
-                    ("p", "Resume" if self.paused else "Pause", False),
-                    ("q", "End shift", False),
-                ]
+                self.detail_scroll.sync_from_render(det_state)
+                if top_detail is None:
+                    actions = [
+                        ("escape", "Back to queue", False),
+                        ("p", "Resume" if self.paused else "Pause", False),
+                        ("q", "End shift", False),
+                    ]
+                else:
+                    actions = [
+                        ("escape", "Back", False),
+                        ("left", "Newer history", False),
+                        ("right", "Older history", False),
+                    ]
+                    if self.detail_scroll.has_overflow:
+                        actions.append((".", "History" if self.detail_scroll.overflow_open else "Full text", self.detail_scroll.overflow_open))
+                    actions += [
+                        ("up", "Prev queued", False),
+                        ("down", "Next queued", False),
+                        ("1", "Instant", False),
+                        ("2", "Standard", False),
+                        ("3", "Review", False),
+                        ("4", "Reject", False),
+                        ("c", "Check", False),
+                        ("r", "Retry", False),
+                        ("f", "Backup", False),
+                        ("b", "Breaker", False),
+                        ("e", "DLQ", False),
+                        ("v", "Liquidity", False),
+                        ("p", "Resume" if self.paused else "Pause", False),
+                        ("q", "End shift", False),
+                    ]
             else:
                 lines = ui.game_screen(g, self.paused, theme, True, rows=32)
                 actions = [("up","↑ Select",False),("down","↓ Select",False),("enter","Open details",False),
@@ -1163,16 +1203,29 @@ class BrowserSession:
             if state == "audit":
                 audit_detail = view.get("audit_detail") if isinstance(view, dict) else None
                 top_detail = audit_detail
-                if audit_detail is not None:
-                    lines, self.audit_detail_page = ui.payment_detail_screen(
-                        g, audit_detail, True, theme, True, page=self.audit_detail_page, rows=25, cols=78, read_only=True
+                if self.audit_opened_id is not None:
+                    lines, det_state = ui.payment_detail_screen(
+                        g,
+                        audit_detail,
+                        True,
+                        theme,
+                        True,
+                        scroll=self.audit_detail_scroll,
+                        rows=self.ascii_rows,
+                        cols=self.ascii_cols,
+                        display_mode="auto",
+                        unicode_ok=False,
+                        read_only=True,
                     )
+                    self.audit_detail_scroll.sync_from_render(det_state)
                     actions = [
                         ("escape", "Back to list", False),
-                        ("left", "Prev page", False),
-                        ("right", "Next page", False),
-                        ("a", "Return to shift", False),
+                        ("left", "Newer history", False),
+                        ("right", "Older history", False),
                     ]
+                    if self.audit_detail_scroll.has_overflow:
+                        actions.append((".", "History" if self.audit_detail_scroll.overflow_open else "Full text", self.audit_detail_scroll.overflow_open))
+                    actions.append(("a", "Return to shift", False))
                 else:
                     lines = ui.audit(
                         g, theme, True,

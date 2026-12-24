@@ -92,9 +92,9 @@ From the main menu, press **V** (or pass `--display auto|classic|enhanced`) to c
 
 Color capability is kept separate from Unicode: `--no-color` and `NO_COLOR` render cleanly using `>`, `!`, `HELD`, text labels, and ASCII bars without escape sequences. In the browser edition, the **ASCII View** toolbar switch remains independent of terminal display settings.
 
-## Payment details & Operations ruleset (2.2 / 2.3)
+## Payment details & Operations ruleset (2.2 / 2.3 / 2.4)
 
-- **Payment details (all live modes, default Standard play)**: Press **Enter** (or click/tap a queue row or press **Space** on a focused browser row) to open any queued payment without pausing, routing, or changing deadlines. Inspect fictional sender/beneficiary details, purpose, priority, screening findings, prior matching instructions, processing attempts, and timestamped lifecycle history (`+MM:SS.t`). Use **Up/Down** or **W/S** to move to adjacent queued payments without wrapping, **Left/Right** in terminal/ASCII to switch between *Decision*, *Parties*, and *History* pages, and **Esc** to return. Opened records stay visible through dispatch, status checks, expiry, and completion.
+- **Single-screen payment details (all live modes, default Standard play)**: Press **Enter** (or click/tap a queue row or press **Space** on a focused browser row) to open any queued payment without pausing, routing, or changing deadlines. In both native terminals and browser ASCII view, transaction fields, processing state, side-by-side sender/beneficiary parties, screening findings, prior matching instructions, and recent timestamped lifecycle history (`+MM:SS.t`, newest first) appear together on one screen across **Compact** (`78×25`), **Full** (`100×30`), **Extended** (`120×35`), and live **Split** (`140×40+`, with queue & network beside the table) layouts. Use **Up/Down** or **W/S** to switch adjacent queued payments without wrapping, **Left/Right** in terminal/ASCII to scroll history while keeping the table fixed, **`.`** to toggle full-text view when unusually long descriptive text overflows (`~`), and **Esc** to return. Opened records stay visible through dispatch, status checks, expiry, and completion.
 - **Audit → Payments tab (`A`)**: Switch between the global Audit Log and the read-only current-shift **Payments** list (newest activity first) to inspect payment timelines without altering live state.
 - **Operations ruleset (opt-in for Arcade)**: Press **O** on the Arcade menu (or pass `--ruleset operations`) to play with investigation rules. The queue hides explicit routing flags and shows ID, source, amount, attention, and SLA only; payments must be opened before `1–4`, `C`, or `R` can act. Operations uses dedicated pacing (Easy 65/350, Normal 50/250, Hard 35/180 ticks), exact repeat copying, recovery safeguards that prevent blind resends after DLQ recovery, separate personal best scores by difficulty, tagged shift history, and an untimed **Operations practice (`I`)** exercise. Operations shifts are excluded from Career unlocks and existing achievements in this release.
 
@@ -126,7 +126,8 @@ A correct action sends a payment through an animated processing lane. The paymen
 | Key | Meaning |
 |---|---|
 | Enter / Space | Open details for the selected payment (click/tap row in browser; Esc closes) |
-| Left / Right | Switch Payment Details pages (Decision / Parties / History) in terminal & ASCII |
+| Left / Right | Scroll Payment Details history newer / older in terminal & ASCII (switches Audit tabs outside details) |
+| . | Toggle full-text overflow view inside terminal & ASCII Payment Details when `~` overflow is present |
 | C | Check an UNKNOWN payment or reconcile a ledger MISMATCH |
 | R | Retry only a confirmed NOT SETTLED payment |
 | F | Activate backup for a failed gateway |

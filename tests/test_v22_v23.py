@@ -773,7 +773,7 @@ class PaymentDetailsAndOperationsTests(unittest.TestCase):
         self.assertGreater(det_ev["omitted_events"], 0)
 
     def test_a19_terminal_details_78x25_100x30_nocolor_and_cli_validation(self):
-        """A19: Terminal 78x25 & 100x30 detail screens, pagination, no-color, and CLI --ruleset check."""
+        """A19: Terminal 78x25 & 100x30 single-screen details, history scrolling, no-color, and CLI --ruleset check."""
         g = Game("arcade", "normal", seed=42, ruleset="operations")
         tx = g.queue[0]
         rec = g.get_record(tx.id)
@@ -781,26 +781,30 @@ class PaymentDetailsAndOperationsTests(unittest.TestCase):
             rec.add_event(i + 1, "check_started", detail=f"Audit trace event {i}")
         det = build_payment_detail(g, tx.id, "run-1")
 
-        # 78x25: lines 1-3 header, 4-18 content, 19-21 queue/feedback, 22-25 controls; Left/Right pages
-        for cols, rows in ((78, 25), (100, 30)):
-            for page in (0, 1, 2, 3):
-                lines, clamped = ui.payment_detail_screen(g, det, False, "navy", color=False, page=page, rows=rows, cols=cols)
+        # 78x25 (Compact) & 100x30 (Full): single screen shows transaction, parties, evidence, and scrollable history.
+        for cols, rows, exp_layout in ((78, 25, "compact"), (100, 30, "full")):
+            scroll = ui.DetailScrollState()
+            for step in range(3):
+                lines, st = ui.payment_detail_screen(
+                    g, det, False, "navy", color=False, scroll=scroll, rows=rows, cols=cols
+                )
+                scroll.sync_from_render(st)
+                self.assertEqual(st["layout"], exp_layout)
                 self.assertEqual(len(lines), rows)
                 self.assertLessEqual(max(ui.cell_width(ln) for ln in lines), cols - 1)
                 for ln in lines:
                     self.assertNotIn("\x1b", ln)
                 plain_txt = "\n".join(lines)
                 self.assertIn(det["display_id"], plain_txt)
-                self.assertIn("Page ", plain_txt)
-                if page == 0:
-                    self.assertIn("DECISION EVIDENCE", plain_txt)
-                    self.assertIn("Screening:", plain_txt)
-                elif page == 1:
-                    self.assertIn("PARTIES", plain_txt)
-                elif page == 2:
-                    self.assertIn("PAYMENT HISTORY", plain_txt)
-                    # Newest event appears on first history page
+                self.assertIn("TRANSACTION", plain_txt)
+                self.assertIn("PARTIES", plain_txt)
+                self.assertIn("Screening", plain_txt)
+                self.assertNotIn("Page ", plain_txt)
+                self.assertNotIn("DECISION EVIDENCE", plain_txt)
+                if step == 0:
+                    # Newest event appears first at offset 0
                     self.assertIn("Audit trace event 17", plain_txt)
+                scroll.move(1)
 
         # CLI rejects incompatible --ruleset operations with non-arcade mode
         self.assertEqual(main(["--headless-demo", "--mode", "career", "--ruleset", "operations"]), 1)
