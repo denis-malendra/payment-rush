@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased — Payment Rush 2.4 (Single-Screen Payment Details)
+
+### Single-Screen Terminal & Browser ASCII Payment Details
+- Replaced the paginated *Decision* / *Parties* / *History* terminal and browser ASCII payment detail views with a single-screen table (`ui.resolve_detail_geometry`, `ui.payment_detail_screen`, `ui.DetailScrollState`) that fits transaction fields, processing state, side-by-side sender/beneficiary parties, prior match & screening evidence, and reverse-chronological history at the minimum `78×25` terminal size.
+- Added responsive single-screen detail layouts evaluated from largest to smallest: **Compact** (`78×25`, ≥3 events), **Full** (`100×30`, ≥5 events), **Extended** (`120×35`, ≥8 events with 2 extra evidence/feedback rows), and live **Split** (`140×40+`, ≥10 events with engine-ordered queue and 6-row network summary beside a `≥100`-cell detail table). Audit always uses a full-width read-only table, native `classic` display mode forces Compact ASCII with spare rows allocated to history, and non-UTF-8/no-color terminals preserve exact geometry safely.
+- Replaced live and audit page counters in `payment_rush/__main__.py` and `payment_rush/browser.py` with anchored history scrolling (`Left`/`Right` newer/older, pinning the top visible event when new events arrive or the terminal resizes) and a `.` (`[.] Full text`) overflow toggle for unusually long descriptive fields marked with trailing `~`, while preserving `Record unavailable - Esc to queue` command locking and stripping raw control characters from event text.
+- Added presentation-only `BrowserSession.set_ascii_viewport(cols, rows)` (defaulting to `78×25`) and dynamic browser ASCII container measurement in `web/app.js` + `web/style.css` using computed monospace cell width and line height coalesced per animation frame (via `ResizeObserver`, `visualViewport`, and font-load readiness), clamping small mobile viewports to a scrollable `78×25` grid without pausing simulation and scoping `.` and history keys strictly to ASCII details without affecting the graphical Command Center or analytics.
+- Added acceptance suite `tests/test_v24_details.py` (T01–T18), updated `tests/test_v22_v23.py` (A19), and extended `tests/browser_smoke.cjs` (T17).
+
+---
+
 ## Unreleased — Payment Rush 2.2 & 2.3 (Payment Details & Operations)
 
 ### Payment Details & Investigation (2.2)

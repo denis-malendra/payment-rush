@@ -15,7 +15,7 @@ Bug reports, balance feedback, scenario JSON, accessibility improvements and new
    node --check dist/web/app.js
    node tests/browser_smoke.cjs
    ```
-4. Include tests for gameplay, layout, payment details, Operations, or tutorial changes (`tests/test_game.py`, `tests/test_browser.py`, `tests/test_v21.py`, `tests/test_v22_v23.py`) and verify both the browser UI (desktop/tablet/mobile viewport matrix, detail split/sheet, reduced motion, load recovery) and terminal layouts (compact 78×25, enhanced 100×30+/120×35+, and payment details pagination).
+4. Include tests for gameplay, layout, payment details, Operations, or tutorial changes (`tests/test_game.py`, `tests/test_browser.py`, `tests/test_v21.py`, `tests/test_v22_v23.py`, `tests/test_v24_details.py`) and verify both the browser UI (desktop/tablet/mobile viewport matrix, detail split/sheet, reduced motion, load recovery) and terminal/ASCII layouts (compact 78×25, full 100×30, extended 120×35, live split 140×40, and single-screen payment details with history scrolling).
 5. Keep generated build products (`dist/`, `release-assets/`) and temporary `.patch` files out of tracked source.
 6. Open a PR describing the problem, the player-facing result, and your test environment.
 

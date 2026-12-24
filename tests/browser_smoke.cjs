@@ -172,12 +172,55 @@ const { setTimeout: delay } = require("node:timers/promises");
     await page.locator("#view-audit button[data-key='enter']").click();
     await page.locator("#view-game").waitFor({ state: "visible" });
 
-    // Classic ASCII toggle independent & working
+    // Classic ASCII toggle + T17 (single-screen details, dynamic resize, mobile scroll, no resize loop, GA4 neutral)
+    const gaCountBeforeAscii = await page.evaluate(() =>
+      (window.dataLayer || [])
+        .map(item => Array.from(item))
+        .filter(args => args[0] === "event" && args[1] === "game_started").length
+    );
     await page.locator("#view-toggle").click();
     await page.locator("#ascii-wrapper").waitFor({ state: "visible" });
     assert((await page.locator("#output").innerText()).includes("INCOMING PAYMENTS"));
+
+    // Open single-screen payment details in ASCII view at 1440x900 (Split layout)
+    await page.keyboard.press("Enter");
+    await delay(120);
+    const asciiSplitText = await page.locator("#output").innerText();
+    assert(asciiSplitText.includes("TRANSACTION") && asciiSplitText.includes("PARTIES") && asciiSplitText.includes("SENDER"), "ASCII details should show single-screen table");
+    assert(asciiSplitText.includes("NETWORK"), "1440x900 desktop ASCII details should render Split layout with left NETWORK pane");
+    assert(!asciiSplitText.includes("Page 1/") && !asciiSplitText.includes("DECISION EVIDENCE"), "Legacy pagination must not appear in ASCII details");
+
+    // Scroll history with Right/Left in ASCII details
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("ArrowLeft");
+
+    // Resize to small mobile viewport: scrollable 78x25 grid, zero horizontal document overflow, simulation keeps running
+    await page.setViewportSize({ width: 390, height: 844 });
+    await delay(150);
+    const mobileAsciiOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+    assert.equal(mobileAsciiOverflow, false, "Mobile ASCII view must scroll inside .screen without document horizontal overflow");
+    const asciiCompactText = await page.locator("#output").innerText();
+    assert(asciiCompactText.includes("TRANSACTION") && asciiCompactText.includes("PARTIES"), "Mobile ASCII details should render Compact single-screen table");
+    assert(!asciiCompactText.includes("Resize to 78x25"), "Browser simulation must never pause with native resize warning");
+
+    // Restore 1440x900, verify Split returns without resize loop, close with Escape, toggle back to Command Center
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await delay(150);
+    const asciiRestored = await page.locator("#output").innerText();
+    assert(asciiRestored.includes("NETWORK"), "Restoring 1440x900 should restore Split ASCII layout");
+    await page.keyboard.press("Escape");
+    await delay(80);
+    assert((await page.locator("#output").innerText()).includes("INCOMING PAYMENTS"));
     await page.locator("#view-toggle").click();
     await page.locator("#view-game").waitFor({ state: "visible" });
+
+    // Confirm inspection and ASCII resize did NOT trigger extra GA4 game_started events
+    const gaCountAfterAscii = await page.evaluate(() =>
+      (window.dataLayer || [])
+        .map(item => Array.from(item))
+        .filter(args => args[0] === "event" && args[1] === "game_started").length
+    );
+    assert.equal(gaCountAfterAscii, gaCountBeforeAscii, "Inspection/resize must not increase GA4 game_started count");
 
     // End shift -> Results prioritized hero + scoreboard table
     await page.locator("#btn-end-shift").click();
