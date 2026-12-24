@@ -8,7 +8,8 @@ from pathlib import Path
 import sys
 import time
 from . import __version__
-from .engine import Game, Route, DIFFICULTIES, MODES, MISSIONS, EVENTS
+from .demo import DemoSession
+from .engine import Game, Route, DIFFICULTIES, MENU_ENTRIES, MODES, MISSIONS, EVENTS, PLAYABLE_MODES
 from .payment_details import (
     RULESETS,
     build_audit_payments,
@@ -22,6 +23,7 @@ from .tutorial import OperationsPracticeSession, TutorialSession
 from . import ui
 
 ROUTES=dict(zip("1234",(Route.INSTANT,Route.STANDARD,Route.REVIEW,Route.REJECT)))
+_MENU_BY_KEY={entry["key"]:entry for entry in MENU_ENTRIES}
 
 def daily_seed(day):
     return int.from_bytes(hashlib.sha256(("payment-rush-v1:"+day).encode()).digest()[:4],"big")
@@ -40,9 +42,8 @@ def read_scenario(path):
         raise ValueError("events must be a non-empty list of known incident names.")
     return {"interval_ticks":rate,"incidents":enabled,"events":events}
 
-def make_game(mode,difficulty,stage,seed,sandbox,day,ruleset="standard"):
-    return Game(mode, "normal" if mode=="daily" else difficulty,
-                daily_seed(day) if mode=="daily" else seed, stage, sandbox, ruleset=ruleset)
+def make_game(mode,difficulty,stage,seed,sandbox,day=None,ruleset="standard"):
+    return Game(mode, difficulty, seed, stage, sandbox, ruleset=ruleset)
 
 def headless(args,sandbox):
     """Short terminal-independent smoke/autoplay simulation; no profile writes."""
@@ -50,7 +51,7 @@ def headless(args,sandbox):
     ruleset=getattr(args,"ruleset","standard")
     day=datetime.now(timezone.utc).date().isoformat()
     g=make_game(mode,args.difficulty,args.stage,args.seed if args.seed is not None else 42,sandbox,day,ruleset=ruleset)
-    for i in range(900 if mode in ("survival","sandbox") else 1250):
+    for i in range(900 if mode=="sandbox" else 1250):
         if g.over: break
         g.auto_action()
         g.advance(.1)
@@ -67,11 +68,13 @@ def play(args,sandbox):
     theme=args.theme or profile["theme"]
     display_mode=args.display or profile.get("display_mode","auto")
     color=not args.no_color and "NO_COLOR" not in os.environ
-    mode,diff,stage=args.mode,args.difficulty,min(args.stage,profile["career_unlocked"])
+    mode,diff,stage=args.mode,args.difficulty,max(1,min(min(8,profile["career_unlocked"]),args.stage))
+    menu_entry="demo" if getattr(args,"showcase",False) else mode
     ruleset=getattr(args,"ruleset","standard")
     day=datetime.now(timezone.utc).date().isoformat()
     state="menu"
     g=None
+    demo_session=None
     tutorial=None
     ops_practice=None
     paused=False
@@ -86,12 +89,18 @@ def play(args,sandbox):
     audit_selection=0
     audit_opened_id=None
     audit_detail_scroll=ui.DetailScrollState()
-    if demo:
+    if getattr(args,"showcase",False):
+        demo_session=DemoSession()
+        state="demo"
+    elif demo:
         run_counter+=1
         g=make_game(mode,diff,args.stage,args.seed,sandbox,day,ruleset=ruleset)
         state="game"
     def start_new_game(replay=False):
-        nonlocal g,paused,state,run_counter,opened_id,audit_tab,audit_selection,audit_opened_id,session_day
+        nonlocal g,demo_session,paused,state,run_counter,opened_id,audit_tab,audit_selection,audit_opened_id,session_day,stage
+        if demo_session is not None:
+            demo_session.dispose()
+            demo_session=None
         run_counter+=1
         opened_id=None
         detail_scroll.reset()
@@ -103,6 +112,7 @@ def play(args,sandbox):
             g=make_game(g.mode,g.difficulty,g.stage,g.seed,sandbox,session_day,ruleset=g.ruleset)
         else:
             session_day=datetime.now(timezone.utc).date().isoformat()
+            stage=max(1,min(min(8,profile["career_unlocked"]),stage))
             eff_ruleset=ruleset if mode=="arcade" else "standard"
             g=make_game(mode,diff,stage,args.seed,sandbox,session_day,ruleset=eff_ruleset)
         paused,state=False,"game"
@@ -146,13 +156,17 @@ def play(args,sandbox):
             size=terminal.size()
             keys=terminal.keys()
             if size.columns<ui.MIN_COLS or size.lines<ui.MIN_ROWS:
+                if state=="demo" and demo_session is not None and demo_session.state=="playing":
+                    demo_session.pause(reason="resize")
                 if "q" in keys: return 0
                 terminal.draw([f"Resize to {ui.MIN_COLS}x{ui.MIN_ROWS}. Game paused.",
                                f"Current: {size.columns}x{size.lines}. Q: quit"])
                 was_small=True
                 time.sleep(.1)
                 continue
-            if state=="game" and not paused and not was_small:
+            if state=="demo" and demo_session is not None and not was_small:
+                demo_session.advance(min(dt,.25))
+            elif state=="game" and not paused and not was_small:
                 # A laptop suspend or large rendering stall must not destroy a shift.
                 g.advance(min(dt,.25))
                 if demo and not g.over: g.auto_action()
@@ -165,21 +179,55 @@ def play(args,sandbox):
             batch_payment_locked=False
             for key in keys:
                 if key=="\x03": raise KeyboardInterrupt
+                if state=="demo":
+                    intent=demo_session.handle_key(key) if demo_session is not None else "menu"
+                    if intent=="restart":
+                        if demo_session is not None: demo_session.dispose()
+                        demo_session=DemoSession()
+                        break
+                    elif intent=="play_arcade":
+                        if demo_session is not None: demo_session.dispose()
+                        demo_session=None
+                        menu_entry="arcade"
+                        mode="arcade"
+                        start_new_game(replay=False)
+                        break
+                    elif intent=="start_career":
+                        if demo_session is not None: demo_session.dispose()
+                        demo_session=None
+                        menu_entry="career"
+                        mode="career"
+                        start_new_game(replay=False)
+                        break
+                    elif intent=="menu":
+                        if demo_session is not None: demo_session.dispose()
+                        demo_session=None
+                        menu_entry="demo"
+                        state="menu"
+                        break
+                    continue
                 if state=="menu":
                     day=datetime.now(timezone.utc).date().isoformat()
                     if key=="q": return 0
-                    if key in "123456" and key:
-                        mode=MODES[int(key)-1]
-                        if mode!="arcade": ruleset="standard"
+                    if key in _MENU_BY_KEY:
+                        entry=_MENU_BY_KEY[key]
+                        menu_entry=entry["id"]
+                        if entry["kind"]=="play":
+                            mode=entry["id"]
+                    elif key in ("5","6"):
+                        continue
                     elif key=="o":
+                        if menu_entry=="demo": continue
                         if mode=="arcade": ruleset="operations" if ruleset=="standard" else "standard"
                         else:
+                            menu_entry="arcade"
                             mode="arcade"
                             ruleset="operations"
                     elif key=="d":
+                        if menu_entry=="demo": continue
                         opts=list(DIFFICULTIES)
                         diff=opts[(opts.index(diff)+1)%len(opts)]
-                    elif key=="j": stage=min(profile["career_unlocked"],stage+1)
+                    elif key=="j": stage=min(min(8,profile["career_unlocked"]),stage+1)
                     elif key=="k": stage=max(1,stage-1)
                     elif key=="t":
                         theme=ui.THEMES[(ui.THEMES.index(theme)+1)%len(ui.THEMES)]
@@ -201,7 +249,11 @@ def play(args,sandbox):
                     elif key=="a": state="achievements"
                     elif key=="l": state="records"
                     elif key in ("\r","\n"," "):
-                        start_new_game(replay=False)
+                        if menu_entry=="demo":
+                            demo_session=DemoSession()
+                            state="demo"
+                        else:
+                            start_new_game(replay=False)
                         break
                 elif state=="tutorial":
                     action=tutorial.handle_key(key)
@@ -210,6 +262,7 @@ def play(args,sandbox):
                         save_profile(profile)
                         tutorial=None
                         if action=="start_arcade":
+                            menu_entry="arcade"
                             mode="arcade"
                             ruleset="standard"
                             start_new_game(replay=False)
@@ -223,6 +276,7 @@ def play(args,sandbox):
                         save_profile(profile)
                         ops_practice=None
                         if action=="start_operations":
+                            menu_entry="arcade"
                             mode="arcade"
                             ruleset="operations"
                             start_new_game(replay=False)
@@ -259,9 +313,6 @@ def play(args,sandbox):
                         break
                     elif key=="?":
                         state="gamehelp"
-                        break
-                    elif key=="x" and g.mode=="survival":
-                        if g.end_survival(): finalize()
                         break
                     elif key=="\x1b" and opened_id is not None:
                         close_live_payment()
@@ -382,7 +433,9 @@ def play(args,sandbox):
                     if key in ("\r","\n"):
                         if g.mode=="career" and g.won and not demo: stage=min(profile["career_unlocked"],g.stage+1)
                         state="menu"
-            if state=="menu": lines=ui.menu(mode,diff,stage,profile,day,theme,color,display_mode,ruleset=ruleset,rows=size.lines,cols=size.columns)
+            if state=="menu": lines=ui.menu(menu_entry,diff,stage,profile,day,theme,color,display_mode,ruleset=ruleset,rows=size.lines,cols=size.columns)
+            elif state=="demo" and demo_session is not None:
+                lines=ui.demo_screen(demo_session,theme,color,rows=size.lines,cols=size.columns,display_mode=display_mode,unicode_ok=unicode_ok)
             elif state=="tutorial": lines=ui.tutorial_screen(tutorial.snapshot(),theme,color,cols=size.columns,rows=size.lines)
             elif state=="ops_practice": lines=ui.operations_practice_screen(ops_practice.snapshot(),theme,color,cols=size.columns,rows=size.lines)
             elif state=="help": lines=ui.help_screen(theme,color,in_shift=False)
@@ -419,18 +472,38 @@ def play(args,sandbox):
 def main(argv=None):
     parser=argparse.ArgumentParser(description="Payment Rush - fictional payment operations arcade.")
     parser.add_argument("--version",action="version",version=__version__)
-    parser.add_argument("--mode",choices=MODES,default="arcade")
-    parser.add_argument("--ruleset",choices=RULESETS,default="standard",help="Ruleset: standard or operations (Arcade only).")
-    parser.add_argument("--difficulty",choices=DIFFICULTIES,default="normal")
-    parser.add_argument("--stage",type=int,choices=range(1,len(MISSIONS)+1),default=1)
+    parser.add_argument("--mode",choices=PLAYABLE_MODES,default=None,help="Game mode: arcade, career, or sandbox.")
+    parser.add_argument("--ruleset",choices=RULESETS,default=None,help="Ruleset: standard or operations (Arcade only).")
+    parser.add_argument("--difficulty",choices=DIFFICULTIES,default=None)
+    parser.add_argument("--stage",type=int,choices=range(1,len(MISSIONS)+1),default=None)
     parser.add_argument("--seed",type=int,help="Repeat a deterministic payment sequence.")
     parser.add_argument("--theme",choices=ui.THEMES)
     parser.add_argument("--display",choices=ui.DISPLAY_MODES,help="Terminal layout: auto, classic, or enhanced.")
     parser.add_argument("--no-color",action="store_true")
     parser.add_argument("--scenario",help="Local JSON scenario; only affects Sandbox.")
-    parser.add_argument("--demo",action="store_true",help="Watch automatic routing (no scores saved).")
+    parser.add_argument("--demo",action="store_true",help="Watch automatic routing for a playable mode (no scores saved).")
     parser.add_argument("--headless-demo",action="store_true",help="Run a fast simulation and print JSON.")
+    parser.add_argument("--showcase",action="store_true",help="Launch the curated 90-second Watch Demo showcase (no scores saved).")
     args=parser.parse_args(argv)
+    if args.showcase:
+        conflicts=[
+            flag for flag,present in (
+                ("--mode",args.mode is not None),
+                ("--ruleset",args.ruleset is not None),
+                ("--difficulty",args.difficulty is not None),
+                ("--stage",args.stage is not None),
+                ("--seed",args.seed is not None),
+                ("--scenario",args.scenario is not None),
+                ("--demo",args.demo),
+                ("--headless-demo",args.headless_demo),
+            ) if present
+        ]
+        if conflicts:
+            parser.error(f"--showcase cannot be combined with {', '.join(conflicts)}.")
+    args.mode=args.mode or "arcade"
+    args.ruleset=args.ruleset or "standard"
+    args.difficulty=args.difficulty or "normal"
+    args.stage=args.stage if args.stage is not None else 1
     try:
         if args.ruleset=="operations" and args.mode!="arcade":
             raise ValueError("Operations ruleset is only available in Arcade mode.")

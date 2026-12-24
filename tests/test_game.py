@@ -215,8 +215,8 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(a.queue,b.queue)
         self.assertEqual(a.log,b.log)
 
-    def test_daily_random_stream_independent_of_actions_and_overflow(self):
-        a,b=Game("daily",seed=991),Game("daily",seed=991)
+    def test_random_stream_independent_of_actions_and_overflow(self):
+        a,b=Game("arcade",seed=991),Game("arcade",seed=991)
         for _ in range(300):
             a.auto_action();a.advance(.1);b.advance(.1)
             if b.over: break
@@ -238,20 +238,10 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(g.tick,0)
         self.assertFalse(g.upgrade(0))
 
-    def test_survival_end(self):
-        g=self.game(mode="survival")
-        self.assertTrue(g.end_survival())
-        self.assertTrue(g.over)
-        self.assertFalse(g.won)
-        self.assertFalse(g.end_survival())
-
-    def test_daily_same_seed_fixed_difficulty(self):
-        day="2026-12-22"
-        a=make_game("daily","hard",1,7,{},day)
-        b=make_game("daily","easy",1,999,{},day)
-        self.assertEqual(a.seed,b.seed)
-        self.assertEqual(a.difficulty,"normal")
-        self.assertNotEqual(daily_seed(day),daily_seed("2026-12-23"))
+    def test_retired_modes_rejected_by_engine(self):
+        for retired in ("survival", "incident", "daily", "demo"):
+            with self.assertRaises(ValueError):
+                Game(mode=retired)
 
     def test_all_modes_and_seeds_autoplay(self):
         for mode in MODES:
@@ -407,15 +397,17 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(record_run(p,g),[])
         self.assertEqual(p,fresh())
 
-    def test_daily_record(self):
-        p=fresh();g=Game("daily",seed=3)
-        g.tick=g.duration;g.score=800
-        record_run(p,g,"2026-12-22")
+    def test_legacy_daily_record_preserved(self):
+        from payment_rush.storage import validate_profile
+        raw={"best":{"daily:normal":800},"daily":{"2026-12-22":800},"achievements":["daily"],
+             "history":[{"timestamp":"2026-12-22T12:00:00Z","mode":"daily","difficulty":"normal","stage":1,"score":800,"accuracy":100.0,"availability":100.0,"best_combo":10,"duration_seconds":90.0,"grade":"A","won":True,"seed":3}]}
+        p=validate_profile(raw)
         self.assertEqual(p["daily"]["2026-12-22"],800)
-        self.assertIn("daily",p["achievements"])
+        self.assertEqual(p["best"]["daily:normal"],800)
+        self.assertIn("daily",p["legacy_achievements"])
+        self.assertNotIn("daily",p["achievements"])
         self.assertEqual(len(p["history"]),1)
         self.assertEqual(p["history"][0]["mode"],"daily")
-        self.assertEqual(p["history"][0]["score"],800)
 
     def test_history_validation_migration_and_limit(self):
         from payment_rush.storage import validate_profile, HISTORY_LIMIT
@@ -427,8 +419,8 @@ class ProfileTests(unittest.TestCase):
         # Invalid history entries are ignored, valid ones retained and bounded.
         p=fresh()
         for i in range(HISTORY_LIMIT+5):
-            g=Game("survival",seed=i)
-            g.ended=True; g.score=100+i
+            g=Game("arcade",seed=i)
+            g.tick=g.duration; g.score=100+i
             record_run(p,g,timestamp=f"2026-12-22T12:{i%60:02d}:00Z")
         self.assertEqual(len(p["history"]),HISTORY_LIMIT)
         self.assertEqual(p["history"][0]["score"],100+HISTORY_LIMIT+4)
@@ -438,31 +430,44 @@ class ProfileTests(unittest.TestCase):
     def test_all_ten_achievements_dynamic_engine_thresholds(self):
         from payment_rush.storage import ACHIEVEMENTS, achievement_progress
         p=fresh()
-        # 1. Just below thresholds -> nothing unlocks
-        g=Game("survival",seed=1)
-        g.tick=1799; g.best_combo=19; g.reviewed=12; g.rejected=12
-        g.failovers=4; g.retries=4; g.upgrades=[2,1,0,0]; g.ended=True
+        # 1. Failed run just below thresholds -> nothing unlocks
+        g=Game("arcade",seed=1)
+        g.health=0; g.best_combo=19; g.reviewed=12; g.rejected=12
+        g.failovers=4; g.retries=4; g.upgrades=[2,1,0,0]; g.recovered=4
         self.assertEqual(record_run(p,g),[])
         prog=achievement_progress(p)
         self.assertEqual(prog["fraud"],{"current":24,"target":25})
         self.assertEqual(prog["firefighter"],{"current":4,"target":5})
         self.assertEqual(prog["safe_retry"],{"current":4,"target":5})
         self.assertEqual(prog["cto"],{"current":0,"target":8})
+        self.assertEqual(prog["crisis_manager"],{"current":0,"target":3})
+        self.assertEqual(prog["reliable_operator"],{"current":0,"target":5})
 
-        # 2. Crossing survival, combo, fraud, firefighter, safe_retry, architect
-        g2=Game("survival",seed=2)
-        g2.tick=1800; g2.best_combo=20; g2.reviewed=1; g2.failovers=1; g2.retries=1
-        g2.upgrades=[2,2,0,0]; g2.ended=True
+        # 2. Winning Arcade with 2 incidents -> first_shift, perfect, combo, fraud, firefighter, safe_retry, architect
+        g2=Game("arcade",seed=2)
+        g2.tick=g2.duration; g2.best_combo=20; g2.reviewed=1; g2.failovers=1; g2.retries=1
+        g2.upgrades=[2,2,0,0]; g2.recovered=2
         unlocked=record_run(p,g2)
-        self.assertSetEqual(set(unlocked),{"survivor","combo","fraud","firefighter","safe_retry","architect"})
+        self.assertSetEqual(set(unlocked),{"first_shift","perfect","combo","fraud","firefighter","safe_retry","architect"})
+        self.assertEqual(achievement_progress(p)["crisis_manager"],{"current":2,"target":3})
+        self.assertEqual(achievement_progress(p)["reliable_operator"],{"current":1,"target":5})
 
-        # 3. Timed daily with zero errors -> first_shift, perfect, daily
-        g3=Game("daily",seed=3)
-        g3.tick=g3.duration; g3.wrong=0; g3.missed=0
-        unlocked3=record_run(p,g3,"2026-12-22")
-        self.assertSetEqual(set(unlocked3),{"first_shift","perfect","daily"})
+        # 3. Winning Arcade with 3 incidents -> crisis_manager
+        g3=Game("arcade","hard",seed=3)
+        g3.tick=g3.duration; g3.recovered=3
+        self.assertEqual(record_run(p,g3),["crisis_manager"])
 
-        # 4. Complete all 8 career stages -> cto
+        # 4. Three more Arcade wins -> total 5 -> reliable_operator
+        for i in range(3):
+            ga=Game("arcade","easy" if i==0 else "normal",seed=10+i)
+            ga.tick=ga.duration
+            res=record_run(p,ga)
+            if i<2:
+                self.assertEqual(res,[])
+            else:
+                self.assertEqual(res,["reliable_operator"])
+
+        # 5. Complete all 8 career stages -> cto
         for stage in range(1,9):
             gc=Game("career",seed=stage,stage=stage)
             gc.tick=gc.duration
@@ -474,6 +479,8 @@ class ProfileTests(unittest.TestCase):
 
         self.assertSetEqual(set(p["achievements"]),set(ACHIEVEMENTS))
         self.assertEqual(achievement_progress(p)["cto"],{"current":8,"target":8})
+        self.assertEqual(achievement_progress(p)["crisis_manager"],{"current":3,"target":3})
+        self.assertEqual(achievement_progress(p)["reliable_operator"],{"current":5,"target":5})
 
     def test_scenario_validation(self):
         with tempfile.TemporaryDirectory() as d:
@@ -491,7 +498,8 @@ class UITests(unittest.TestCase):
             for i in range(15):g.spawn()
             g.selection=13
             p=fresh()
-            screens=[ui.menu("incident","hard",8,p,"2026-12-22",theme,True),ui.game_screen(g,False,theme,True),
+            screens=[ui.menu("arcade","hard",8,p,"2026-12-22",theme,True),ui.menu("demo","hard",8,p,"2026-12-22",theme,True),
+                     ui.game_screen(g,False,theme,True),
                      ui.game_screen(g,True,theme,True),ui.help_screen(theme,True),ui.upgrades(g,theme,True),
                      ui.audit(g,theme,True),ui.achievements(p,theme,True),ui.records(p,theme,True),
                      ui.results(g,[],"Profile saved",theme,True)]
@@ -508,7 +516,7 @@ class UITests(unittest.TestCase):
 
         # Compact 78x25 (and Classic display override on larger terminal)
         for display_mode,rows,cols in (("auto",25,78),("enhanced",25,78),("classic",35,120)):
-            for mode in ("arcade","daily","career"):
+            for mode in ("arcade","career","sandbox","demo"):
                 for stage in range(1,9):
                     raw=ui.menu(mode,"hard",stage,p,"2026-12-24","matrix",True,
                                 display_mode=display_mode,ruleset="operations" if mode=="arcade" else "standard",
@@ -516,17 +524,26 @@ class UITests(unittest.TestCase):
                     plain_lines=[ui.plain(ln) for ln in raw]
                     self.assertLessEqual(len(plain_lines),ui.MIN_ROWS)
                     self.assertLess(max(map(len,plain_lines)),ui.MIN_COLS)
+                    self.assertIn("  GAME MODES",plain_lines)
                     idx_settings=plain_lines.index("  GAME SETTINGS")
                     idx_disclaimer=plain_lines.index("  DISCLAIMER")
                     self.assertEqual(plain_lines[idx_settings-2:idx_settings],[sep,sep])
                     self.assertEqual(plain_lines[idx_disclaimer-2:idx_disclaimer],[sep,sep])
                     self.assertIn("  All payments are fictional. No connection to banking systems.",plain_lines)
                     self.assertIn("  DEVELOPED BY: Denis Malendra",plain_lines)
-                    # Controls on left, descriptions on right, and A/T/V on same row with values
                     settings_block="\n".join(plain_lines[idx_settings:idx_disclaimer])
-                    self.assertIn("  [D]     Difficulty:",settings_block)
-                    self.assertIn("  [O]     Ruleset:",settings_block)
-                    self.assertIn("  [J/K]   Career:",settings_block)
+                    if mode=="demo":
+                        self.assertNotIn("Difficulty:",settings_block)
+                        self.assertIn("[ENTER] Watch Demo",settings_block)
+                    else:
+                        self.assertIn("  [D]     Difficulty:",settings_block)
+                        if mode=="sandbox":
+                            self.assertIn("Sandbox: Scores are not saved",settings_block)
+                        else:
+                            self.assertIn("  [O]     Ruleset:",settings_block)
+                        self.assertIn("[ENTER] Start shift",settings_block)
+                    self.assertIn("Career:",settings_block)
+                    self.assertIn("[J/K] Select unlocked mission",settings_block)
                     self.assertIn(f"  [A]     Achievements: 2/{len(ACHIEVEMENTS)}   [T] Theme: matrix   [V] Display: {display_mode.upper()}",settings_block)
 
         # Spacious >= 30 rows (auto/enhanced) adds extra breathing room and per-row A/T/V
@@ -608,18 +625,19 @@ class UITests(unittest.TestCase):
         rows=[tuple(cell.strip() for cell in line.split("|")[1:-1])
               for line in lines if line.startswith("|")]
         self.assertEqual(rows,[("MODE / DIFFICULTY / MISSION","BEST SCORE"),
-                               ("ARCADE / NORMAL","10,718"),("CAREER / NORMAL / 8","9,500"),
-                               ("SURVIVAL / HARD","5,122")])
+                               ("ARCADE / NORMAL","10,718"),("CAREER / NORMAL / 8","9,500")])
+        joined="\n".join(lines)
+        self.assertIn("LEGACY (read-only)",joined)
+        self.assertIn("SURVIVAL / HARD",joined)
         p["best"].update({f"career:{diff}:{stage}":stage for diff in DIFFICULTIES for stage in range(1,9)})
         lines=[ui.plain(line) for line in ui.records(p,"classic",True)]
-        self.assertEqual(sum(line.startswith("|") for line in lines),16)
         self.assertLessEqual(len(lines),ui.MIN_ROWS)
         self.assertLess(max(map(len,lines)),ui.MIN_COLS)
         self.assertIn("[ENTER] Return to menu",lines[-1])
 
 
     def test_game_clock_for_timed_and_endless_modes(self):
-        for mode, seconds in (("arcade",90),("career",60),("incident",90),("daily",90)):
+        for mode, seconds in (("arcade",90),("career",60)):
             g=Game(mode,seed=1)
             self.assertIn(f"TIME LEFT {seconds//60:02d}:{seconds%60:02d}",
                           ui.game_screen(g,False,"classic",False)[0])
@@ -628,14 +646,13 @@ class UITests(unittest.TestCase):
                           ui.game_screen(g,True,"classic",False)[0])
             g.tick=g.duration
             self.assertIn("TIME LEFT 00:00",ui.game_screen(g,False,"classic",False)[0])
-        for mode in ("survival","sandbox"):
-            g=Game(mode,seed=1)
-            g.tick=653
-            self.assertIsNone(g.remaining)
-            self.assertIn("ELAPSED 01:05",ui.game_screen(g,False,"classic",False)[0])
+        g=Game("sandbox",seed=1)
+        g.tick=653
+        self.assertIsNone(g.remaining)
+        self.assertIn("ELAPSED 01:05",ui.game_screen(g,False,"classic",False)[0])
 
     def test_game_controls_vertical_and_responsive_queue(self):
-        g=Game("survival",seed=1)
+        g=Game("sandbox",seed=1)
         g.budget=9999
         g.upgrade(1)
         g.upgrade(1)
@@ -655,7 +672,7 @@ class UITests(unittest.TestCase):
                         self.assertTrue(controls[i].lstrip().startswith(f"[{key}]"))
                     for i,key in enumerate("CRFUAP?Q",1):
                         self.assertTrue(controls[i][38:].lstrip().startswith(f"[{key}]"))
-                    self.assertIn("[X] Finish demo" if demo else "[X] Finish and save",controls[7])
+                    self.assertNotIn("[X] Finish",controls[7])
                     self.assertTrue(any(line.lstrip().startswith(">") and
                                         g.selected.reference in line for line in lines))
                     visible=min(6,height-22)
@@ -695,21 +712,15 @@ class ApplicationResultsTests(unittest.TestCase):
     def test_quit_shows_unsaved_scoreboard_then_menu(self):
         frames,profile,saves=self.run_application([], [["\r"],["q"],["\r"],["q"]])
         self.assertIn("Score not recorded",self.assert_scoreboard(frames))
-        self.assertIn("SELECT MODE",frames[-1])
+        self.assertIn("GAME MODES",frames[-1])
         self.assertEqual(profile["best"],{})
         self.assertEqual(saves,0)
 
-    def test_survival_finish_shows_and_saves_scoreboard(self):
+    def test_arcade_demo_finish_shows_scoreboard_without_save(self):
+        g=Game(seed=1)
+        g.tick=g.duration
         frames,profile,saves=self.run_application(
-            ["--mode","survival"], [["\r"],["x"],["q"]])
-        self.assertIn("Local profile saved",self.assert_scoreboard(frames))
-        self.assertIn("survival:normal",profile["best"])
-        self.assertEqual(saves,1)
-
-    def test_survival_demo_finish_shows_scoreboard_without_save(self):
-        frames,profile,saves=self.run_application(
-            ["--mode","survival","--demo"], [[],["x"],["q"]])
-        self.assertIn("ELAPSED",frames[0])
+            ["--mode","arcade","--demo"], [[],["q"]],g)
         self.assertIn("Practice/demo: scores not recorded",self.assert_scoreboard(frames))
         self.assertEqual(profile["best"],{})
         self.assertEqual(saves,0)

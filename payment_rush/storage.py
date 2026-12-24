@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
-from .engine import MODES, DIFFICULTIES
+from .engine import ALL_RECORD_MODES, DIFFICULTIES, HISTORICAL_MODES, PLAYABLE_MODES
 from .payment_details import RULESETS
 
 ACHIEVEMENTS = {
@@ -16,10 +16,23 @@ ACHIEVEMENTS = {
     "safe_retry": ("Exactly Once", "Safely retry 5 confirmed unsettled payments."),
     "architect": ("Architect", "Purchase 4 upgrades in one finished run."),
     "cto": ("CTO", "Complete all eight career missions."),
+    "crisis_manager": ("Crisis Manager", "Win a shift in which at least three incidents end."),
+    "reliable_operator": ("Reliable Operator", "Win five Standard Arcade shifts."),
+}
+LEGACY_ACHIEVEMENTS = {
     "survivor": ("Survivor", "Survive at least 3 minutes in survival mode."),
     "daily": ("Daily Operator", "Complete a daily challenge."),
 }
-COUNTERS = ("runs", "correct", "risk", "failovers", "retries", "incidents")
+COUNTERS = (
+    "runs",
+    "correct",
+    "risk",
+    "failovers",
+    "retries",
+    "incidents",
+    "best_incidents_won",
+    "arcade_wins",
+)
 HISTORY_LIMIT = 50
 VALID_GRADES = ("S", "A", "B", "C", "D")
 VALID_THEMES = ("classic", "matrix", "amber", "ice", "navy")
@@ -35,6 +48,16 @@ def data_dir():
     return Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local/share")) / "payment-rush"
 
 
+def is_legacy_record_key(key):
+    """Return True if a personal-best key belongs to a retired historical mode."""
+    return isinstance(key, str) and key.split(":")[0] in HISTORICAL_MODES
+
+
+def is_legacy_mode(mode):
+    """Return True if a mode ID belongs to a retired historical mode."""
+    return mode in HISTORICAL_MODES
+
+
 def fresh():
     return {
         "best": {},
@@ -42,6 +65,7 @@ def fresh():
         "career_completed": [],
         "daily": {},
         "achievements": [],
+        "legacy_achievements": [],
         "stats": {key: 0 for key in COUNTERS},
         "theme": "classic",
         "history": [],
@@ -78,7 +102,7 @@ def _validate_history_entry(entry):
         return None
     mode = entry.get("mode")
     diff = entry.get("difficulty")
-    if mode not in MODES or diff not in DIFFICULTIES:
+    if mode not in ALL_RECORD_MODES or diff not in DIFFICULTIES:
         return None
     ts = entry.get("timestamp")
     if not isinstance(ts, str) or not (10 <= len(ts) <= 32):
@@ -116,7 +140,7 @@ def validate_profile(raw, legacy_scores=None):
     best = raw.get("best")
     if isinstance(best, dict):
         for k, v in best.items():
-            if isinstance(k, str) and k.split(":")[0] in MODES and len(k) < 80:
+            if isinstance(k, str) and k.split(":")[0] in ALL_RECORD_MODES and len(k) < 80:
                 p["best"][k] = max(p["best"].get(k, 0), _num(v))
     career = raw.get("career_completed", [])
     if isinstance(career, list):
@@ -128,9 +152,21 @@ def validate_profile(raw, legacy_scores=None):
     daily = raw.get("daily")
     if isinstance(daily, dict):
         p["daily"] = {k: _num(v) for k, v in sorted(daily.items())[-90:] if isinstance(k, str) and len(k) == 10}
-    achievements = raw.get("achievements", [])
-    if isinstance(achievements, list):
-        p["achievements"] = [k for k in ACHIEVEMENTS if k in achievements]
+    raw_achievements = raw.get("achievements", [])
+    raw_legacy = raw.get("legacy_achievements", [])
+    legacy_found = set()
+    if isinstance(raw_achievements, list):
+        for item in raw_achievements:
+            if isinstance(item, str) and item in LEGACY_ACHIEVEMENTS:
+                legacy_found.add(item)
+    if isinstance(raw_legacy, list):
+        for item in raw_legacy:
+            if isinstance(item, str) and item in LEGACY_ACHIEVEMENTS:
+                legacy_found.add(item)
+    p["legacy_achievements"] = [k for k in LEGACY_ACHIEVEMENTS if k in legacy_found]
+    if isinstance(raw_achievements, list):
+        active_found = {item for item in raw_achievements if isinstance(item, str) and item in ACHIEVEMENTS}
+        p["achievements"] = [k for k in ACHIEVEMENTS if k in active_found]
     stats = raw.get("stats")
     if isinstance(stats, dict):
         p["stats"] = {k: _num(stats.get(k)) for k in COUNTERS}
@@ -179,15 +215,13 @@ def save_profile(profile, directory=None):
 
 
 def record_run(profile, g, day=None, timestamp=None):
-    """Call once for a completed/failed run; do not record demos/sandbox."""
-    if g.mode == "sandbox" or not g.over:
+    """Call once for a completed/failed run; do not record demos/sandbox/retired modes."""
+    if g.mode not in PLAYABLE_MODES or g.mode == "sandbox" or not g.over:
         return []
     ruleset = getattr(g, "ruleset", "standard")
     if ruleset not in RULESETS:
         ruleset = "standard"
     key = best_record_key(g.mode, g.difficulty, g.stage, ruleset)
-    if g.mode == "daily" and day and ruleset == "standard":
-        profile["daily"][day] = max(g.score, profile["daily"].get(day, 0))
     profile["best"][key] = max(g.score, profile["best"].get(key, 0))
 
     report = g.shift_report()
@@ -227,7 +261,11 @@ def record_run(profile, g, day=None, timestamp=None):
         "retries": g.retries,
         "incidents": g.recovered,
     }.items():
-        stats[k] += v
+        stats[k] = stats.get(k, 0) + v
+    if g.mode in ("arcade", "career") and g.won:
+        stats["best_incidents_won"] = max(stats.get("best_incidents_won", 0), g.recovered)
+    if g.mode == "arcade" and g.won:
+        stats["arcade_wins"] = stats.get("arcade_wins", 0) + 1
 
     checks = {
         "first_shift": g.won,
@@ -238,8 +276,8 @@ def record_run(profile, g, day=None, timestamp=None):
         "safe_retry": stats["retries"] >= 5,
         "architect": sum(g.upgrades) >= 4,
         "cto": len(set(profile["career_completed"])) == 8,
-        "survivor": g.mode == "survival" and g.tick >= 1800,
-        "daily": g.mode == "daily" and g.won,
+        "crisis_manager": g.mode in ("arcade", "career") and g.won and g.recovered >= 3,
+        "reliable_operator": stats.get("arcade_wins", 0) >= 5,
     }
     new = [k for k, yes in checks.items() if yes and k not in profile["achievements"]]
     profile["achievements"].extend(new)
@@ -256,6 +294,8 @@ def achievement_progress(profile):
         "firefighter": (stats.get("failovers", 0), 5),
         "safe_retry": (stats.get("retries", 0), 5),
         "cto": (career_done, 8),
+        "crisis_manager": (stats.get("best_incidents_won", 0), 3),
+        "reliable_operator": (stats.get("arcade_wins", 0), 5),
     }
     out = {}
     for key in ACHIEVEMENTS:

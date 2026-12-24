@@ -20,7 +20,7 @@ class TerminalLayoutAndWidthTests(unittest.TestCase):
     """T01 & T02: Terminal breakpoints, cell-width safety, Unicode fallback, and resize pause preservation."""
 
     def test_t01_terminal_dimension_matrix_and_budgets(self):
-        g = Game("survival", seed=7)
+        g = Game("sandbox", seed=7)
         g.budget = 9999
         g.upgrade(1)
         g.upgrade(1)
@@ -37,7 +37,7 @@ class TerminalLayoutAndWidthTests(unittest.TestCase):
             self.assertLessEqual(max(ui.cell_width(ln) for ln in lines), cols - 1, (cols, rows))
             joined = "\n".join(ui.plain(ln) for ln in lines)
             self.assertIn("Repeat 4 > Risk 3 > Urgent 1 > Else 2", joined)
-            for key in ("[1]", "[2]", "[3]", "[4]", "[C]", "[R]", "[F]", "[P]", "[Q]", "[X]"):
+            for key in ("[1]", "[2]", "[3]", "[4]", "[C]", "[R]", "[F]", "[P]", "[Q]"):
                 self.assertIn(key, joined)
 
         # At least 100x30: enhanced layout with 6-cell deadline bars and 30-line budget

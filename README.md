@@ -41,9 +41,9 @@ Actual compact 78×25 terminal capture during a gateway outage and critical `UNK
 | Play online | Play in terminal |
 |---|---|
 | [Open browser game](https://denis-malendra.github.io/payment-rush/#online) | [PowerShell launcher](https://denis-malendra.github.io/payment-rush/#terminal) or [GitHub Releases](https://github.com/denis-malendra/payment-rush/releases) |
-| Payment Rush 2.3 Command Center: Payment details & investigation, opt-in Operations ruleset for Arcade, guided practice exercises, responsive desktop/tablet/mobile command center, live SVG network, SLA bars, audio, plus Classic ASCII toggle. | Original standalone Python terminal game with Auto / Classic / Enhanced display modes, dedicated Payment Details screen, Operations ruleset (`--ruleset operations`), and ASCII/no-color fallback. |
+| Payment Rush 2.4 Command Center: Three playable modes (Arcade, Career, Sandbox) plus one-click 90-second Watch Demo, Payment Details & Operations ruleset, guided practice, responsive desktop/tablet/mobile command center, live SVG network, SLA bars, audio, and Classic ASCII toggle. | Original standalone Python terminal game with Watch Demo (`--showcase`), Auto / Classic / Enhanced display modes, single-screen Payment Details, Operations ruleset (`--ruleset operations`), and ASCII/no-color fallback. |
 
-The browser and PowerShell links become available after GitHub Pages is enabled and deployed. Online play runs the **same Python simulation** via Pyodide in the browser, with all six game modes and local per-browser records, run history (last 50 finished shifts), achievements, theme, and career progress saved via `localStorage` on your device. There is no game server, login, or score upload. The web page includes Google Analytics 4 (`G-KRE1CCJ53E`) to measure basic page visits and `game_started` events (`game_mode` and `difficulty`). You can pause local browser saving or clear all saved browser data anytime from the toolbar or Records & History screen. The browser fetches the game and pinned Python runtime assets (the runtime from jsDelivr) and may cache these like any website.
+The browser and PowerShell links become available after GitHub Pages is enabled and deployed. Online play runs the **same Python simulation** via Pyodide in the browser, with three playable modes (Arcade, Career, Sandbox), a one-click 90-second Watch Demo, and local per-browser records, run history (last 50 finished shifts), achievements, theme, and career progress saved via `localStorage` on your device. There is no game server, login, or score upload. The web page includes Google Analytics 4 (`G-KRE1CCJ53E`) to measure basic page visits and playable `game_started` events (`game_mode` and `difficulty`; Watch Demo does not emit game-start events or save data). You can pause local browser saving or clear all saved browser data anytime from the toolbar or Records & History screen. The browser fetches the game and pinned Python runtime assets (the runtime from jsDelivr) and may cache these like any website.
 
 The PowerShell launcher downloads the same portable game and verifies its SHA-256 against the deployed checksum before running it. It cleans up the temporary package afterward; the original terminal game still retains its usual local profile. No remote scripts are piped into PowerShell.
 
@@ -139,25 +139,26 @@ A correct action sends a payment through an animated processing lane. The paymen
 | P | Pause/resume |
 | ? | In-shift guide |
 | M | Toggle synthesized sound effects (browser edition) |
-| X | End a Survival run and record your score (demo displays results only) |
 | Q | End a shift early and show unsaved results; exit from menu/results |
 
 **Never retry an UNKNOWN payment.** Once its status check finishes, a settled payment completes without a repeat submission; an unsettled payment moves to RETRY and uses the same reference. This simplified game mechanic teaches the idea of idempotency, not a real payment retry policy.
 
-## Six modes
+## Game modes and Watch Demo
 
-| Mode | Goal |
-|---|---|
-| Arcade | 90 seconds of increasing traffic and incidents |
-| Career | Eight 60-second missions; complete one to unlock the next |
-| Survival | Endless escalating pressure; end with X or exhaust integrity |
-| Incident Commander | More frequent and unpredictable incidents |
-| Daily Challenge | UTC-day seed, fixed normal difficulty, local daily best |
-| Sandbox | Unlimited practice; no integrity losses, no recorded scores |
+| Key | Option | Goal |
+|---|---|---|
+| 1 | Arcade | Route payments and handle incidents in 90 seconds |
+| 2 | Career | Complete eight 60-second missions from Junior Operator to CTO |
+| 3 | Sandbox | Practice without a time limit or integrity loss; scores are not saved |
+| 4 | Watch Demo | Watch a deterministic 90-second automated shift with captions (no input required, no progress saved) |
 
-Timed modes display a decreasing MM:SS countdown. Survival and Sandbox remain endless and display elapsed time. The clock stops while paused or in the shop, audit log, or guide. Every completed or manually ended run displays a score table; demos and Sandbox never save records, and Q abandons a shift without saving.
+Arcade and Career display a decreasing MM:SS countdown. Sandbox remains endless and displays elapsed time. The clock stops while paused or in the shop, audit log, or guide. Every completed or manually ended shift displays a score table; demos and Sandbox never save records, and Q abandons a shift without saving.
 
-In Career, use J/K to choose an unlocked mission. Press D to cycle difficulty (Daily Challenge is always normal). Three difficulty choices adjust arrivals, deadlines, and integrity. Press T to switch palette (Classic, Navy, Matrix, Amber, Ice) and V in the terminal menu to cycle Display mode (Auto, Classic, Enhanced). Press G for Learn to play, A for achievements, or L for personal records from the main menu.
+In Watch Demo, press **P** or **Space** to pause/resume, **R** to restart, **Enter** to start a fresh Arcade shift with your pre-demo settings, **2** on completion to start your selected Career mission, or **Esc / Q** to return to the menu.
+
+In Career, use **J/K** (or the Previous/Next arrows on the Career card) to choose an unlocked mission. Press **D** to cycle difficulty and **O** on Arcade to switch between Standard play and Operations. Press **T** to switch palette (Classic, Navy, Matrix, Amber, Ice) and **V** in the terminal menu to cycle Display mode (Auto, Classic, Enhanced). Press **G** for Learn to play, **I** for Operations practice, **A** for achievements, or **L** for personal records.
+
+Survival, standalone Incident Commander, and Daily Challenge are retired from new play (Career mission 6 remains Incident Commander). Previous records and history from retired modes remain readable under **Legacy** in Records, and earned Survivor and Daily Operator badges appear separately under **Legacy achievements**. Active achievements remain 10 total, replacing Survivor and Daily Operator with **Crisis Manager** (win a shift in which at least three incidents end) and **Reliable Operator** (win five Standard Arcade shifts).
 
 ### Career progression
 
@@ -196,8 +197,9 @@ Actions are simulated locally. No real credentials, payment data, banking connec
 ## CLI and custom challenges
 
 ```sh
+python -m payment_rush --showcase
 python -m payment_rush --mode arcade --ruleset operations
-python -m payment_rush --mode incident --difficulty hard
+python -m payment_rush --mode career --stage 6 --difficulty hard
 python -m payment_rush --demo --seed 42
 python -m payment_rush --headless-demo --mode career --stage 8 --seed 42
 python -m payment_rush --headless-demo --ruleset operations --seed 42
@@ -207,7 +209,12 @@ python -m payment_rush --mode sandbox --scenario scenarios/incident-drill.json
 python -m payment_rush --version
 ```
 
-`--demo` is visual autoplay and does not record scores. `--headless-demo` is a fast non-interactive JSON smoke run; Survival/Sandbox previews stop after 90 virtual seconds. `--seed` repeats the deterministic sequence (Daily ignores it). Arrival/event RNGs are separate from payment status outcomes. Decisions still change the state of a run.
+Two autoplay options are available:
+- `--showcase`: launches the curated 90-second **Watch Demo** directly (the same deterministic showcase as menu option 4; cannot be combined with explicit game setup flags, `--demo`, or `--headless-demo`, while allowing `--theme`, `--display`, and `--no-color`).
+- `--demo`: visual autoplay for any retained playable mode (`arcade`, `career`, `sandbox`) with optional `--seed`, `--stage`, `--difficulty`, `--ruleset`, or `--scenario`; does not record scores.
+- `--headless-demo`: fast non-interactive JSON smoke run for retained playable modes; Sandbox previews stop after 90 virtual seconds. `--seed` repeats the deterministic sequence. Arrival/event RNGs are separate from payment status outcomes. Decisions still change the state of a run.
+
+Passing a retired `--mode` value (`survival`, `incident`, `daily`) exits with code `2` and lists the three supported playable modes (`arcade`, `career`, `sandbox`).
 
 Custom scenario JSON (Sandbox only):
 

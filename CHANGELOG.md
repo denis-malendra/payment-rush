@@ -1,6 +1,22 @@
 # Changelog
 
-## Unreleased — Payment Rush 2.4 (Single-Screen Payment Details)
+## Unreleased — Payment Rush 2.4 (Game Modes, Watch Demo & Single-Screen Details)
+
+> Choose Arcade, Career or Sandbox, or watch a 90-second automated shift. Your Career progress and previous records carry over. Earned Survivor and Daily Operator badges appear under Legacy achievements.
+
+### Game Modes, Career Navigation & Legacy Compatibility
+- Focused the menu under **GAME MODES** on three playable modes (**1 Arcade**, **2 Career**, **3 Sandbox**) and one viewing option (**4 Watch Demo**), retiring Survival, standalone Incident Commander, and Daily Challenge from new play while keeping incident simulation, Career mission 6 (Incident Commander), Operations ruleset, guided tutorial (`G`), Operations practice (`I`), and both browser presentations.
+- Placed Career mission selection directly on the Career card with Previous/Next buttons outside the card's main button (`K`/`J` semantics, selecting Career without starting, clamped to `1..career_unlocked` capped at 8).
+- Separated menu selection from last playable configuration so selecting or watching Demo hides irrelevant settings, ignores `D`/`O`, preserves Arcade Operations/Career/difficulty settings, and focuses Watch Demo on return; added Enter key-release guarding and focused native-button precedence.
+- Replaced active `survivor` and `daily` achievements with **Crisis Manager** (win a Standard Arcade or Career shift in which at least three incidents end; tracks `stats.best_incidents_won` capped at 3) and **Reliable Operator** (win five Standard Arcade shifts; tracks `stats.arcade_wins` capped at 5).
+- Added idempotent profile migration preserving earned `Survivor` and `Daily Operator` badges under **Legacy achievements** (excluded from the 10-badge active denominator) and keeping retired `survival`, `incident`, and `daily` bests, daily records, and run history read-only under **Legacy** in Records without replay.
+- Added `--showcase` CLI flag to launch the curated 90-second Watch Demo directly (rejecting combinations with explicit game setup, `--demo`, or `--headless-demo`, and rejecting retired `--mode` values with exit code `2` while allowing `--theme`, `--display`, and `--no-color`).
+
+### Deterministic 90-Second Watch Demo (`payment_rush/demo.py`)
+- Added shared `DemoSession` running a deterministic 900-tick (90s at 10 Hz, seed 42) showcase on a disposable Standard Sandbox simulation plus an isolated temporary Operations investigation example excluded from report totals.
+- Covered all 10 chapters: multi-channel arrivals, Urgent/Standard routing, Repeat > Risk > Urgent precedence, Operations evidence inspection, API timeout `UNKNOWN` -> `Check status` -> `RETRY` -> single safe retry, gateway outage `Circuit breaker` (`B`) + `Gateway backup` (`F`), surge/lag + Shop upgrade with real credit debit, liquidity rebalance (`V`) + reconciliation mismatch (`C`) + Audit log (`A`), overlapping incidents + DLQ recovery (`E`), and the real operational report labeled **Demo results • Not saved**.
+- Added persistent `DEMO • MM:SS / 01:30 • Not saved` chrome, polite caption-only screen-reader announcements, single-target outline + `ACTIVE` marker highlights, `>= 44px` touch controls on mobile, explicit resume after hidden tab or undersized terminal pauses, safe error state (`Demo interrupted. Restart or return to the menu.`), and verified zero profile mutation or persistence across every Demo exit path.
+- Added acceptance suite `tests/test_v24_modes_demo.py` (M01–B01) and updated `tests/browser_smoke.cjs`.
 
 ### Single-Screen Terminal & Browser ASCII Payment Details
 - Replaced the paginated *Decision* / *Parties* / *History* terminal and browser ASCII payment detail views with a single-screen table (`ui.resolve_detail_geometry`, `ui.payment_detail_screen`, `ui.DetailScrollState`) that fits transaction fields, processing state, side-by-side sender/beneficiary parties, prior match & screening evidence, and reverse-chronological history at the minimum `78×25` terminal size.

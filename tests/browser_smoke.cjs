@@ -64,10 +64,74 @@ const { setTimeout: delay } = require("node:timers/promises");
     await page.locator("#loading-retry-btn").click();
     await page.waitForFunction(() => document.querySelector("#status").textContent.startsWith("Online"), {}, { timeout: 120000 });
     await page.locator("#view-menu").waitFor({ state: "visible" });
+    assert.equal((await page.locator("#menu-modes-title").innerText()).trim(), "GAME MODES");
     assert.equal((await page.locator("#menu-settings-title").innerText()).trim(), "GAME SETTINGS");
     assert.equal((await page.locator("#menu-disclaimer-title").innerText()).trim(), "DISCLAIMER");
     assert((await page.locator("#view-menu .disclaimer").innerText()).includes("All payments are fictional. No connection to banking systems."));
     assert((await page.locator("#view-menu .menu-credit").innerText()).includes("DEVELOPED BY: Denis Malendra"));
+    // M01/M02: Four ordered choices, Arcade default, no Daily badge, ignore 5/6
+    const modeLabels = await page.locator("#menu-modes .mode-card strong").allInnerTexts();
+    assert.deepEqual(modeLabels, ["Arcade", "Career", "Sandbox", "Watch Demo"]);
+    assert.equal(await page.locator("#menu-daily-badge").count(), 0);
+    assert.equal(await page.locator("#btn-survival-end").count(), 0);
+    assert.equal(await page.locator("#mode-card-arcade").getAttribute("aria-pressed"), "true");
+    await page.keyboard.press("5");
+    await page.keyboard.press("6");
+    assert.equal(await page.locator("#mode-card-arcade").getAttribute("aria-pressed"), "true");
+
+    // 4 selects Watch Demo, hides irrelevant settings, changes Start -> Watch Demo, D/O ignored
+    await page.keyboard.press("4");
+    assert.equal(await page.locator("#mode-card-demo").getAttribute("aria-pressed"), "true");
+    assert.equal(await page.locator("#menu-diff-block").isVisible(), false);
+    assert((await page.locator("#menu-start-btn").innerText()).includes("Watch Demo"));
+    await page.keyboard.press("d");
+    await page.keyboard.press("o");
+
+    // Watch Demo starts immediately on click, renders persistent header & captions, never fires GA4 or writes localStorage
+    const storageBeforeDemo = await page.evaluate(() => localStorage.getItem("payment_rush.profile.v1"));
+    await page.locator("#mode-card-demo").click();
+    await page.locator("#demo-chrome").waitFor({ state: "visible" });
+    assert((await page.locator("#demo-header-text").innerText()).includes("DEMO •"));
+    assert((await page.locator("#demo-header-text").innerText()).includes("Not saved"));
+    assert((await page.locator("#demo-caption-text").innerText()).length > 10);
+
+    // U01: Check Watch Demo at 320, 768, and 1280 CSS pixels (zero overflow, visible controls >= 44px)
+    for (const vp of [{ width: 320, height: 568 }, { width: 768, height: 1024 }, { width: 1280, height: 800 }]) {
+      await page.setViewportSize(vp);
+      await delay(60);
+      const ov = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+      assert.equal(ov, false, `Demo overflow at ${vp.width}x${vp.height}`);
+      assert.equal(await page.locator("#demo-btn-pause").isVisible(), true);
+      assert.equal(await page.locator("#demo-btn-menu").isVisible(), true);
+      const pauseH = await page.locator("#demo-btn-pause").evaluate(el => el.getBoundingClientRect().height);
+      assert(pauseH >= 44, `Demo button height ${pauseH} < 44px at ${vp.width}`);
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    // Pause, Restart, Classic ASCII view during Demo, and return to menu restoring Watch Demo focus
+    await page.locator("#demo-btn-pause").click();
+    assert((await page.locator("#demo-header-text").innerText()).includes("PAUSED"));
+    await page.locator("#demo-btn-restart").click();
+    assert(!(await page.locator("#demo-header-text").innerText()).includes("PAUSED"));
+    await page.locator("#view-toggle").click();
+    await page.locator("#ascii-wrapper").waitFor({ state: "visible" });
+    assert((await page.locator("#output").innerText()).includes("DEMO "));
+    await page.locator("#view-toggle").click();
+    await page.locator("#demo-chrome").waitFor({ state: "visible" });
+
+    // Exit Demo -> returns to menu, focuses Watch Demo, zero storage/GA4 mutation
+    await page.locator("#demo-btn-menu").click();
+    await page.locator("#view-menu").waitFor({ state: "visible" });
+    await delay(50);
+    assert.equal(await page.evaluate(() => document.activeElement && document.activeElement.id), "mode-card-demo");
+    assert.equal(await page.evaluate(() => localStorage.getItem("payment_rush.profile.v1")), storageBeforeDemo);
+    const gaDuringDemo = await page.evaluate(() =>
+      (window.dataLayer || []).map(item => Array.from(item)).filter(args => args[0] === "event" && args[1] === "game_started").length
+    );
+    assert.equal(gaDuringDemo, 0, "Watch Demo must not emit GA4 game_started");
+
+    // Re-select Arcade for tutorial/game checks
+    await page.locator("#mode-card-arcade").click();
 
     // T08: Guided First Shift (err each step, complete 5 steps, Start Arcade)
     await page.locator("#menu-tutorial-btn").click();
@@ -234,34 +298,64 @@ const { setTimeout: delay } = require("node:timers/promises");
     await page.locator("#view-results button[data-key='enter']").click();
     await page.locator("#view-menu").waitFor({ state: "visible" });
 
-    // T11: Survival finish -> persistence across reload -> Save toggle & Clear saved data
-    await page.locator("#menu-modes button", { hasText: "Survival" }).click();
-    await page.locator("#menu-start-btn").click();
-    await page.locator("#view-game").waitFor({ state: "visible" });
-    await page.locator("#btn-survival-end").click();
-    await page.locator("#view-results").waitFor({ state: "visible" });
-    assert((await page.locator("#res-save-status").innerText()).includes("Saved locally in this browser"));
-    await page.locator("#view-results button[data-key='enter']").click();
+    // T11 & A01: Legacy profile migration (active + Legacy achievements + Legacy records) + Save toggle & Clear data
+    await page.evaluate(() => {
+      const legacyProfile = {
+        best: { "arcade:normal": 4200, "survival:hard": 3100, "daily:normal": 2900 },
+        career_unlocked: 6,
+        career_completed: [1, 2, 3, 4, 5],
+        daily: { "2026-12-20": 2900 },
+        achievements: ["first_shift", "perfect", "combo", "fraud", "firefighter", "safe_retry", "architect", "survivor", "daily"],
+        stats: { runs: 9, correct: 120, risk: 30, failovers: 5, retries: 5, incidents: 12 },
+        theme: "classic",
+        tutorial_v1_seen: true,
+        history: [{
+          timestamp: "2026-12-20T12:00:00Z", mode: "survival", difficulty: "hard",
+          stage: 4, score: 3100, accuracy: 96.0, availability: 94.0, best_combo: 18,
+          duration_seconds: 185.0, grade: "A", won: false, seed: 77,
+        }],
+      };
+      localStorage.setItem("payment_rush.profile.v1", JSON.stringify(legacyProfile));
+    });
 
-    await page.locator("#menu-rec-btn").click();
-    await page.locator("#view-records").waitFor({ state: "visible" });
-    assert((await page.locator("#rec-history-heading").innerText()).includes("(1)"));
-    assert(await page.evaluate(() => Boolean(localStorage.getItem("payment_rush.profile.v1"))));
-
-    // Reload & confirm persisted history + tutorial_v1_seen survive
+    // Reload & confirm migrated Legacy achievements, Legacy records, Career mission arrows & tutorial_v1_seen survive
     await page.reload();
     await page.getByRole("button", { name: /Play Online/ }).click();
     await page.waitForFunction(() => document.querySelector("#status").textContent.startsWith("Online"), {}, { timeout: 120000 });
     await page.locator("#view-menu").waitFor({ state: "visible" });
+    assert.equal((await page.locator("#menu-modes-title").innerText()).trim(), "GAME MODES");
     assert.equal((await page.locator("#menu-settings-title").innerText()).trim(), "GAME SETTINGS");
     assert.equal((await page.locator("#menu-disclaimer-title").innerText()).trim(), "DISCLAIMER");
     assert((await page.locator("#view-menu .disclaimer").innerText()).includes("All payments are fictional. No connection to banking systems."));
     assert((await page.locator("#view-menu .menu-credit").innerText()).includes("DEVELOPED BY: Denis Malendra"));
     assert((await page.locator("#menu-tutorial-btn").innerText()).includes("Replay tutorial"));
+    assert((await page.locator("#menu-ach-badge").innerText()).includes("7/10"));
+
+    // C01: Career Prev/Next arrows select Career and step unlocked missions without starting
+    await page.locator("#menu-stage-next").click();
+    assert.equal(await page.locator("#view-menu").isVisible(), true);
+    assert.equal(await page.locator("#mode-card-career").getAttribute("aria-pressed"), "true");
+    assert((await page.locator("#menu-stage-label").innerText()).includes("2/8"));
+    await page.locator("#menu-stage-prev").click();
+    assert((await page.locator("#menu-stage-label").innerText()).includes("1/8"));
+
+    // A01: Achievements shows Legacy achievements section separately
+    await page.locator("#menu-ach-btn").click();
+    await page.locator("#view-achievements").waitFor({ state: "visible" });
+    assert.equal(await page.locator("#ach-legacy-section").isVisible(), true);
+    const legacyAchText = await page.locator("#ach-legacy-grid").innerText();
+    assert(legacyAchText.includes("Survivor") && legacyAchText.includes("Daily Operator"));
+    await page.locator("#view-achievements button[data-key='enter']").click();
+    await page.locator("#view-menu").waitFor({ state: "visible" });
+
+    // A01: Records shows active records and read-only Legacy section
     await page.locator("#menu-rec-btn").click();
     await page.locator("#view-records").waitFor({ state: "visible" });
+    assert.equal(await page.locator("#rec-legacy-section").isVisible(), true);
+    assert((await page.locator("#rec-legacy-body").innerText()).includes("SURVIVAL / HARD"));
     assert((await page.locator("#rec-history-heading").innerText()).includes("(1)"));
     assert((await page.locator("#rec-history-body").innerText()).includes("Survival"));
+    assert((await page.locator("#rec-history-body").innerText()).toLowerCase().includes("legacy"));
 
     await page.locator("#save-toggle").click();
     assert.equal(await page.locator("#save-toggle").getAttribute("aria-pressed"), "false");
@@ -373,7 +467,7 @@ const { setTimeout: delay } = require("node:timers/promises");
 
     assert.equal(await page.evaluate(() => sessionStorage.length), 0);
     assert.deepEqual(pageErrors, []);
-    console.log("Payment Rush 2.1 verification passed: T03, T06 (8 viewports), T07, T08, T10, T11.");
+    console.log("Payment Rush 2.4 verification passed: M01, M02, C01, D01-D06, A01, T03, T06 (8 viewports), T07, T08, T10, T11, U01.");
   } finally {
     if (browser) await browser.close();
     if (server.exitCode === null) {

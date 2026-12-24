@@ -6,6 +6,7 @@ from textwrap import wrap
 
 from .engine import (
     LANES,
+    MENU_ENTRIES,
     MISSIONS,
     MODES,
     POLICY_STRIP,
@@ -17,7 +18,13 @@ from .engine import (
     selected_hint,
 )
 from .payment_details import RULESET_LABELS, format_payment_id
-from .storage import ACHIEVEMENTS
+from .storage import (
+    ACHIEVEMENTS,
+    LEGACY_ACHIEVEMENTS,
+    achievement_progress,
+    best_record_key,
+    is_legacy_record_key,
+)
 
 MIN_COLS, MIN_ROWS = 78, 25
 ENHANCED_MIN_COLS, ENHANCED_MIN_ROWS = 100, 30
@@ -58,18 +65,15 @@ THEMES = tuple(PALETTES)
 NAMES = {
     "arcade": "Arcade",
     "career": "Career",
+    "sandbox": "Sandbox",
+    "demo": "Watch Demo",
     "survival": "Survival",
     "incident": "Incident Commander",
     "daily": "Daily Challenge",
-    "sandbox": "Sandbox",
 }
 DESCS = {
-    "arcade": "90-second shift with increasing pressure",
-    "career": "Eight missions, from operator to CTO",
-    "survival": "How long can you keep the bank alive?",
-    "incident": "Frequent API and infrastructure failures",
-    "daily": "Same UTC daily seed, normal difficulty, local score",
-    "sandbox": "Practice freely; no integrity losses or records",
+    entry["id"]: entry["description"]
+    for entry in MENU_ENTRIES
 }
 
 
@@ -182,44 +186,33 @@ def menu(
 ):
     p = lambda t, c: paint(t, c, theme, color)
     disp = (display_mode or profile.get("display_mode", "auto")).upper()
+    is_demo = mode == "demo"
     eff_ruleset = ruleset if mode == "arcade" else "standard"
     ruleset_lbl = RULESET_LABELS.get(eff_ruleset, "Standard play")
     spacious = display_mode != "classic" and rows >= ENHANCED_MIN_ROWS
     sep = "-" * 76
+    safe_stage = max(1, min(min(8, profile.get("career_unlocked", 1)), int(stage)))
+    mission_name = MISSIONS[safe_stage - 1][0]
 
     def key_row(key_lbl, desc, desc_kind="text"):
         return f"  {p(f'{key_lbl:<7}', 'info')} {p(desc, desc_kind)}"
 
-    diff_desc = (
-        "Difficulty: normal (fixed)"
-        if mode == "daily"
-        else f"Difficulty: {diff.upper()} (change difficulty)"
-    )
-    if mode == "arcade":
-        rules_row = (
-            f"  {p('[O]    ', 'info')} "
-            + p(f"Ruleset: {ruleset_lbl}", "info" if eff_ruleset == "operations" else "text")
-            + f"   {p('[I]', 'info')} Ops practice"
-        )
-    else:
-        rules_row = key_row("[O]", f"Ruleset: {ruleset_lbl} (Operations in Arcade mode)")
-
-    career_row = key_row(
-        "[J/K]",
-        f"Career: {stage}/8 {MISSIONS[stage-1][0]} (select unlocked mission)",
-    )
     ach_txt = f"Achievements: {len(profile['achievements'])}/{len(ACHIEVEMENTS)}"
-    best_txt = f"Best today ({day} UTC): {profile['daily'].get(day, 0):,}"
+    start_lbl = "[ENTER] Watch Demo" if is_demo else "[ENTER] Start shift"
+
+    mode_lines = []
+    for entry in MENU_ENTRIES:
+        selected = entry["id"] == mode
+        mark = ">" if selected else " "
+        line_txt = f" {mark} {entry['key']} {entry['label']:<11} {entry['description']}"
+        mode_lines.append(p(clip_ansi(line_txt, MIN_COLS - 2), "accent" if selected else "text"))
 
     lines = [
-        p("  PAYMENT RUSH    /    OPERATIONS ARCADE", "accent"),
+        p("  PAYMENT RUSH 2.4   /   OPERATIONS ARCADE", "accent"),
         "  Keep payments moving. Stay calm when production fails.",
         sep,
-        p("  SELECT MODE", "info"),
-        *[
-            p(f"  {i+1} {NAMES[m]:<20} {DESCS[m]}", "accent" if m == mode else "text")
-            for i, m in enumerate(MODES)
-        ],
+        p("  GAME MODES", "info"),
+        *mode_lines,
     ]
     if spacious:
         lines.append("")
@@ -227,16 +220,40 @@ def menu(
         sep,
         sep,
         p("  GAME SETTINGS", "info"),
-        key_row("[D]", diff_desc),
-        rules_row,
-        career_row,
     ]
-    if spacious:
+    if is_demo:
         lines += [
-            f"          {MISSIONS[stage-1][1]}",
+            f"  {p('DEMO', 'info')}    90s automated shift. No input required, no progress saved.",
+            f"  Career: {safe_stage}/8 {mission_name}  {p('[J/K]', 'info')} Select unlocked mission",
+        ]
+    else:
+        diff_desc = f"Difficulty: {diff.upper()} (change difficulty)"
+        if mode == "arcade":
+            best_key = best_record_key("arcade", diff, 1, eff_ruleset)
+            best_val = profile.get("best", {}).get(best_key, 0)
+            rules_row = (
+                f"  {p('[O]    ', 'info')} "
+                + p(f"Ruleset: {ruleset_lbl}", "info" if eff_ruleset == "operations" else "text")
+                + f"  Best: {best_val:,}  {p('[I]', 'info')} Ops practice"
+            )
+        elif mode == "sandbox":
+            rules_row = key_row("[O]", "Sandbox: Scores are not saved (Operations in Arcade)")
+        else:
+            rules_row = key_row("[O]", f"Ruleset: {ruleset_lbl} (Operations in Arcade mode)")
+        lines += [
+            key_row("[D]", diff_desc),
+            rules_row,
+            f"  Career: {safe_stage}/8 {mission_name}  {p('[J/K]', 'info')} Select unlocked mission",
+        ]
+
+    if spacious:
+        if not is_demo:
+            lines.append(f"          {MISSIONS[safe_stage - 1][1]}")
+        lines += [
             key_row("[A]", ach_txt),
             key_row("[T]", f"Theme: {theme}"),
             key_row("[V]", f"Display: {disp}"),
+            f"  {p('[H]    ', 'info')} Guide   {p('[L]', 'info')} Records",
         ]
     else:
         lines.append(
@@ -244,10 +261,9 @@ def menu(
             f"{p('[T]', 'info')} Theme: {theme}   "
             f"{p('[V]', 'info')} Display: {disp}"
         )
-    lines += [
-        f"  {p('[H]    ', 'info')} Guide   {p('[L]', 'info')} Records   {best_txt}",
-        p("  [ENTER] Start shift   [G] Learn to play   [Q] Quit", "accent"),
-    ]
+        lines.append(f"  {p('[H]    ', 'info')} Guide   {p('[L]', 'info')} Records")
+
+    lines.append(p(f"  {start_lbl}   [G] Learn to play   [Q] Quit", "accent"))
     if spacious:
         lines.append("")
     lines += [
@@ -258,7 +274,7 @@ def menu(
         sep,
         f"  {p('DEVELOPED BY:', 'info')} Denis Malendra",
     ]
-    return lines
+    return [clip_ansi(ln, max(MIN_COLS, cols) - 1) for ln in lines[:max(MIN_ROWS, rows)]]
 
 
 def help_screen(theme, color, in_shift=False):
@@ -266,12 +282,13 @@ def help_screen(theme, color, in_shift=False):
     practice_line = (
         "  Guided practice is available from the main menu after this shift."
         if in_shift
-        else "  [G] Learn to play (5-step guided practice, unscored)."
+        else "  [G] Learn to play (5-step practice)   [I] Operations practice."
     )
     footer = "  [ENTER] Return to shift" if in_shift else "  [ENTER] Return to menu    [G] Learn to play"
     return [
         p("  HOW TO PLAY / QUICK GUIDE", "accent"),
         "-" * 76,
+        "  Modes: 1 Arcade (90s) | 2 Career (8 missions) | 3 Sandbox | 4 Watch Demo",
         "  Every row is a fictional payment. Arrows/W/S select; ENTER opens details.",
         "  Route by the FIRST matching condition:",
         p("  4 REJECT    Repeated reference (even if it is also risky/urgent)", "warn"),
@@ -287,7 +304,7 @@ def help_screen(theme, color, in_shift=False):
         "  Never blindly retry an unknown payment. A settled outcome is final.",
         "  DOWN: F activates backup (credits); B trips free circuit breaker.",
         "  E recovers dead-letter queue (DLQ); V rebalances settlement liquidity.",
-        "  U shop; A audit/Payments; P pause; Q end shift; X finish & save Survival.",
+        "  U shop; A audit/Payments; P pause; Q end shift; Watch Demo: P/R/Enter/Q.",
         practice_line,
         "",
         p(footer, "accent"),
@@ -1048,8 +1065,6 @@ def _compose_controls_footer(
         parts.append(pause_lbl)
         if width >= 96:
             parts.append("[?] Help")
-        if g.mode == "survival":
-            parts.append("[X] Finish")
         parts.append("[Q] End")
         spacer = "  " if sum(len(x) for x in parts) + 2 * (len(parts) - 1) <= width else " "
         row3_plain = spacer.join(parts)
@@ -1736,11 +1751,6 @@ def _incident_summary(g, paused, demo, sep="|"):
             action = f"V Rebalance {g.liquidity_rebalance_cost} CR" if g.budget >= g.liquidity_rebalance_cost else f"V Rebalance ({g.liquidity_rebalance_cost} CR, low)"
             return f"{prefix}LIQUIDITY {sep} {lead['remaining_seconds']}s {sep} {action}{extra}", "warn"
         return f"{prefix}{ev.upper()} {sep} {lead['remaining_seconds']}s{extra}", "warn"
-    if g.mode == "survival":
-        return (
-            "SURVIVAL: X ends demo (no scores recorded)." if demo
-            else "SURVIVAL: X ends run and saves your score."
-        ), "good"
     return "INFRASTRUCTURE: NORMAL", "good"
 
 
@@ -1753,8 +1763,8 @@ def _game_controls(g, paused, demo, p):
         "[4] Reject",
         POLICY_STRIP_COMPACT,
         "[UP/DOWN] or [W/S] Select",
-        ("[X] Finish demo" if demo else "[X] Finish and save") if g.mode == "survival" else "[B] Breaker  [E] DLQ  [V] Liquidity",
-        "[B] Breaker  [E] DLQ  [V] Liquidity" if g.mode == "survival" else "",
+        "[B] Breaker  [E] DLQ  [V] Liquidity",
+        "",
     ]
     menu_col = [
         "[C] Check status",
@@ -1987,7 +1997,7 @@ def _enhanced_game_screen(g, paused, theme, color, demo, rows, cols, unicode_bor
     col3 = [
         "[?] Operations guide",
         "[Q] End shift / results",
-        ("[X] Finish demo" if demo else "[X] Finish & save") if g.mode == "survival" else "",
+        "",
         "",
         "",
         "",
@@ -2145,20 +2155,38 @@ def audit(g, theme, color, tab="log", payments=None, selection=0, rows=MIN_ROWS,
 
 def achievements(profile, theme, color):
     p = lambda t, c: paint(t, c, theme, color)
-    return [
-        p(" ACHIEVEMENTS / LOCAL PROFILE", "accent"),
+    prog = achievement_progress(profile)
+    active_count = len(profile.get("achievements", []))
+    lines = [
+        p(f" ACHIEVEMENTS ({active_count}/{len(ACHIEVEMENTS)}) / LOCAL PROFILE", "accent"),
         "-" * 76,
-        *[
+    ]
+    for k, (title, desc) in ACHIEVEMENTS.items():
+        done = k in profile["achievements"]
+        pr = prog.get(k)
+        pr_txt = f" ({pr['current']}/{pr['target']})" if pr else ""
+        avail_desc = max(10, 49 - len(pr_txt))
+        lines.append(
             p(
-                f" {'[X]' if k in profile['achievements'] else '[ ]'} {title:<19} {desc[:47]}",
-                "accent" if k in profile["achievements"] else "muted",
+                f" {'[X]' if done else '[ ]'} {title:<18} {desc[:avail_desc]}{pr_txt}",
+                "accent" if done else "muted",
             )
-            for k, (title, desc) in ACHIEVEMENTS.items()
-        ],
+        )
+    legacy_ids = [k for k in profile.get("legacy_achievements", []) if k in LEGACY_ACHIEVEMENTS]
+    if legacy_ids:
+        lines += [
+            "-" * 76,
+            p(" LEGACY ACHIEVEMENTS (retired modes)", "info"),
+        ]
+        for k in legacy_ids:
+            title, desc = LEGACY_ACHIEVEMENTS[k]
+            lines.append(p(f" [X] {title:<18} {desc[:49]}", "good"))
+    lines += [
         "",
         f" Runs: {profile['stats']['runs']}   Correct routes: {profile['stats']['correct']}",
         " [ENTER] Return to menu",
     ]
+    return [clip_ansi(ln, MIN_COLS - 1) for ln in lines[:MIN_ROWS]]
 
 
 def _table(headers, rows, widths, p, right=(), highlighted=()):
@@ -2182,17 +2210,239 @@ def _table(headers, rows, widths, p, right=(), highlighted=()):
 
 def records(profile, theme, color):
     p = lambda t, c: paint(t, c, theme, color)
-    keys = sorted(profile["best"], key=lambda k: profile["best"][k], reverse=True)
-    rows = [(k.replace(":", " / ").upper(), f"{profile['best'][k]:,}") for k in keys[:15]]
+    active_keys = sorted(
+        (k for k in profile["best"] if not is_legacy_record_key(k)),
+        key=lambda k: profile["best"][k],
+        reverse=True,
+    )
+    legacy_keys = sorted(
+        (k for k in profile["best"] if is_legacy_record_key(k)),
+        key=lambda k: profile["best"][k],
+        reverse=True,
+    )
+    max_active = 10 if legacy_keys else 15
+    rows = [(k.replace(":", " / ").upper(), f"{profile['best'][k]:,}") for k in active_keys[:max_active]]
     if not rows:
         rows = [("No records yet.", "-")]
-    return [
+    lines = [
         p(" PERSONAL RECORDS / LOCAL ONLY", "accent"),
         *_table(("MODE / DIFFICULTY / MISSION", "BEST SCORE"), rows, (49, 18), p, right=(1,)),
+    ]
+    if legacy_keys:
+        max_leg = max(1, MIN_ROWS - len(lines) - 5)
+        lines.append(p(" LEGACY (read-only)", "info"))
+        for k in legacy_keys[:max_leg]:
+            lbl = k.replace(":", " / ").upper()
+            lines.append(f"   {lbl:<49} {profile['best'][k]:>18,}")
+    lines += [
         "",
-        f" Career cleared: {len(profile['career_completed'])}/8   Missions unlocked: {profile['career_unlocked']}",
+        f" Career cleared: {len(profile['career_completed'])}/8   Missions unlocked: {min(8, profile['career_unlocked'])}",
         " [ENTER] Return to menu",
     ]
+    return [clip_ansi(ln, MIN_COLS - 1) for ln in lines[:MIN_ROWS]]
+
+
+def demo_screen(
+    demo_session,
+    theme,
+    color,
+    rows=MIN_ROWS,
+    cols=MIN_COLS,
+    display_mode="auto",
+    unicode_ok=False,
+):
+    """Render Watch Demo showcase cleanly at 78x25, 100x30, and 120x35 (color or no-color ASCII)."""
+    p = lambda t, c: paint(t, c, theme, color)
+    w = max(MIN_COLS, int(cols)) - 1
+    h_rows = max(MIN_ROWS, int(rows))
+    sep = "-" * w
+    elapsed_s = demo_session.elapsed_ticks // TICKS
+    total_s = demo_session.duration_ticks // TICKS
+    state_tag = {
+        "playing": "",
+        "paused": " | PAUSED",
+        "complete": " | COMPLETE",
+        "error": " | INTERRUPTED",
+    }.get(demo_session.state, "")
+    header = p(
+        f" DEMO {_clock(elapsed_s)} / {_clock(total_s)} | NOT SAVED{state_tag}"
+        + (f" | {demo_session.chapter_title}" if w >= 92 else ""),
+        "accent" if demo_session.state != "error" else "bad",
+    )
+
+    if demo_session.state == "complete":
+        footer_txt = " [Enter] Play Arcade  [2] Start Career  [R] Watch Again  [Esc/Q] Menu"
+    elif demo_session.state == "error":
+        footer_txt = " [R] Restart  [Esc/Q] Main Menu"
+    else:
+        pause_lbl = "[P] Resume" if demo_session.state == "paused" else "[P] Pause"
+        footer_txt = f" {pause_lbl}  [R] Restart  [Enter] Play Arcade  [Esc/Q] Menu"
+    footer = p(footer_txt, "accent")
+
+    # Reserve 2 caption lines + 1 action/target line always
+    act_parts = []
+    if demo_session.action:
+        sc = f"[{demo_session.shortcut}] " if demo_session.shortcut else ""
+        act_parts.append(f"AUTO {sc}{demo_session.action}")
+    elif demo_session.state == "paused":
+        act_parts.append("PAUSED (Press P or Space to resume)")
+    elif demo_session.state == "complete":
+        act_parts.append("DEMO COMPLETE")
+    elif demo_session.state == "error":
+        act_parts.append("DEMO INTERRUPTED")
+    else:
+        act_parts.append(f"CHAPTER: {demo_session.chapter_title}")
+
+    tgt = demo_session.target
+    if tgt:
+        t_type = tgt.get("type", "")
+        t_id = tgt.get("id", "")
+        if t_type == "payment":
+            act_parts.append(f"Target #{t_id}")
+        elif t_type == "lane":
+            act_parts.append(f"Lane {t_id}")
+        elif t_type == "control":
+            act_parts.append(f"Control {t_id}")
+        elif t_type == "upgrade":
+            idx = int(t_id) if str(t_id).isdigit() else 0
+            act_parts.append(f"Upgrade {UPGRADES[idx][0] if 0 <= idx < len(UPGRADES) else t_id}")
+        elif t_type == "metric":
+            act_parts.append(f"Metric {str(t_id).upper()}")
+        elif t_type == "audit":
+            act_parts.append("Audit Log")
+
+    action_line = p(" " + " | ".join(act_parts), "warn" if demo_session.state == "paused" else "info")
+    cap_wrapped = wrap(demo_session.caption or "", max(20, w - 2)) or [""]
+    cap_lines = [p(" " + cap_wrapped[0], "text")]
+    cap_lines.append(p(" " + (cap_wrapped[1] if len(cap_wrapped) > 1 else ""), "text"))
+
+    # Body height = total rows - (header(1) + sep(1) + sep(1) + action(1) + captions(2) + sep(1) + footer(1)) = h_rows - 8
+    body_h = max(6, h_rows - 8)
+    body: list[str] = []
+    g = demo_session.active_game
+
+    if demo_session.state == "error":
+        body = [
+            "",
+            p("  DEMO INTERRUPTED", "bad"),
+            f"  {demo_session.error_message or 'Demo interrupted. Restart or return to the menu.'}",
+            "",
+            "  Press R to restart from 00:00 or Esc/Q to return to the menu.",
+        ]
+    elif demo_session.panel == "report" or demo_session.state == "complete":
+        rep_wrap = demo_session.report or demo_session._build_sample_report()
+        rep = rep_wrap["report"]
+        hl = tgt.get("id") if (tgt and tgt.get("type") == "metric") else None
+        lbl_hdr = "Demo results - Not saved"
+        body.append(p(f" {rep_wrap['title']} | {lbl_hdr}", "good"))
+        grade_txt = f"GRADE: {rep['grade']}"
+        acc_txt = f"ACCURACY: {rep_wrap['accuracy']:.1f}%"
+        avail_txt = f"AVAILABILITY: {rep_wrap['availability']:.1f}%"
+        summary_line = (
+            " "
+            + p(f"[{grade_txt}]" if hl == "grade" else grade_txt, "accent" if hl == "grade" else "good")
+            + "   "
+            + p(f"[{acc_txt}]" if hl == "accuracy" else acc_txt, "accent" if hl == "accuracy" else "info")
+            + "   "
+            + p(f"[{avail_txt}]" if hl == "availability" else avail_txt, "accent" if hl == "availability" else "info")
+        )
+        body.append(summary_line)
+        body.append(f" Score: {rep_wrap['score']:,}   Best combo: x{rep_wrap['best_combo']}   Incidents resolved: {rep_wrap['incidents_resolved']}")
+        body.append(sep)
+        for m1, v1, m2, v2 in rep_wrap["table_rows"][:max(4, body_h - 6)]:
+            body.append(f" {m1:<19} {str(v1):>12}   |   {m2:<19} {str(v2):>12}")
+        for obj in rep["objectives"]:
+            if len(body) < body_h:
+                mark = "PASS" if obj["met"] else "MISS"
+                body.append(p(f" [{mark}] {obj['label']}: {obj['actual']} ({obj['target']})", "good" if obj["met"] else "warn"))
+    elif demo_session.panel == "shop":
+        body.append(p(f" INFRASTRUCTURE SHOP (GAME PAUSED)   CREDITS: {g.budget:,} CR", "info"))
+        body.append(f" Queue capacity: {g.queue_limit} slots   Processor tier: {g.upgrades[0]}/2")
+        body.append("")
+        hl_idx = int(tgt["id"]) if (tgt and tgt.get("type") == "upgrade" and str(tgt.get("id")).isdigit()) else -1
+        for i, (name, base, desc) in enumerate(UPGRADES):
+            max_t = 1 if i == 2 else 2
+            tier = g.upgrades[i]
+            price = "MAX" if tier == max_t else f"{base * (tier + 1)} CR"
+            mark = ">" if i == hl_idx else " "
+            line = f" {mark} [{i+1}] {name:<15} Tier {tier}/{max_t}   {price:<8}  {desc}"
+            body.append(p(line, "accent" if i == hl_idx else ("good" if tier > 0 else "text")))
+        body.append("")
+        body.append(p(f" Last: {g.message}", g.message_type))
+    elif demo_session.panel == "audit":
+        rep = g.shift_report()
+        body.append(p(f" AUDIT LOG (GAME PAUSED) | AVAIL {g.availability:5.1f}% | LIQ {g.liquidity}% | RECONCILED {g.reconciled}", "info"))
+        body.append(sep)
+        for t_ev, kind, msg in g.log[:max(4, body_h - 3)]:
+            body.append(p(f" {t_ev/10:5.1f}s {kind.upper():<5} {msg}", kind))
+    elif demo_session.panel == "details":
+        det = demo_session.detail_snapshot()
+        ex_lbl = demo_session.example_label or "Temporary Operations Example"
+        body.append(p(f" {ex_lbl}", "warn"))
+        if det:
+            body.append(p(f" {det['display_id']} | {det['status']} | Ref {det['reference']} | {det['amount_display']}", "info"))
+            body.append(f" Channel: {det['source_name']}   Priority: {det['priority']}   Purpose: {det['purpose']}")
+            parties = det["parties"]
+            body.append(f" Sender: {parties['sender_name']} ({parties['sender_account_masked']}, {parties['sender_bank']})")
+            body.append(f" Benef.: {parties['beneficiary_name']} ({parties['beneficiary_account_masked']}, {parties['beneficiary_bank']})")
+            body.append(p(f" Screening: {det['screening']}", "warn" if det["screening"] != "Screening clear" else "good"))
+            prior_txt = det["prior_match"]["summary"] if det.get("prior_match") else "None"
+            body.append(p(f" Previous submission: {prior_txt}", "bad" if det.get("prior_match") else "muted"))
+            body.append(sep)
+            for ev in det["events"][-max(2, body_h - 9):]:
+                body.append(f" {ev['time']}  {ev['label']}")
+    else:
+        # Live queue + network view (no Sandbox / Practice labels or redundant game timer!)
+        if demo_session.example_label:
+            body.append(p(f" {demo_session.example_label}", "warn"))
+        metrics_line = (
+            p(f" SCORE {g.score:06d}", "info")
+            + "  " + p(f"COMBO x{g.combo:<2}", "reward" if g.combo >= 10 else "info")
+            + f"  CREDITS {g.budget:>4}  QUEUE {len(g.queue)}/{g.queue_limit}  LIQ {g.liquidity:>3}%  DLQ {len(g.dlq)}"
+        )
+        body.append(metrics_line)
+        hl_lane = tgt.get("id") if (tgt and tgt.get("type") == "lane") else None
+        hub_tag = p("[*HUB*]", "accent") if hl_lane == "HUB" else p("[HUB]", "muted")
+        body.append(f" NETWORK  MOB/WEB/ATM/API -> {hub_tag} -> INSTANT / STANDARD / REVIEW")
+        for lane in LANES:
+            ln_txt = _flow(g, lane, p, width=18 if w >= 95 else 13)
+            if hl_lane == lane.value:
+                ln_txt = p(">", "sel_mark") + ln_txt + p(" <--", "accent")
+            body.append(ln_txt)
+
+        inc_txt, inc_kind = _incident_summary(g, False, False, sep="|")
+        body.append(p(" " + inc_txt, inc_kind))
+        is_ops = g.ruleset == "operations"
+        if is_ops:
+            body.append("    ID          SRC     AMOUNT(CR)  ATTENTION        SLA")
+        else:
+            body.append("    REF     SRC  AMOUNT(CR)  PRIORITY RSK RPT STATE      SLA")
+
+        # Reduce visible queue rows as needed to keep header, captions, and footer intact
+        q_slots = max(2, body_h - len(body) - 1)
+        hl_pid = tgt.get("payment_id") if (tgt and tgt.get("type") == "payment") else None
+        start = max(0, min(g.selection - q_slots // 2, max(0, len(g.queue) - q_slots)))
+        for i in range(start, start + q_slots):
+            if i >= len(g.queue):
+                if i == 0:
+                    body.append(p("    Queue clear. Processing in-flight payments...", "muted"))
+                else:
+                    body.append("")
+                continue
+            tx = g.queue[i]
+            is_sel = (tx.id == hl_pid) if hl_pid is not None else (i == g.selection)
+            if is_ops:
+                body.append(_format_ops_compact_row(g, tx, is_sel, p))
+            else:
+                body.append(_format_compact_row(g, tx, is_sel, p))
+        body.append(p(" Last: " + g.message, g.message_type))
+
+    body = body[:body_h]
+    while len(body) < body_h:
+        body.append("")
+
+    all_lines = [header, sep] + body + [sep, action_line] + cap_lines + [sep, footer]
+    return [clip_ansi(ln, w) for ln in all_lines[:h_rows]]
 
 
 def results(g, new, save_status, theme, color, demo=False, rows_avail=MIN_ROWS):
