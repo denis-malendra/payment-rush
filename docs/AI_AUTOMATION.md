@@ -62,6 +62,21 @@ Optional Priority sorts ascending by numeric value or P0, P1, P2 etc.
 Critical and Urgent rank 0, High 1, Medium 2 and Low 3. Unknowns come
 last in the normal range. Lower issue numbers win ties.
 
+## Check scheduled runs
+
+AI Developer requests two runs per hour at :07 and :37 UTC (`7,37 * * * *`)
+to avoid peak scheduling times. GitHub may delay or drop events under load.
+The new times take effect only after the owner promotes the workflow from
+`main-dev` to the default branch (`main`).
+
+After promotion, check `gh run list --workflow ai-developer.yml --event schedule`.
+If no runs appear, verify that the workflow is active and contains the cron on
+the default branch. If a run appears with `select` skipped, check the ref and
+the Actions variable `AI_AUTOMATION_MODE`. All triggers require the default
+branch, and only scheduled events require the value `scheduled`. An unset
+variable skips scheduled selection. Manual dispatch and `ai-rework` retain
+their own controls. The model job requires a selected issue.
+
 ## Operate
 
 1. Put an open repository issue with explicit acceptance criteria in Ready for AI.
