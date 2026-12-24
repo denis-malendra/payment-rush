@@ -41,14 +41,22 @@ Routing lanes have cooldowns and asynchronous transit time. A dropped acknowledg
 - **Shared guided first shift (`payment_rush/tutorial.py`)**: an isolated 5-step practice session shared across terminal and browser without touching live `Game` state, RNG, daily seeds, or records. Persists only an optional `tutorial_v1_seen` flag when saving is enabled.
 - **Run-scoped event deduplication & shift tips**: `BrowserSession` increments `run_id` per run so redraws, pauses, view switches, and resizes never duplicate feedback, combo milestone accents (upward crossing of 10/25/50), or 180ms lane arrival glows. `Game.actionable_tip()` derives one tip from attributable error categories when present.
 
+### Payment Rush 2.2 & 2.3: Payment details & Operations ruleset
+
+- **Shared payment record & view model (`payment_rush/payment_details.py`)**: deterministic fictional party/bank/purpose/screening identities generated once via SHA-256 keyed on `(effective_shift_seed, original_id, CATALOGUE_VERSION)` without touching gameplay RNG. Stores a shift-scoped bounded archive (all live, in-flight, and DLQ records + latest 100 closed records + any pinned opened record) plus shift-long `original_by_ref` metadata and newest 20 timeline events per record.
+- **Command boundary & input safety**: `opened_id` is tracked separately from queue selection. Each payment record increments an integer `revision` on eligibility/state transitions (never on countdown ticks). Detailed `act_on_payment(key, expected_id, expected_shift, expected_revision)` calls validate shift token, screen, open ID, revision, queue membership, and legal state before any mutation, rejecting stale presses with `"Payment changed. Check its current status."`. Terminal input batches discard additional payment commands after a target or state change.
+- **Operations ruleset (`ruleset="operations"`, Arcade only)**: suppresses routing flags/hints in the queue, ASCII, notifications, and audit list; requires opening a payment before `1–4`, `C`, or `R`; copies original instruction attributes on repeats while consuming baseline RNG draws; applies Operations pacing (`easy: 65/350`, `normal: 50/250`, `hard: 35/180`, 20-tick min arrival gap, 120-tick min base SLA); restores DLQ recoveries safely (`UNKNOWN`/`MISMATCH`/`RETRY`/`NEW`) without blind resends; separates best scores by difficulty (`arcade:operations:<difficulty>`) and tags run history with `ruleset` while excluding Operations from Career unlocks and achievements.
+- **Audit Payments tab & Operations practice**: `A` adds a read-only `Payments` tab (newest activity first) rejecting all payment mutations. `OperationsPracticeSession` in `tutorial.py` teaches precedence (`2`, `3`, `4`) and safe retry (`1` -> timeout -> blocked early `R` -> `C` -> `R`) with zero record or credit awards.
+
 ### Deterministic simulation & smooth rendering
 
 The game uses a 10 Hz deterministic, single-threaded engine (`TICKS = 10`). Arrival RNG, event RNG, and per-payment outcome RNG remain separate so deterministic daily sequences stay independent of routing decisions. In the browser, visual motion (packet transit along SVG paths and SLA bars) is smoothly interpolated via `requestAnimationFrame` between 10 Hz engine ticks without altering simulation decisions, simulating expiry between frames, or leaking hidden `outcome_settled` / `unknown` flags. Virtual time pauses for shops, help, audit, resizing, player pause, and hidden browser tabs.
 
 ## Modules
 
-- `engine.py`: authoritative simulation, payments, queues, flights, multi-incident/cascade engine, circuit breaker, DLQ, liquidity, reconciliation, deadline/hold metrics, actionable error tips, objectives, shift report, and confirmed event stream.
-- `tutorial.py`: shared, isolated 5-step guided first-shift exercise used by both terminal and browser.
+- `engine.py`: authoritative simulation, payments, queues, flights, multi-incident/cascade engine, circuit breaker, DLQ, liquidity, reconciliation, deadline/hold metrics, actionable error tips, objectives, shift report, Operations ruleset pacing/recovery safeguards, and confirmed event stream.
+- `payment_details.py`: deterministic fictional identity generation, shift-scoped bounded record store, evidence formatting, status/action projection, and audit payment listing.
+- `tutorial.py`: shared, isolated 5-step guided first-shift exercise and 4-step Operations investigation practice.
 - `browser.py`: nonblocking browser adapter exposing schema v2 structured JSON state/events, `act_on_payment` race guard, tutorial view, and ANSI lines.
 - `terminal.py`: POSIX cbreak/select or Windows console + nonblocking msvcrt, UTF-8 capability detection, ANSI-safe cell clipping, alternate-screen rendering and teardown.
 - `ui.py`: compact 78×25 and enhanced 100×30+/120×35+ terminal screens, tutorial screen, and palettes (`classic`, `navy`, `matrix`, `amber`, `ice`); text remains meaningful without color.

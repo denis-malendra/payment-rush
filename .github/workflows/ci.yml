@@ -20,6 +20,7 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: python -m unittest discover -s tests -v
       - run: python -m payment_rush --headless-demo --seed 42
+      - run: python -m payment_rush --headless-demo --ruleset operations --seed 42
   web-check:
     runs-on: ubuntu-24.04
     steps:
@@ -32,6 +33,7 @@ jobs:
           node-version: '22'
       - run: python scripts/build_web.py
       - run: python dist/web/payment-rush.pyz --headless-demo --seed 42
+      - run: python dist/web/payment-rush.pyz --headless-demo --ruleset operations --seed 42
       - run: node --check dist/web/app.js
   native-build:
     # Run full 5-OS native packaging on main, release branches, tags, or manual dispatch.
@@ -84,6 +86,7 @@ jobs:
           python-version: '3.12'
       - run: python scripts/build_portable.py release-assets/payment-rush.pyz
       - run: python release-assets/payment-rush.pyz --headless-demo --seed 42
+      - run: python release-assets/payment-rush.pyz --headless-demo --ruleset operations --seed 42
       - run: cd release-assets && sha256sum payment-rush.pyz > payment-rush.pyz.sha256
       - uses: actions/upload-artifact@v4
         with:
