@@ -499,6 +499,53 @@ class UITests(unittest.TestCase):
                 self.assertLessEqual(len(screen),ui.MIN_ROWS)
                 self.assertLess(max(map(lambda ln:len(ui.plain(ln)),screen)),ui.MIN_COLS)
 
+    def test_main_menu_sections_controls_and_layouts(self):
+        from payment_rush.storage import ACHIEVEMENTS
+        p=fresh()
+        p["achievements"]=list(ACHIEVEMENTS)[:2]
+        p["daily"]["2026-12-24"]=123456
+        sep="-"*76
+
+        # Compact 78x25 (and Classic display override on larger terminal)
+        for display_mode,rows,cols in (("auto",25,78),("enhanced",25,78),("classic",35,120)):
+            for mode in ("arcade","daily","career"):
+                for stage in range(1,9):
+                    raw=ui.menu(mode,"hard",stage,p,"2026-12-24","matrix",True,
+                                display_mode=display_mode,ruleset="operations" if mode=="arcade" else "standard",
+                                rows=rows,cols=cols)
+                    plain_lines=[ui.plain(ln) for ln in raw]
+                    self.assertLessEqual(len(plain_lines),ui.MIN_ROWS)
+                    self.assertLess(max(map(len,plain_lines)),ui.MIN_COLS)
+                    idx_settings=plain_lines.index("  GAME SETTINGS")
+                    idx_disclaimer=plain_lines.index("  DISCLAIMER")
+                    self.assertEqual(plain_lines[idx_settings-2:idx_settings],[sep,sep])
+                    self.assertEqual(plain_lines[idx_disclaimer-2:idx_disclaimer],[sep,sep])
+                    self.assertIn("  All payments are fictional. No connection to banking systems.",plain_lines)
+                    self.assertIn("  DEVELOPED BY: Denis Malendra",plain_lines)
+                    # Controls on left, descriptions on right, and A/T/V on same row with values
+                    settings_block="\n".join(plain_lines[idx_settings:idx_disclaimer])
+                    self.assertIn("  [D]     Difficulty:",settings_block)
+                    self.assertIn("  [O]     Ruleset:",settings_block)
+                    self.assertIn("  [J/K]   Career:",settings_block)
+                    self.assertIn(f"  [A]     Achievements: 2/{len(ACHIEVEMENTS)}   [T] Theme: matrix   [V] Display: {display_mode.upper()}",settings_block)
+
+        # Spacious >= 30 rows (auto/enhanced) adds extra breathing room and per-row A/T/V
+        spacious=[ui.plain(ln) for ln in ui.menu("arcade","normal",1,p,"2026-12-24","matrix",False,
+                                                  display_mode="enhanced",ruleset="standard",rows=30,cols=100)]
+        self.assertLessEqual(len(spacious),30)
+        self.assertLess(max(map(len,spacious)),ui.MIN_COLS)
+        idx_settings=spacious.index("  GAME SETTINGS")
+        idx_disclaimer=spacious.index("  DISCLAIMER")
+        self.assertEqual(spacious[idx_settings-3:idx_settings],["",sep,sep])
+        self.assertEqual(spacious[idx_disclaimer-3:idx_disclaimer],["",sep,sep])
+        self.assertIn(f"  [A]     Achievements: 2/{len(ACHIEVEMENTS)}",spacious)
+        self.assertIn("  [T]     Theme: matrix",spacious)
+        self.assertIn("  [V]     Display: ENHANCED",spacious)
+        self.assertIn("  All payments are fictional. No connection to banking systems.",spacious)
+        self.assertIn("  DEVELOPED BY: Denis Malendra",spacious)
+        # No-color renders zero ANSI escape codes
+        self.assertTrue(all("\x1b[" not in ln for ln in ui.menu("arcade","normal",1,p,"2026-12-24","matrix",False,rows=30,cols=100)))
+
     def test_results_table_preserves_metrics_and_controls(self):
         g=Game(seed=337453283)
         g.tick=g.duration

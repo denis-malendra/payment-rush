@@ -1098,8 +1098,11 @@ class BrowserSession:
         if state == "menu":
             self.day = utc_day()
             eff_ruleset = self.ruleset if self.mode == "arcade" else "standard"
-            lines = ui.menu(self.mode, self.diff, self.stage, self.profile, self.day, theme, True, ruleset=eff_ruleset)
-            lines = [line.replace("[Q] Quit", "") for line in lines]
+            lines = ui.menu(
+                self.mode, self.diff, self.stage, self.profile, self.day,
+                theme, True, ruleset=eff_ruleset, rows=self.ascii_rows, cols=self.ascii_cols,
+            )
+            lines = [line.replace("   [Q] Quit", "").replace("[Q] Quit", "") for line in lines]
             actions = [(str(i+1), ui.NAMES[m], m == self.mode) for i,m in enumerate(MODES)]
             if self.mode == "arcade":
                 actions.append(("o", f"Rules: {RULESET_LABELS[eff_ruleset]}", eff_ruleset == "operations"))

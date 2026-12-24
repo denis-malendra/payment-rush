@@ -90,54 +90,72 @@
 
           <div id="menu-modes" class="mode-grid" role="group" aria-label="Select game mode"></div>
 
-          <div class="menu-config-row">
-            <div class="config-block">
-              <span class="config-label">Difficulty <kbd>D</kbd></span>
-              <button id="menu-diff-btn" type="button" class="chip-btn">NORMAL</button>
-            </div>
-            <div class="config-block" id="menu-ruleset-box">
-              <span class="config-label">Ruleset <kbd>O</kbd></span>
-              <div class="ruleset-toggle" role="group" aria-label="Choose ruleset">
-                <button id="btn-ruleset-standard" type="button" class="chip-btn" aria-pressed="true">Standard play</button>
-                <button id="btn-ruleset-operations" type="button" class="chip-btn" aria-pressed="false">Operations</button>
+          <div class="menu-divider-double" aria-hidden="true"></div>
+
+          <section class="menu-settings-section" aria-labelledby="menu-settings-title">
+            <h2 id="menu-settings-title" class="menu-section-title">GAME SETTINGS</h2>
+
+            <div class="menu-config-row">
+              <div class="config-block">
+                <span class="config-label"><kbd>D</kbd> Difficulty</span>
+                <button id="menu-diff-btn" type="button" class="chip-btn">NORMAL</button>
+              </div>
+              <div class="config-block" id="menu-ruleset-box">
+                <span class="config-label"><kbd>O</kbd> Ruleset</span>
+                <div class="ruleset-toggle" role="group" aria-label="Choose ruleset">
+                  <button id="btn-ruleset-standard" type="button" class="chip-btn" aria-pressed="true">Standard play</button>
+                  <button id="btn-ruleset-operations" type="button" class="chip-btn" aria-pressed="false">Operations</button>
+                </div>
+              </div>
+              <div class="config-block">
+                <span class="config-label"><kbd>T</kbd> Theme</span>
+                <button id="menu-theme-btn" type="button" class="chip-btn">CLASSIC</button>
+              </div>
+              <div class="config-block career-block" id="menu-career-box">
+                <span class="config-label"><kbd>J</kbd>/<kbd>K</kbd> Career Mission</span>
+                <div class="career-picker">
+                  <button id="menu-stage-prev" type="button" class="icon-btn" aria-label="Previous mission">◀</button>
+                  <span id="menu-stage-label" class="career-title">1/8 Junior Operator</span>
+                  <button id="menu-stage-next" type="button" class="icon-btn" aria-label="Next mission">▶</button>
+                </div>
+                <small id="menu-stage-desc" class="career-desc"></small>
               </div>
             </div>
-            <div class="config-block">
-              <span class="config-label">Palette <kbd>T</kbd></span>
-              <button id="menu-theme-btn" type="button" class="chip-btn">CLASSIC</button>
-            </div>
-            <div class="config-block career-block" id="menu-career-box">
-              <span class="config-label">Career Mission <kbd>J</kbd>/<kbd>K</kbd></span>
-              <div class="career-picker">
-                <button id="menu-stage-prev" type="button" class="icon-btn" aria-label="Previous mission">◀</button>
-                <span id="menu-stage-label" class="career-title">1/8 Junior Operator</span>
-                <button id="menu-stage-next" type="button" class="icon-btn" aria-label="Next mission">▶</button>
+
+            <div id="menu-ops-offer" class="ops-offer-banner" hidden>
+              <div>
+                <strong>New to Operations?</strong>
+                <span>Practice inspecting payment evidence, rule precedence, and safe timeout retries (untimed, skippable).</span>
               </div>
-              <small id="menu-stage-desc" class="career-desc"></small>
+              <button id="menu-ops-offer-btn" type="button" class="btn-guide"><kbd>I</kbd> Try Operations practice</button>
             </div>
-          </div>
 
-          <div id="menu-ops-offer" class="ops-offer-banner" hidden>
-            <div>
-              <strong>New to Operations?</strong>
-              <span>Practice inspecting payment evidence, rule precedence, and safe timeout retries (untimed, skippable).</span>
+            <div class="menu-footer-actions">
+              <div class="menu-primary-btns">
+                <button id="menu-start-btn" type="button" class="btn-start"><kbd>ENTER</kbd> ▶ Start shift</button>
+                <button id="menu-tutorial-btn" type="button" class="btn-guide"><kbd>G</kbd> Learn to play</button>
+                <button id="menu-ops-practice-btn" type="button" class="btn-guide" hidden><kbd>I</kbd> Operations practice</button>
+              </div>
+              <div class="menu-secondary-btns">
+                <button id="menu-help-btn" type="button"><kbd>H</kbd> Guide</button>
+                <button id="menu-ach-btn" type="button"><kbd>A</kbd> Achievements <span id="menu-ach-count" class="btn-meta">0/10</span></button>
+                <button id="menu-rec-btn" type="button"><kbd>L</kbd> Records &amp; History</button>
+              </div>
             </div>
-            <button id="menu-ops-offer-btn" type="button" class="btn-guide">Try Operations practice <kbd>I</kbd></button>
-          </div>
+          </section>
 
-          <div class="menu-footer-actions">
-            <div class="menu-primary-btns">
-              <button id="menu-start-btn" type="button" class="btn-start">▶ Start shift <kbd>ENTER</kbd></button>
-              <button id="menu-tutorial-btn" type="button" class="btn-guide">Learn to play <kbd>G</kbd></button>
-              <button id="menu-ops-practice-btn" type="button" class="btn-guide" hidden>Operations practice <kbd>I</kbd></button>
-            </div>
-            <div class="menu-secondary-btns">
-              <button id="menu-help-btn" type="button">Guide <kbd>H</kbd></button>
-              <button id="menu-ach-btn" type="button">Achievements <kbd>A</kbd></button>
-              <button id="menu-rec-btn" type="button">Records &amp; History <kbd>L</kbd></button>
-            </div>
-          </div>
-          <p class="disclaimer">All payments and credits are fictional. Powered by the authoritative Python 10 Hz simulation engine.</p>
+          <div class="menu-divider-double" aria-hidden="true"></div>
+
+          <section class="menu-info-section" aria-labelledby="menu-disclaimer-title">
+            <h2 id="menu-disclaimer-title" class="menu-section-title">DISCLAIMER</h2>
+            <p class="disclaimer">All payments are fictional. No connection to banking systems.</p>
+          </section>
+
+          <div class="menu-divider-single" aria-hidden="true"></div>
+
+          <section class="menu-credit-section" aria-label="Developer credit">
+            <p class="menu-credit"><span class="menu-credit-label">DEVELOPED BY:</span> Denis Malendra</p>
+          </section>
         </div>
 
         <!-- Guided First Shift View (Shared Python Exercise) -->

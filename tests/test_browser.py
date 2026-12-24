@@ -187,6 +187,25 @@ class BrowserSessionTests(unittest.TestCase):
         self.assertEqual(rec_after["view"]["history"], [])
         self.assertEqual(rec_after["view"]["rows"], [])
 
+    def test_ascii_menu_sections_and_viewport_sizing(self):
+        from payment_rush import ui
+        s = BrowserSession()
+        compact = [ui.plain(ln) for ln in self.frame(s)["lines"]]
+        self.assertLessEqual(len(compact), ui.MIN_ROWS)
+        self.assertIn("  GAME SETTINGS", compact)
+        self.assertIn("  DISCLAIMER", compact)
+        self.assertIn("  All payments are fictional. No connection to banking systems.", compact)
+        self.assertIn("  DEVELOPED BY: Denis Malendra", compact)
+        self.assertFalse(any("[Q] Quit" in ln for ln in compact))
+
+        s.set_ascii_viewport(100, 30)
+        spacious = [ui.plain(ln) for ln in self.frame(s)["lines"]]
+        self.assertEqual(len(spacious), 30)
+        self.assertIn("  [A]     Achievements: 0/10", spacious)
+        self.assertIn("  [T]     Theme: classic", spacious)
+        self.assertIn("  [V]     Display: AUTO", spacious)
+        self.assertFalse(any("[Q] Quit" in ln for ln in spacious))
+
 
 if __name__ == "__main__":
     unittest.main()

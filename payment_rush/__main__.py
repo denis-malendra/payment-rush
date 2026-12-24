@@ -382,7 +382,7 @@ def play(args,sandbox):
                     if key in ("\r","\n"):
                         if g.mode=="career" and g.won and not demo: stage=min(profile["career_unlocked"],g.stage+1)
                         state="menu"
-            if state=="menu": lines=ui.menu(mode,diff,stage,profile,day,theme,color,display_mode,ruleset=ruleset)
+            if state=="menu": lines=ui.menu(mode,diff,stage,profile,day,theme,color,display_mode,ruleset=ruleset,rows=size.lines,cols=size.columns)
             elif state=="tutorial": lines=ui.tutorial_screen(tutorial.snapshot(),theme,color,cols=size.columns,rows=size.lines)
             elif state=="ops_practice": lines=ui.operations_practice_screen(ops_practice.snapshot(),theme,color,cols=size.columns,rows=size.lines)
             elif state=="help": lines=ui.help_screen(theme,color,in_shift=False)

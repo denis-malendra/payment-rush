@@ -9,6 +9,10 @@
 - Added presentation-only `BrowserSession.set_ascii_viewport(cols, rows)` (defaulting to `78×25`) and dynamic browser ASCII container measurement in `web/app.js` + `web/style.css` using computed monospace cell width and line height coalesced per animation frame (via `ResizeObserver`, `visualViewport`, and font-load readiness), clamping small mobile viewports to a scrollable `78×25` grid without pausing simulation and scoping `.` and history keys strictly to ASCII details without affecting the graphical Command Center or analytics.
 - Added acceptance suite `tests/test_v24_details.py` (T01–T18), updated `tests/test_v22_v23.py` (A19), and extended `tests/browser_smoke.cjs` (T17).
 
+### Main Menu Layout & Credits
+- Reorganized the terminal, browser ASCII, and browser Command Center main menu with a double-line separator and extra breathing room before a dedicated **GAME SETTINGS** section displaying control keys on the left and descriptions/values on the right (including inline `[A]` Achievements, `[T]` Theme, and `[V]` Display controls on the same row as their values, expanding cleanly on `≥ 30`-row terminals while keeping `78×25` compact compliance).
+- Added a double-line separated **DISCLAIMER** section (`All payments are fictional. No connection to banking systems.`) and a **DEVELOPED BY: Denis Malendra** section across both terminal and browser menus.
+
 ---
 
 ## Unreleased — Payment Rush 2.2 & 2.3 (Payment Details & Operations)

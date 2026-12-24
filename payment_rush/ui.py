@@ -167,37 +167,98 @@ def _format_flags(tx):
     return parts
 
 
-def menu(mode, diff, stage, profile, day, theme, color, display_mode="auto", ruleset="standard"):
+def menu(
+    mode,
+    diff,
+    stage,
+    profile,
+    day,
+    theme,
+    color,
+    display_mode="auto",
+    ruleset="standard",
+    rows=MIN_ROWS,
+    cols=MIN_COLS,
+):
     p = lambda t, c: paint(t, c, theme, color)
     disp = (display_mode or profile.get("display_mode", "auto")).upper()
     eff_ruleset = ruleset if mode == "arcade" else "standard"
     ruleset_lbl = RULESET_LABELS.get(eff_ruleset, "Standard play")
-    rules_line = (
-        f"  Ruleset: {ruleset_lbl:<14} [O] Standard/Operations   [I] Ops practice"
-        if mode == "arcade"
-        else f"  Ruleset: {ruleset_lbl:<14} (Operations available in Arcade mode)"
+    spacious = display_mode != "classic" and rows >= ENHANCED_MIN_ROWS
+    sep = "-" * 76
+
+    def key_row(key_lbl, desc, desc_kind="text"):
+        return f"  {p(f'{key_lbl:<7}', 'info')} {p(desc, desc_kind)}"
+
+    diff_desc = (
+        "Difficulty: normal (fixed)"
+        if mode == "daily"
+        else f"Difficulty: {diff.upper()} (change difficulty)"
     )
-    return [
+    if mode == "arcade":
+        rules_row = (
+            f"  {p('[O]    ', 'info')} "
+            + p(f"Ruleset: {ruleset_lbl}", "info" if eff_ruleset == "operations" else "text")
+            + f"   {p('[I]', 'info')} Ops practice"
+        )
+    else:
+        rules_row = key_row("[O]", f"Ruleset: {ruleset_lbl} (Operations in Arcade mode)")
+
+    career_row = key_row(
+        "[J/K]",
+        f"Career: {stage}/8 {MISSIONS[stage-1][0]} (select unlocked mission)",
+    )
+    ach_txt = f"Achievements: {len(profile['achievements'])}/{len(ACHIEVEMENTS)}"
+    best_txt = f"Best today ({day} UTC): {profile['daily'].get(day, 0):,}"
+
+    lines = [
         p("  PAYMENT RUSH    /    OPERATIONS ARCADE", "accent"),
         "  Keep payments moving. Stay calm when production fails.",
-        "-" * 76,
+        sep,
         p("  SELECT MODE", "info"),
         *[
             p(f"  {i+1} {NAMES[m]:<20} {DESCS[m]}", "accent" if m == mode else "text")
             for i, m in enumerate(MODES)
         ],
-        "-" * 76,
-        f"  Difficulty: {('normal (fixed)' if mode == 'daily' else diff.upper())}   [D] change difficulty",
-        p(rules_line, "info" if eff_ruleset == "operations" else "text"),
-        f"  Career: {stage}/8  {MISSIONS[stage-1][0]}   [J/K] select unlocked mission",
-        f"  {MISSIONS[stage-1][1]}",
-        f"  Best today ({day} UTC): {profile['daily'].get(day, 0):,}",
-        f"  Achievements: {len(profile['achievements'])}/{len(ACHIEVEMENTS)}   Theme: {theme}   Display: {disp}",
-        "",
-        "  [H] Guide   [A] Achievements   [L] Records   [T] Theme   [V] Display",
-        p("  [ENTER] Start shift    [G] Learn to play    [Q] Quit", "accent"),
-        "  All payments are fictional. No connection to banking systems.",
     ]
+    if spacious:
+        lines.append("")
+    lines += [
+        sep,
+        sep,
+        p("  GAME SETTINGS", "info"),
+        key_row("[D]", diff_desc),
+        rules_row,
+        career_row,
+    ]
+    if spacious:
+        lines += [
+            f"          {MISSIONS[stage-1][1]}",
+            key_row("[A]", ach_txt),
+            key_row("[T]", f"Theme: {theme}"),
+            key_row("[V]", f"Display: {disp}"),
+        ]
+    else:
+        lines.append(
+            f"  {p('[A]    ', 'info')} {ach_txt}   "
+            f"{p('[T]', 'info')} Theme: {theme}   "
+            f"{p('[V]', 'info')} Display: {disp}"
+        )
+    lines += [
+        f"  {p('[H]    ', 'info')} Guide   {p('[L]', 'info')} Records   {best_txt}",
+        p("  [ENTER] Start shift   [G] Learn to play   [Q] Quit", "accent"),
+    ]
+    if spacious:
+        lines.append("")
+    lines += [
+        sep,
+        sep,
+        p("  DISCLAIMER", "info"),
+        "  All payments are fictional. No connection to banking systems.",
+        sep,
+        f"  {p('DEVELOPED BY:', 'info')} Denis Malendra",
+    ]
+    return lines
 
 
 def help_screen(theme, color, in_shift=False):

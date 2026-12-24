@@ -827,11 +827,13 @@ function renderMenuView(view) {
   showView("menu");
   byId("menu-daily-badge").textContent = `Daily Best (${view.day}): ${view.daily_best.toLocaleString()}`;
   byId("menu-ach-badge").textContent = `Achievements: ${view.achievements_unlocked}/${view.achievements_total}`;
+  const achCountEl = byId("menu-ach-count");
+  if (achCountEl) achCountEl.textContent = `${view.achievements_unlocked}/${view.achievements_total}`;
 
   const tutBtn = byId("menu-tutorial-btn");
   tutBtn.innerHTML = view.tutorial_v1_seen
-    ? 'Replay tutorial <kbd>G</kbd>'
-    : 'Learn to play <kbd>G</kbd>';
+    ? '<kbd>G</kbd> Replay tutorial'
+    : '<kbd>G</kbd> Learn to play';
 
   const grid = byId("menu-modes");
   if (grid.childElementCount !== view.modes.length) {
@@ -877,8 +879,8 @@ function renderMenuView(view) {
   const opsPracticeBtn = byId("menu-ops-practice-btn");
   opsPracticeBtn.hidden = !opsAvail;
   opsPracticeBtn.innerHTML = view.operations_practice_seen
-    ? 'Replay Ops practice <kbd>I</kbd>'
-    : 'Operations practice <kbd>I</kbd>';
+    ? '<kbd>I</kbd> Replay Ops practice'
+    : '<kbd>I</kbd> Operations practice';
 
   byId("menu-theme-btn").textContent = view.theme.toUpperCase();
 

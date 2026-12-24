@@ -64,6 +64,10 @@ const { setTimeout: delay } = require("node:timers/promises");
     await page.locator("#loading-retry-btn").click();
     await page.waitForFunction(() => document.querySelector("#status").textContent.startsWith("Online"), {}, { timeout: 120000 });
     await page.locator("#view-menu").waitFor({ state: "visible" });
+    assert.equal((await page.locator("#menu-settings-title").innerText()).trim(), "GAME SETTINGS");
+    assert.equal((await page.locator("#menu-disclaimer-title").innerText()).trim(), "DISCLAIMER");
+    assert((await page.locator("#view-menu .disclaimer").innerText()).includes("All payments are fictional. No connection to banking systems."));
+    assert((await page.locator("#view-menu .menu-credit").innerText()).includes("DEVELOPED BY: Denis Malendra"));
 
     // T08: Guided First Shift (err each step, complete 5 steps, Start Arcade)
     await page.locator("#menu-tutorial-btn").click();
@@ -249,6 +253,10 @@ const { setTimeout: delay } = require("node:timers/promises");
     await page.getByRole("button", { name: /Play Online/ }).click();
     await page.waitForFunction(() => document.querySelector("#status").textContent.startsWith("Online"), {}, { timeout: 120000 });
     await page.locator("#view-menu").waitFor({ state: "visible" });
+    assert.equal((await page.locator("#menu-settings-title").innerText()).trim(), "GAME SETTINGS");
+    assert.equal((await page.locator("#menu-disclaimer-title").innerText()).trim(), "DISCLAIMER");
+    assert((await page.locator("#view-menu .disclaimer").innerText()).includes("All payments are fictional. No connection to banking systems."));
+    assert((await page.locator("#view-menu .menu-credit").innerText()).includes("DEVELOPED BY: Denis Malendra"));
     assert((await page.locator("#menu-tutorial-btn").innerText()).includes("Replay tutorial"));
     await page.locator("#menu-rec-btn").click();
     await page.locator("#view-records").waitFor({ state: "visible" });
