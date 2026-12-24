@@ -53,7 +53,7 @@ def graphql_detail(error):
 
 def api(path, data=None, method=None, project=None):
     url = "https://api.github.com/" + (
-        "graphql" if project else "repos/" + repo + "/" + path
+        "graphql" if project or path == "graphql" else "repos/" + repo + "/" + path
     )
     token = env["PROJECT_TOKEN" if project else "REPO_TOKEN"]
     req = Request(
@@ -71,7 +71,7 @@ def api(path, data=None, method=None, project=None):
         if not project and exc.code == 404 and path.startswith("git/ref/heads/"):
             raise
         raise RuntimeError(f"{operation} HTTP {exc.code}") from None
-    if project and result.get("errors"):
+    if (project or path == "graphql") and result.get("errors"):
         errors = result["errors"]
         if not isinstance(errors, list):
             errors = [errors]
@@ -526,11 +526,61 @@ def current(pr, n, sha):
     return identify(p) == n and p["state"] == "open" and p["head"]["sha"] == sha
 
 
+def merge_development(n, pr, sha):
+    if base != "main-dev" or not latest(pr, "implementation").startswith(
+        f"AI implementation head {sha} —"
+    ):
+        return False
+    owner, name = repo.split("/")
+    data = api(
+        "graphql",
+        {
+            "query": """query($owner:String!, $name:String!, $pr:Int!) {
+              repository(owner:$owner, name:$name) {
+                defaultBranchRef { name }
+                pullRequest(number:$pr) {
+                  reviewDecision
+                  reviewThreads(first:100) {
+                    nodes { isResolved }
+                    pageInfo { hasNextPage }
+                  }
+                }
+              }
+            }""",
+            "variables": {"owner": owner, "name": name, "pr": pr},
+        },
+    )["data"]["repository"]
+    pull = data["pullRequest"]
+    threads = pull["reviewThreads"]
+    if (
+        data["defaultBranchRef"]["name"] == base
+        or pull["reviewDecision"] not in (None, "APPROVED")
+        or threads["pageInfo"]["hasNextPage"]
+        or any(not t["isResolved"] for t in threads["nodes"])
+    ):
+        return False
+    # Refresh the target immediately before the SHA-conditional merge.
+    p = api(f"pulls/{pr}")
+    if (
+        identify(p) != n
+        or p["state"] != "open"
+        or p["draft"]
+        or p["head"]["sha"] != sha
+        or p["mergeable_state"] != "clean"
+    ):
+        return False
+    return api(
+        f"pulls/{pr}/merge", {"sha": sha, "merge_method": "merge"}, "PUT"
+    )["merged"]
+
+
 def decide(b, n, pr, sha, verdict, evidence):
     checks = ci(pr, sha) if verdict == "pass" else "not evaluated"
     state = transition(verdict, checks, automatic(), attempts(pr), limit())
     if not current(pr, n, sha) or b.items[n]["state"] != review:
         return
+    if state == human and merge_development(n, pr, sha):
+        state = done
     comment(
         pr,
         f"AI QA {sha} {state}\nVerdict {verdict}. CI {checks}.\n<pre>"

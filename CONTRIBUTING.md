@@ -19,7 +19,7 @@ Bug reports, balance feedback, scenario JSON, accessibility improvements and new
 5. Keep generated build products (`dist/`, `release-assets/`) and temporary `.patch` files out of tracked source.
 6. Open a PR explicitly targeting `main-dev` (`gh pr create --base main-dev`) describing the problem, the player-facing result, and your test environment.
 
-Agents may merge reviewed, passing development PRs into `main-dev` within their task scope. Only the owner manually merges a promotion PR from `main-dev` into `main`, which triggers production deployment.
+Agents are authorized to merge their reviewed, passing development PRs into `main-dev` without separate owner confirmation once review threads are resolved and branch rules allow it. Only the owner manually merges a promotion PR from `main-dev` into `main`, which triggers production deployment.
 
 Keep the Python engine authoritative and runtime dependencies minimal. For browser visual changes, use the versioned structured JSON state/event interface (`schema_version: 2`) rather than parsing ANSI strings, and never reveal hidden payment outcomes in animations. Never use real banking data, credentials, personal information, internal bank rules, real integration endpoints or proprietary assets. New rules must be generic, fictional and understandable to casual players. No hidden telemetry, cookies, browser storage persistence, or external network access without explicit approval.
 
