@@ -81,24 +81,24 @@ def play(args,sandbox):
     session_day=day
     run_counter=0
     opened_id=None
-    detail_page=0
+    detail_scroll=ui.DetailScrollState()
     audit_tab="log"
     audit_selection=0
     audit_opened_id=None
-    audit_detail_page=0
+    audit_detail_scroll=ui.DetailScrollState()
     if demo:
         run_counter+=1
         g=make_game(mode,diff,args.stage,args.seed,sandbox,day,ruleset=ruleset)
         state="game"
     def start_new_game(replay=False):
-        nonlocal g,paused,state,run_counter,opened_id,detail_page,audit_tab,audit_selection,audit_opened_id,audit_detail_page,session_day
+        nonlocal g,paused,state,run_counter,opened_id,audit_tab,audit_selection,audit_opened_id,session_day
         run_counter+=1
         opened_id=None
-        detail_page=0
+        detail_scroll.reset()
         audit_tab="log"
         audit_selection=0
         audit_opened_id=None
-        audit_detail_page=0
+        audit_detail_scroll.reset()
         if replay:
             g=make_game(g.mode,g.difficulty,g.stage,g.seed,sandbox,session_day,ruleset=g.ruleset)
         else:
@@ -107,10 +107,10 @@ def play(args,sandbox):
             g=make_game(mode,diff,stage,args.seed,sandbox,session_day,ruleset=eff_ruleset)
         paused,state=False,"game"
     def open_live_payment(pid):
-        nonlocal opened_id,detail_page
+        nonlocal opened_id
         if g is None or g.get_record(pid) is None: return False
         opened_id=pid
-        detail_page=0
+        detail_scroll.reset()
         g.record_store.set_pinned(pid,g._live_record_ids())
         for idx,tx in enumerate(g.queue):
             if tx.id==pid:
@@ -118,15 +118,16 @@ def play(args,sandbox):
                 break
         return True
     def close_live_payment():
-        nonlocal opened_id,detail_page
+        nonlocal opened_id
         opened_id=None
-        detail_page=0
+        detail_scroll.reset()
         if g is not None: g.record_store.set_pinned(None,g._live_record_ids())
     def finalize(abandoned=False):
-        nonlocal state,new,save_status,opened_id,detail_page,audit_opened_id
+        nonlocal state,new,save_status,opened_id,audit_opened_id
         new=[]
         close_live_payment()
         audit_opened_id=None
+        audit_detail_scroll.reset()
         if demo or g.mode=="sandbox":
             save_status="Practice/demo: scores not recorded."
         elif abandoned:
@@ -253,7 +254,7 @@ def play(args,sandbox):
                         audit_tab="log"
                         audit_selection=0
                         audit_opened_id=None
-                        audit_detail_page=0
+                        audit_detail_scroll.reset()
                         state="audit"
                         break
                     elif key=="?":
@@ -266,9 +267,11 @@ def play(args,sandbox):
                         close_live_payment()
                         batch_payment_locked=True
                     elif opened_id is not None and key=="left":
-                        detail_page=max(0,detail_page-1)
+                        detail_scroll.move(-1)
                     elif opened_id is not None and key=="right":
-                        detail_page+=1
+                        detail_scroll.move(1)
+                    elif opened_id is not None and key==".":
+                        detail_scroll.toggle_overflow()
                     elif not paused and not demo:
                         is_pay_cmd=key in ("1","2","3","4","c","r")
                         if is_pay_cmd and batch_payment_locked:
@@ -284,24 +287,28 @@ def play(args,sandbox):
                                         open_live_payment(q_ids[new_idx])
                                         batch_payment_locked=True
                             elif is_pay_cmd:
-                                q_idx=next((i for i,tx in enumerate(g.queue) if tx.id==opened_id),None)
-                                if q_idx is None:
-                                    rec=g.get_record(opened_id)
-                                    st="FLIGHT" if any(f.payment.id==opened_id for f in g.flights) else ("DLQ" if any(d.payment.id==opened_id for d in g.dlq) else (rec.closed_kind if rec and rec.closed_kind else "expired"))
-                                    g.notify(disabled_action_reason(key,st,in_queue=False,read_only=True),"warn")
+                                rec=g.get_record(opened_id)
+                                if rec is None:
+                                    g.notify("Record unavailable. Press Esc to return to queue.","warn")
                                     batch_payment_locked=True
                                 else:
-                                    tx=g.queue[q_idx]
-                                    legal=permitted_actions_for(tx.state,in_queue=True,read_only=False,game_over=g.over)
-                                    if key not in legal:
-                                        g.notify(disabled_action_reason(key,tx.state,in_queue=True,read_only=False),"warn")
+                                    q_idx=next((i for i,tx in enumerate(g.queue) if tx.id==opened_id),None)
+                                    if q_idx is None:
+                                        st="FLIGHT" if any(f.payment.id==opened_id for f in g.flights) else ("DLQ" if any(d.payment.id==opened_id for d in g.dlq) else (rec.closed_kind if rec.closed_kind else "expired"))
+                                        g.notify(disabled_action_reason(key,st,in_queue=False,read_only=True),"warn")
                                         batch_payment_locked=True
                                     else:
-                                        g.selection=q_idx
-                                        if key in ROUTES: g.route(ROUTES[key])
-                                        elif key=="c": g.check()
-                                        elif key=="r": g.retry()
-                                        batch_payment_locked=True
+                                        tx=g.queue[q_idx]
+                                        legal=permitted_actions_for(tx.state,in_queue=True,read_only=False,game_over=g.over)
+                                        if key not in legal:
+                                            g.notify(disabled_action_reason(key,tx.state,in_queue=True,read_only=False),"warn")
+                                            batch_payment_locked=True
+                                        else:
+                                            g.selection=q_idx
+                                            if key in ROUTES: g.route(ROUTES[key])
+                                            elif key=="c": g.check()
+                                            elif key=="r": g.retry()
+                                            batch_payment_locked=True
                             elif key=="f": g.failover()
                             elif key=="b": g.trip_breaker()
                             elif key=="e": g.recover_dlq()
@@ -340,13 +347,16 @@ def play(args,sandbox):
                     if audit_opened_id is not None:
                         if key in ("\x1b","backspace"):
                             audit_opened_id=None
-                            audit_detail_page=0
+                            audit_detail_scroll.reset()
                         elif key=="left":
-                            audit_detail_page=max(0,audit_detail_page-1)
+                            audit_detail_scroll.move(-1)
                         elif key=="right":
-                            audit_detail_page+=1
+                            audit_detail_scroll.move(1)
+                        elif key==".":
+                            audit_detail_scroll.toggle_overflow()
                         elif key in ("a","q"):
                             audit_opened_id=None
+                            audit_detail_scroll.reset()
                             state="game"
                     else:
                         if key in ("tab","left","right"):
@@ -361,7 +371,7 @@ def play(args,sandbox):
                             elif key in ("\r","\n"):
                                 if items and 0<=audit_selection<len(items):
                                     audit_opened_id=items[audit_selection]["id"]
-                                    audit_detail_page=0
+                                    audit_detail_scroll.reset()
                             elif key in ("a","q","\x1b"): state="game"
                         elif key in ("\r","\n","a","q","\x1b"): state="game"
                 else:
@@ -382,22 +392,24 @@ def play(args,sandbox):
             elif state=="game":
                 if opened_id is not None:
                     det=build_payment_detail(g,opened_id,f"run-{run_counter}",read_only=False)
-                    if det is not None:
-                        lines,detail_page=ui.payment_detail_screen(g,det,paused,theme,color,page=detail_page,rows=size.lines,cols=size.columns,read_only=False)
-                    else:
-                        close_live_payment()
-                        lines=ui.game_screen(g,paused,theme,color,demo,rows=size.lines,cols=size.columns,display_mode=display_mode,unicode_ok=unicode_ok)
+                    lines,det_state=ui.payment_detail_screen(
+                        g,det,paused,theme,color,scroll=detail_scroll,
+                        rows=size.lines,cols=size.columns,display_mode=display_mode,
+                        unicode_ok=unicode_ok,read_only=False,
+                    )
+                    detail_scroll.sync_from_render(det_state)
                 else:
                     lines=ui.game_screen(g,paused,theme,color,demo,rows=size.lines,cols=size.columns,display_mode=display_mode,unicode_ok=unicode_ok)
             elif state=="shop": lines=ui.upgrades(g,theme,color)
             elif state=="audit":
                 if audit_opened_id is not None:
                     det=build_payment_detail(g,audit_opened_id,f"run-{run_counter}",read_only=True)
-                    if det is not None:
-                        lines,audit_detail_page=ui.payment_detail_screen(g,det,True,theme,color,page=audit_detail_page,rows=size.lines,cols=size.columns,read_only=True)
-                    else:
-                        audit_opened_id=None
-                        lines=ui.audit(g,theme,color,tab=audit_tab,payments=build_audit_payments(g),selection=audit_selection,rows=size.lines,cols=size.columns)
+                    lines,det_state=ui.payment_detail_screen(
+                        g,det,True,theme,color,scroll=audit_detail_scroll,
+                        rows=size.lines,cols=size.columns,display_mode=display_mode,
+                        unicode_ok=unicode_ok,read_only=True,
+                    )
+                    audit_detail_scroll.sync_from_render(det_state)
                 else:
                     lines=ui.audit(g,theme,color,tab=audit_tab,payments=build_audit_payments(g),selection=audit_selection,rows=size.lines,cols=size.columns)
             else: lines=ui.results(g,new,save_status,theme,color,demo,rows_avail=size.lines)

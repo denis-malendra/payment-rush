@@ -99,22 +99,22 @@ class Terminal:
             self.buffer += data
         keys = []
         while self.buffer:
-            if self.buffer.startswith(b"\x1b[A"):
+            if self.buffer.startswith((b"\x1b[A", b"\x1bOA")):
                 keys.append("up")
                 self.buffer = self.buffer[3:]
-            elif self.buffer.startswith(b"\x1b[B"):
+            elif self.buffer.startswith((b"\x1b[B", b"\x1bOB")):
                 keys.append("down")
                 self.buffer = self.buffer[3:]
-            elif self.buffer.startswith(b"\x1b[C"):
+            elif self.buffer.startswith((b"\x1b[C", b"\x1bOC")):
                 keys.append("right")
                 self.buffer = self.buffer[3:]
-            elif self.buffer.startswith(b"\x1b[D"):
+            elif self.buffer.startswith((b"\x1b[D", b"\x1bOD")):
                 keys.append("left")
                 self.buffer = self.buffer[3:]
             elif self.buffer.startswith(b"\x1b"):
                 if self.escape_since is None:
                     self.escape_since = time.monotonic()
-                if self.buffer in (b"\x1b", b"\x1b[") and time.monotonic() - self.escape_since < 0.05:
+                if self.buffer in (b"\x1b", b"\x1b[", b"\x1bO") and time.monotonic() - self.escape_since < 0.05:
                     break
                 self.buffer = self.buffer[1:]
                 self.escape_since = None
