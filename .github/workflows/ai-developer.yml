@@ -1,0 +1,161 @@
+name: AI Developer
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Preview selection without claims or model calls
+        type: boolean
+        default: true
+  repository_dispatch:
+    types: [ai-rework]
+concurrency:
+  group: ai-development
+  cancel-in-progress: false
+permissions:
+  contents: read
+env:
+  BASE: ${{ vars.AI_BASE_BRANCH }}
+  OWNER: ${{ vars.AI_PROJECT_OWNER }}
+  NUMBER: ${{ vars.AI_PROJECT_NUMBER }}
+  AUTO: ${{ vars.AI_AUTO_REWORK }}
+  MAXIMUM: ${{ vars.AI_MAX_REWORK_ATTEMPTS }}
+  REQUIRED: ${{ vars.AI_REQUIRED_CHECKS }}
+jobs:
+  select:
+    if: >-
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      (github.event_name != 'schedule' || vars.AI_AUTOMATION_MODE == 'scheduled')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      issue: ${{ steps.pick.outputs.issue }}
+      sha: ${{ steps.pick.outputs.sha }}
+      pr: ${{ steps.pick.outputs.pr }}
+      attempt: ${{ steps.pick.outputs.attempt }}
+      parent: ${{ steps.pick.outputs.parent }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          persist-credentials: false
+      - id: pick
+        run: python -I control/.github/codex/pipeline.py plan
+        env:
+          REPO_TOKEN: ${{ secrets.AI_REPO_TOKEN }}
+          PROJECT_TOKEN: ${{ secrets.AI_PROJECT_TOKEN }}
+          DRY: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: steps.pick.outputs.issue
+        with:
+          name: task
+          path: task.txt
+          if-no-files-found: error
+          retention-days: 1
+
+  model:
+    needs: select
+    if: needs.select.outputs.issue
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      PARENT: ${{ needs.select.outputs.parent }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ needs.select.outputs.sha }}
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: task
+          path: .
+      - if: needs.select.outputs.pr != '0'
+        run: python -I control/.github/codex/pipeline.py guard
+      - run: git init -q
+      - uses: openai/codex-action@72a8252ca7bc8723ad872daa57b92783c378dc11
+        with:
+          openai-api-key: ${{ secrets.OPENAI_API_KEY }}
+          codex-version: '0.180.0'
+          safety-strategy: drop-sudo
+          sandbox: workspace-write
+          prompt-file: control/.github/codex/developer.md
+      - run: |
+          git -C source add -N .
+          git -C source diff --no-ext-diff --binary HEAD > change.patch
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: change
+          path: change.patch
+          if-no-files-found: error
+          retention-days: 1
+
+  tests:
+    needs: [select, model]
+    if: needs.select.outputs.issue
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ needs.select.outputs.sha }}
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: change
+          path: input
+      - run: python -I control/.github/codex/pipeline.py validate
+      - working-directory: source
+        run: |
+          npm install --ignore-scripts --no-save --no-package-lock playwright@1.62.1
+          npx --no-install playwright install --with-deps chromium
+          bash ../control/.github/codex/checks.sh
+
+  report:
+    needs: [select, model, tests]
+    if: always() && needs.select.outputs.issue
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ needs.select.outputs.sha }}
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: needs.model.result == 'success'
+        with:
+          name: change
+          path: input
+      - if: always()
+        run: python -I control/.github/codex/pipeline.py publish
+        env:
+          REPO_TOKEN: ${{ secrets.AI_REPO_TOKEN }}
+          PROJECT_TOKEN: ${{ secrets.AI_PROJECT_TOKEN }}
+          SHA: ${{ needs.select.outputs.sha }}
+          ISSUE: ${{ needs.select.outputs.issue }}
+          PR: ${{ needs.select.outputs.pr }}
+          ATTEMPT: ${{ needs.select.outputs.attempt }}
+          MODEL: ${{ needs.model.result }}
+          TESTS: ${{ needs.tests.result }}

@@ -1,0 +1,679 @@
+"""Trusted controller. Run with python -I from a clean default-branch checkout."""
+
+import html
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+env = os.environ
+repo = env.get("GITHUB_REPOSITORY")
+base = env.get("BASE") or "main-dev"
+ready, active, review, human, rework, blocked, done = states = (
+    "Ready for AI",
+    "In progress",
+    "QA review",
+    "Human review",
+    "Rework",
+    "Blocked",
+    "Done",
+)
+
+
+def api(path, data=None, method=None, project=False):
+    url = "https://api.github.com/" + (
+        "graphql" if project else "repos/" + repo + "/" + path
+    )
+    token = env["PROJECT_TOKEN" if project else "REPO_TOKEN"]
+    req = Request(
+        url,
+        json.dumps(data).encode() if data is not None else None,
+        {"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+        method=method,
+    )
+    with urlopen(req, timeout=30) as r:
+        result = json.loads(r.read() or b"null")
+    if project and result.get("errors"):
+        raise RuntimeError(
+            "Projects API error. Check owner, fields and token permissions"
+        )
+    return result
+
+
+def pages(path, key=None):
+    for n in range(1, 1001):
+        r = api(path + ("&" if "?" in path else "?") + f"per_page=100&page={n}")
+        rows = r[key] if key else r
+        yield from rows
+        if len(rows) < 100:
+            return
+    raise RuntimeError("Pagination limit")
+
+
+def connection(field, selection):
+    cursor = None
+    while True:
+        fragment = (
+            "projectV2(number:$number){id "
+            + field
+            + "(first:50,after:$cursor){pageInfo{hasNextPage endCursor} nodes{"
+            + selection
+            + "}}}"
+        )
+        query = (
+            "query($owner:String!,$number:Int!,$cursor:String){repositoryOwner(login:$owner){... on User{"
+            + fragment
+            + "} ... on Organization{"
+            + fragment
+            + "}}}"
+        )
+        p = api(
+            "",
+            {
+                "query": query,
+                "variables": {
+                    "owner": env["OWNER"],
+                    "number": int(env["NUMBER"]),
+                    "cursor": cursor,
+                },
+            },
+            project=True,
+        )["data"]["repositoryOwner"]["projectV2"]
+        yield p["id"], p[field]["nodes"]
+        info = p[field]["pageInfo"]
+        if not info["hasNextPage"]:
+            return
+        cursor = info["endCursor"]
+
+
+class Board:
+    def __init__(self):
+        fields = {
+            f["name"]: f
+            for self.id, rows in connection(
+                "fields", "... on ProjectV2SingleSelectField{id name options{id name}}"
+            )
+            for f in rows
+            if f
+        }
+        self.field = fields["Status"]["id"]
+        self.options = {o["name"]: o["id"] for o in fields["Status"]["options"]}
+        if not set(states) <= self.options.keys():
+            raise ValueError("Missing Status options")
+        self.items = {}
+        for _, rows in connection(
+            "items",
+            """id isArchived
+            status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}
+            priority:fieldValueByName(name:"Priority"){... on ProjectV2ItemFieldSingleSelectValue{name} ... on ProjectV2ItemFieldNumber{number}}
+            content{__typename ... on Issue{number state repository{nameWithOwner}}}""",
+        ):
+            for row in rows:
+                issue = row["content"] or {}
+                if (
+                    row["isArchived"]
+                    or issue.get("__typename") != "Issue"
+                    or issue["repository"]["nameWithOwner"] != repo
+                ):
+                    continue
+                row["state"] = (row["status"] or {}).get("name")
+                row["open"] = issue["state"] == "OPEN"
+                self.items[issue["number"]] = row
+
+    def move(self, n, state):
+        row = self.items[n]
+        if state == row["state"]:
+            return
+        api(
+            "",
+            {
+                "query": """mutation($p:ID!,$i:ID!,$f:ID!,$o:String!){
+        updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,fieldId:$f,value:{singleSelectOptionId:$o}}){projectV2Item{id}}}""",
+                "variables": {
+                    "p": self.id,
+                    "i": row["id"],
+                    "f": self.field,
+                    "o": self.options[state],
+                },
+            },
+            project=True,
+        )
+        print(f"#{n}: {row['state']} -> {state}")
+        row["state"] = state
+
+
+def rank(pair):
+    n, row = pair
+    p = row["priority"] or {}
+    name = p.get("name", "").lower().split()
+    label = name[0] if name else ""
+    return (
+        p.get(
+            "number",
+            int(label[1:])
+            if re.fullmatch("p[0-9]+", label)
+            else {"critical": 0, "urgent": 0, "high": 1, "medium": 2, "low": 3}.get(
+                label, 999
+            ),
+        ),
+        n,
+    )
+
+
+def branch(n):
+    return f"codex/ai-issue-{n}"
+
+
+def candidates(items, prs):
+    for n, row in sorted(items.items(), key=rank):
+        if not row["open"] or row["state"] != ready:
+            continue
+        if any(
+            p["head"]["ref"] == branch(n)
+            or re.search(rf"(?:#|/issues/){n}\b", p["title"] + " " + (p["body"] or ""))
+            for p in prs
+        ):
+            continue
+        yield n
+
+
+def ref(name):
+    try:
+        return api("git/ref/heads/" + name)["object"]["sha"]
+    except HTTPError as e:
+        if e.code != 404:
+            raise
+        return None
+
+
+def output(**values):
+    with open(env["GITHUB_OUTPUT"], "a") as out:
+        for k, v in values.items():
+            if not re.fullmatch("[a-zA-Z0-9_.-]+", str(v)):
+                raise ValueError(k)
+            print(f"{k}={v}", file=out)
+
+
+def comment(n, text):
+    link = f"https://github.com/{repo}/actions/runs/" + env["GITHUB_RUN_ID"]
+    api(f"issues/{n}/comments", {"body": text + "\n\n[Run evidence](" + link + ")"})
+
+
+def identify(p):
+    m = re.fullmatch(r"codex/ai-issue-([1-9][0-9]*)", p["head"]["ref"])
+    if (
+        not m
+        or (p["head"]["repo"] or {}).get("full_name") != repo
+        or p["base"]["ref"] != base
+    ):
+        return
+    n = int(m[1])
+    if p["user"]["login"] == env["BOT"] and (p["body"] or "").startswith(
+        f"Closes #{n}\n\nAI implementation "
+    ):
+        return n
+
+
+def latest(pr, kind):
+    prefix = "AI " + kind + " "
+    return next(
+        (
+            c["body"]
+            for c in reversed(list(pages(f"issues/{pr}/comments")))
+            if c["user"]["login"] == env["BOT"] and c["body"].startswith(prefix)
+        ),
+        "",
+    )
+
+
+def automatic():
+    return env.get("AUTO", "").lower() == "true"
+
+
+def limit():
+    return max(0, min(10, int(env.get("MAXIMUM") or "2")))
+
+
+def plan(b, event):
+    pr = 0
+    attempt = 0
+    feedback = ""
+    if env["GITHUB_EVENT_NAME"] == "repository_dispatch":
+        if not automatic():
+            return
+        payload = event["client_payload"]
+        pr = int(payload["pr"])
+        p = api(f"pulls/{pr}")
+        n = identify(p)
+        sha = p["head"]["sha"]
+        if (
+            not n
+            or p["state"] != "open"
+            or sha != payload["sha"]
+            or b.items[n]["state"] != rework
+            or not b.items[n]["open"]
+        ):
+            return
+        feedback = latest(pr, "QA")
+        if not feedback.startswith(f"AI QA {sha} Rework\n"):
+            return
+        attempt = attempts(pr) + 1
+        if attempt > limit():
+            b.move(n, blocked)
+            return
+    else:
+        prs = list(pages("pulls?state=open"))
+        n = next(
+            (
+                i
+                for i in candidates(b.items, prs)
+                if not ref(branch(i)) and not linked(i)
+            ),
+            None,
+        )
+        print("Selected", n)
+        if not n or env.get("DRY") != "false":
+            return
+        sha = ref(base)
+        if not sha:
+            raise ValueError("Unknown base")
+    issue = api(f"issues/{n}")
+    if issue["state"] != "open" or "pull_request" in issue:
+        return
+    Path("task.txt").write_text(json.dumps([issue["title"], issue["body"], feedback]))
+    if not pr:
+        api("git/refs", {"ref": "refs/heads/" + branch(n), "sha": sha})
+    try:
+        b.move(n, active)
+        output(
+            issue=n,
+            sha=sha,
+            pr=pr,
+            attempt=attempt,
+            parent=p["base"]["sha"] if pr else sha,
+        )
+    except Exception:
+        b.move(n, blocked)
+        comment(pr or n, "Claim failed")
+        raise
+
+
+def linked(n):
+    for e in pages(f"issues/{n}/timeline"):
+        obj = (e.get("source") or {}).get("issue", {})
+        if obj.get("pull_request") and obj.get("state") == "open":
+            return True
+    return False
+
+
+def attempts(pr):
+    return sum(
+        c["user"]["login"] == env["BOT"] and c["body"].startswith("AI rework commit ")
+        for c in pages(f"issues/{pr}/comments")
+    )
+
+
+def git(*args):
+    return subprocess.check_output(["git", "-C", "source", *args])
+
+
+def validate(path, status, mode, data):
+    if mode != "100644" or len(data) > 200000 or b"\0" in data:
+        raise ValueError("Invalid blob")
+    text = data.decode()
+    if re.search(
+        r"(?i)OPENAI_API_KEY|AI_(REPO|PROJECT)_TOKEN|github_token|os\.environ|getenv\(",
+        text,
+    ):
+        raise ValueError("Credential access")
+
+    if re.fullmatch(r"tests/test_ai_[a-z0-9_]+\.py", path) and status == "A":
+        return
+    if status != "M" or not re.fullmatch(
+        r"payment_rush/(engine|browser|ui|demo|tutorial|payment_details)\.py|web/(app\.js|style\.css)|docs/DESIGN\.md",
+        path,
+    ):
+        raise ValueError("Protected path")
+
+
+def patch():
+    f = Path("input/change.patch")
+    if f.is_symlink() or f.stat().st_size > 250000:
+        raise ValueError("Invalid patch")
+    git("apply", "--cached", "--whitespace=error", "../input/change.patch")
+    entries = []
+    for line in (
+        git("diff", "--cached", "--raw", "--no-abbrev", "--no-renames")
+        .decode()
+        .splitlines()
+    ):
+        meta, path = line.split("\t")
+        old, mode, _, oid, status = meta.split()
+        if old not in (":100644", ":000000"):
+            raise ValueError("Mode change")
+        data = git("cat-file", "blob", oid)
+        validate(path, status, mode, data)
+        entries.append(
+            {"path": path, "mode": mode, "type": "blob", "content": data.decode()}
+        )
+    if not entries or len(entries) > 16:
+        raise ValueError("Unexpected patch size")
+    return entries
+
+
+def publish(b, n, pr, sha):
+    if env["TESTS"] != "success" or env["MODEL"] != "success":
+        raise RuntimeError("Development or checks failed")
+    entries = patch()
+    if not pr and not any(e["path"].startswith("tests/") for e in entries):
+        raise ValueError("Missing regression test")
+    if ref(branch(n)) != sha or api(f"issues/{n}")["state"] != "open":
+        raise ValueError("Stale claim")
+    if pr:
+        p = api(f"pulls/{pr}")
+        if identify(p) != n or p["state"] != "open" or attempts(pr) >= limit():
+            raise ValueError("Invalid rework")
+    elif linked(n) or n not in candidates(
+        {n: dict(b.items[n], state=ready)}, list(pages("pulls?state=open"))
+    ):
+        raise ValueError("Competing PR")
+    tree = api(
+        "git/trees",
+        {"base_tree": api("git/commits/" + sha)["tree"]["sha"], "tree": entries},
+    )
+    head = api(
+        "git/commits",
+        {
+            "message": f"Implement #{n} (attempt {env['ATTEMPT']})",
+            "tree": tree["sha"],
+            "parents": [sha],
+        },
+    )["sha"]
+    if pr:
+        comment(pr, "AI rework commit " + head)
+    b.move(n, review)
+    api("git/refs/heads/" + branch(n), {"sha": head, "force": False}, "PATCH")
+    if not pr:
+        pr = api(
+            "pulls",
+            {
+                "title": f"Implement issue #{n}",
+                "head": branch(n),
+                "base": base,
+                "body": f"Closes #{n}\n\nAI implementation {head}",
+            },
+        )["number"]
+    comment(
+        pr, "AI implementation head " + head + " — regression and build checks passed"
+    )
+
+
+def ci(pr, sha):
+    # Require both repository workflows for the PR, including Pages browser smoke.
+    head_branch = api(f"pulls/{pr}")["head"]["ref"]
+    for file in ("ci.yml", "pages.yml"):
+        runs = pages(
+            f"actions/workflows/{file}/runs?event=pull_request&head_sha={sha}",
+            "workflow_runs",
+        )
+        run = next(
+            (
+                r
+                for r in runs
+                if r["head_sha"] == sha
+                and (
+                    any(p["number"] == pr for p in r["pull_requests"])
+                    or (
+                        not r["pull_requests"]
+                        and r["head_branch"] == head_branch
+                        and (r["head_repository"] or {}).get("full_name") == repo
+                    )
+                )
+            ),
+            None,
+        )
+        if not run or run["status"] != "completed":
+            return "pending"
+        if run["conclusion"] != "success":
+            return "failed"
+    required = {
+        (c.strip(), None) for c in env.get("REQUIRED", "").split(",") if c.strip()
+    }
+    for rule in pages("rules/branches/" + base):
+        if rule["type"] == "required_status_checks":
+            for check in rule["parameters"]["required_status_checks"]:
+                required.add((check["context"], check.get("integration_id")))
+    for context, app in required:
+        checks = [
+            c
+            for c in pages(f"commits/{sha}/check-runs", "check_runs")
+            if c["name"] == context and (not app or c["app"]["id"] == app)
+        ]
+        statuses = [
+            s
+            for s in pages(f"commits/{sha}/statuses")
+            if not app and s["context"] == context
+        ]
+        if not checks and not statuses:
+            return "pending"
+        if (
+            any(c["status"] != "completed" for c in checks)
+            or statuses
+            and statuses[0]["state"] == "pending"
+        ):
+            return "pending"
+        if (
+            any(c["conclusion"] != "success" for c in checks)
+            or statuses
+            and statuses[0]["state"] != "success"
+        ):
+            return "failed"
+    return "success"
+
+
+def transition(verdict, checks, auto, count, maximum):
+    if verdict == "error" or checks == "failed":
+        return blocked
+    if verdict == "findings":
+        return blocked if auto and count >= maximum else rework
+    if verdict == "pass":
+        return human if checks == "success" else review
+    return blocked
+
+
+def current(pr, n, sha):
+    p = api(f"pulls/{pr}")
+    return identify(p) == n and p["state"] == "open" and p["head"]["sha"] == sha
+
+
+def decide(b, n, pr, sha, verdict, evidence):
+    checks = ci(pr, sha) if verdict == "pass" else "not evaluated"
+    state = transition(verdict, checks, automatic(), attempts(pr), limit())
+    if not current(pr, n, sha) or b.items[n]["state"] != review:
+        return
+    comment(
+        pr,
+        f"AI QA {sha} {state}\nVerdict {verdict}. CI {checks}.\n<pre>"
+        + html.escape(evidence[:6000]).replace("@", "&#64;")
+        + "</pre>",
+    )
+    b.move(n, state)
+    if state == rework and automatic():
+        api(
+            "dispatches",
+            {"event_type": "ai-rework", "client_payload": {"pr": pr, "sha": sha}},
+        )
+
+
+def inspect_pr(b, p, scheduled):
+    n = identify(p)
+    if not n or n not in b.items:
+        return
+    pr = p["number"]
+    sha = p["head"]["sha"]
+    row = b.items[n]
+    if p.get("merged_at"):
+        b.move(n, done)
+        return
+    if (
+        p["state"] != "open"
+        or not row["open"]
+        or row["state"] not in (review, human, rework)
+    ):
+        return
+    previous = latest(pr, "QA")
+    if scheduled:
+        if (
+            row["state"] == review
+            and previous.startswith(f"AI QA {sha} QA review\nVerdict pass.")
+            and ci(pr, sha) != "pending"
+        ):
+            decide(
+                b,
+                n,
+                pr,
+                sha,
+                "pass",
+                "Reconciled prior QA pass for this head. See earlier run for tests and review.",
+            )
+        return
+    if row["state"] == rework and previous.startswith(f"AI QA {sha} "):
+        return
+    if not current(pr, n, sha):
+        return
+    b.move(n, review)
+    issue = api(f"issues/{n}")
+    Path("task.txt").write_text(json.dumps([issue["title"], issue["body"]]))
+    output(issue=n, pr=pr, sha=sha, parent=p["base"]["sha"])
+
+
+def prepare(b, event):
+    scheduled = env["GITHUB_EVENT_NAME"] == "schedule"
+    if scheduled:
+        pulls = pages("pulls?state=open")
+    else:
+        run = event["workflow_run"]
+        match = re.fullmatch(r"AI QA PR ([1-9][0-9]*)", run["display_title"])
+        if not match or run["event"] not in ("workflow_dispatch", "pull_request"):
+            return
+        if (
+            run["event"] == "workflow_dispatch"
+            and run["head_branch"] != event["repository"]["default_branch"]
+        ):
+            return
+        pulls = [api("pulls/" + match[1])]
+    for p in pulls:
+        if (
+            not scheduled
+            and run["event"] == "pull_request"
+            and not p.get("merged_at")
+            and (
+                p["head"]["sha"] != run["head_sha"]
+                or p["head"]["ref"] != run["head_branch"]
+            )
+        ):
+            continue
+        if not identify(p):
+            continue
+        try:
+            inspect_pr(b, p, scheduled)
+        except Exception:
+            n = identify(p)
+            if (
+                n in b.items
+                and b.items[n]["state"] == review
+                and current(p["number"], n, p["head"]["sha"])
+            ):
+                b.move(n, blocked)
+                comment(p["number"], "QA preparation failed")
+            raise
+        if not scheduled:
+            return
+
+
+def finish(b, n, pr, sha):
+    if env["MODEL"] != "success":
+        return decide(
+            b,
+            n,
+            pr,
+            sha,
+            "error",
+            f"Review job {env['MODEL']}, checks {env['TESTS']}. Inspect logs before retry.",
+        )
+    f = Path("input/result.json")
+    if f.stat().st_size > 32000:
+        raise ValueError("Oversized result")
+    result = json.loads(f.read_text())
+    if (
+        result["verdict"] not in ("pass", "findings", "error")
+        or not isinstance(result["evidence"], str)
+        or not result["evidence"].strip()
+    ):
+        raise ValueError("Invalid review")
+    if env["TESTS"] != "success" and result["verdict"] != "findings":
+        result["verdict"] = "error"
+    decide(
+        b,
+        n,
+        pr,
+        sha,
+        result["verdict"],
+        f"Regression suite, demos, web build and Chromium job: {env['TESTS']}.\n"
+        + result["evidence"],
+    )
+
+
+def main(cmd):
+    if cmd == "validate":
+        patch()
+        git("checkout-index", "-af")
+        return
+    if cmd == "guard":
+        for line in (
+            git("diff", "--raw", "--no-renames", env["PARENT"] + "...HEAD")
+            .decode()
+            .splitlines()
+        ):
+            meta, path = line.split("\t")
+            _, mode, _, _, status = meta.split()
+            validate(path, status, mode, git("show", "HEAD:" + path))
+        return
+    env["BOT"] = json.load(
+        urlopen(
+            Request(
+                "https://api.github.com/user",
+                headers={"Authorization": "Bearer " + env["REPO_TOKEN"]},
+            ),
+            timeout=30,
+        )
+    )["login"]
+    b = Board()
+    event = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_text())
+    if cmd == "plan":
+        return plan(b, event)
+    if cmd == "prepare":
+        return prepare(b, event)
+    n, pr, sha = int(env["ISSUE"]), int(env["PR"]), env["SHA"]
+    if b.items[n]["state"] != (active if cmd == "publish" else review):
+        return
+    try:
+        if cmd == "publish":
+            publish(b, n, pr, sha)
+        else:
+            finish(b, n, pr, sha)
+    except Exception:
+        if not pr or current(pr, n, sha) or cmd == "publish":
+            b.move(n, blocked)
+            comment(
+                pr or n, f"Automation failed during {cmd} for {sha}. Check job logs."
+            )
+        raise
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])
