@@ -4,6 +4,16 @@ from enum import Enum
 import math
 import random
 
+from .payment_details import (
+    POLICY_EXPLANATIONS,
+    RULESETS,
+    PaymentRecord,
+    PaymentRecordStore,
+    format_payment_id,
+    generate_identity,
+    status_label_for,
+)
+
 TICKS = 10
 
 POLICY_STRIP = "Repeat \u2192 4 Reject \u00b7 Risk \u2192 3 Review \u00b7 Urgent \u2192 1 Instant \u00b7 Otherwise \u2192 2 Standard"
@@ -55,6 +65,7 @@ class Route(str, Enum):
 
 LANES = (Route.INSTANT, Route.STANDARD, Route.REVIEW)
 DIFFICULTIES = {"easy": (32, 180, 7), "normal": (24, 145, 5), "hard": (17, 120, 4)}
+OPERATIONS_DIFFICULTIES = {"easy": (65, 350, 7), "normal": (50, 250, 5), "hard": (35, 180, 4)}
 MODES = ("arcade", "career", "survival", "incident", "daily", "sandbox")
 MISSIONS = (
     ("Junior Operator", "Learn regular and urgent routing.", 1),
@@ -132,6 +143,11 @@ class Payment:
     check_until: int = 0
     from_dlq: bool = False
     held_ticks: int = 0
+    attempts: int = 0
+    pre_check_state: str | None = None
+    last_flight_unknown: bool = False
+    dlq_source_state: str | None = None
+    has_outcome_data: bool = True
 
     @property
     def route(self):
@@ -155,14 +171,20 @@ class DlqItem:
 
 class Game:
     """One run. Time is virtual, and each simulated operation is serialized."""
-    def __init__(self, mode="arcade", difficulty="normal", seed=None, stage=1, sandbox=None):
+    def __init__(self, mode="arcade", difficulty="normal", seed=None, stage=1, sandbox=None, ruleset="standard"):
         if mode not in MODES or difficulty not in DIFFICULTIES:
             raise ValueError("Invalid mode or difficulty")
+        if ruleset not in RULESETS:
+            raise ValueError("Invalid ruleset")
+        if ruleset == "operations" and mode != "arcade":
+            raise ValueError("Operations ruleset is only available in Arcade mode.")
         self.mode, self.difficulty, self.stage = mode, difficulty, max(1, min(8, stage))
+        self.ruleset = ruleset
         self.seed = seed if seed is not None else random.SystemRandom().randrange(2**32)
         self.rng = random.Random(self.seed)
         self.event_rng = random.Random(self.seed ^ 0xA17E)
-        self.interval, self.deadline, self.max_health = DIFFICULTIES[difficulty]
+        diff_table = OPERATIONS_DIFFICULTIES if ruleset == "operations" else DIFFICULTIES
+        self.interval, self.deadline, self.max_health = diff_table[difficulty]
         self.tick, self.remainder = 0, 0.0
         self.ended = False
         self.duration = {"arcade": 900, "career": 600, "survival": None, "incident": 900,
@@ -180,6 +202,7 @@ class Game:
         self.queue, self.flights, self.log = [], [], []
         self.dlq: list[DlqItem] = []
         self.references, self.settled_refs, self.closed_ids = [], set(), set()
+        self.record_store = PaymentRecordStore()
         self.selection, self.serial = 0, 0
         self.next_arrival = self.interval
         self.next_incident = 80 if mode == "incident" else 180
@@ -213,8 +236,74 @@ class Game:
             "unknown_expired": 0,
             "mismatch_expired": 0,
         }
-        self.message, self.message_type = "Select a payment; press 1-4 to send it.", "info"
+        self.message, self.message_type = (
+            "Open a payment with Enter or click to inspect before routing."
+            if ruleset == "operations"
+            else "Select a payment; press 1-4 to send it.",
+            "info",
+        )
         self.spawn()
+
+    def _live_record_ids(self):
+        return (
+            {p.id for p in self.queue}
+            | {f.payment.id for f in self.flights}
+            | {item.payment.id for item in self.dlq}
+        )
+
+    def _ensure_record(self, p):
+        """Return the shift PaymentRecord for p, synthesizing one deterministically for fixture payments."""
+        rec = self.record_store.get(p.id)
+        if rec is not None:
+            return rec
+        orig = self.record_store.get_original(p.reference) if p.duplicate else None
+        exact = bool(p.duplicate and self.ruleset == "operations" and orig is not None)
+        identity = orig.identity if exact else generate_identity(self.seed, p.id, p.risk)
+        if not p.duplicate:
+            self.record_store.register_original(p.id, p.reference, p.cents, p.source, p.urgent, p.risk, identity)
+        rec = PaymentRecord(
+            id=p.id,
+            reference=p.reference,
+            cents=p.cents,
+            source=p.source,
+            urgent=p.urgent,
+            risk=p.risk,
+            duplicate=p.duplicate,
+            created_tick=p.created,
+            identity=identity,
+            prior_match_id=orig.id if orig is not None else None,
+            prior_match_cents=orig.cents if orig is not None else None,
+            prior_match_exact=exact,
+            attempts=p.attempts,
+            last_lane=p.route_used.value if p.route_used else None,
+            last_activity_tick=p.created,
+        )
+        rec.add_event(p.created, "received", detail="Received")
+        if p.duplicate or p.risk:
+            parts = []
+            if p.duplicate:
+                parts.append("Matching earlier reference")
+            if p.risk and identity.risk_finding:
+                parts.append(identity.risk_finding)
+            rec.add_event(p.created, "findings", detail="; ".join(parts))
+        self.record_store.add(rec)
+        return rec
+
+    def get_record(self, payment_id):
+        """Resolve a shift PaymentRecord by integer payment ID, synthesizing if currently live."""
+        rec = self.record_store.get(payment_id)
+        if rec is not None:
+            return rec
+        for p in self.queue:
+            if p.id == payment_id:
+                return self._ensure_record(p)
+        for f in self.flights:
+            if f.payment.id == payment_id:
+                return self._ensure_record(f.payment)
+        for item in self.dlq:
+            if item.payment.id == payment_id:
+                return self._ensure_record(item.payment)
+        return None
 
     def _emit(self, kind, **data):
         self.event_seq += 1
@@ -332,12 +421,25 @@ class Game:
             del self.log[100:]
 
     def _park_dlq(self, p, reason):
+        rec = self._ensure_record(p)
         if p.reference in self.settled_refs:
+            rec.closed_kind = "duplicate_prevented"
+            rec.closed_reason = f"{reason}; reference already settled."
+            rec.last_result = "Duplicate prevented"
+            rec.bump_revision()
+            self.record_store.mark_closed(p.id, self._live_record_ids())
             return
         if any(item.payment.id == p.id for item in self.dlq):
             return
         if len(self.dlq) >= 5:
-            self.dlq.pop(0)
+            evicted = self.dlq.pop(0)
+            ev_rec = self._ensure_record(evicted.payment)
+            if ev_rec.closed_kind == "dlq":
+                ev_rec.closed_kind = "expired"
+                ev_rec.closed_reason = f"{evicted.reason} \u00b7 Evicted from recovery queue"
+                ev_rec.last_result = "Expired"
+                ev_rec.bump_revision()
+            self.record_store.mark_closed(evicted.payment.id, self._live_record_ids())
         self.dlq.append(DlqItem(p, reason, self.tick, self.tick + 120))
         self._emit("dlq_added", payment_id=p.id, reference=p.reference, reason=reason, dlq_count=len(self.dlq))
 
@@ -365,27 +467,77 @@ class Game:
         dup = bool(complex_rules and self.references and self.rng.random() < .16)
         ref = self.rng.choice(self.references) if dup else f"{self.serial:06d}"
         if not dup: self.references.append(ref)
-        p = Payment(self.serial, ref, self.rng.randrange(1500, 960000),
-                    self.rng.choice(SOURCES), self.rng.random() < .46,
-                    complex_rules and self.rng.random() < .20, dup, self.tick,
-                    self.tick + max(80, self.deadline - (self.level - 1)*5) + self.upgrades[3]*25)
+        drawn_cents = self.rng.randrange(1500, 960000)
+        drawn_source = self.rng.choice(SOURCES)
+        drawn_urgent = self.rng.random() < .46
+        drawn_risk = complex_rules and self.rng.random() < .20
+
+        orig = self.record_store.get_original(ref) if dup else None
+        if dup and self.ruleset == "operations" and orig is not None:
+            cents = orig.cents
+            source = orig.source
+            urgent = orig.urgent
+            risk = orig.risk
+            identity = orig.identity
+            prior_match_exact = True
+        else:
+            cents = drawn_cents
+            source = drawn_source
+            urgent = drawn_urgent
+            risk = drawn_risk
+            identity = generate_identity(self.seed, self.serial, risk)
+            prior_match_exact = False
+
+        min_sla = 120 if self.ruleset == "operations" else 80
+        sla_ticks = max(min_sla, self.deadline - (self.level - 1) * 5) + self.upgrades[3] * 25
+        p = Payment(self.serial, ref, cents, source, urgent, risk, dup, self.tick, self.tick + sla_ticks)
+        if not dup:
+            self.record_store.register_original(p.id, ref, cents, source, urgent, risk, identity)
+
+        rec = PaymentRecord(
+            id=p.id,
+            reference=ref,
+            cents=cents,
+            source=source,
+            urgent=urgent,
+            risk=risk,
+            duplicate=dup,
+            created_tick=self.tick,
+            identity=identity,
+            prior_match_id=orig.id if orig is not None else None,
+            prior_match_cents=orig.cents if orig is not None else None,
+            prior_match_exact=prior_match_exact,
+            last_activity_tick=self.tick,
+        )
+        rec.add_event(self.tick, "received", detail="Received")
+        if dup or risk:
+            parts = []
+            if dup:
+                parts.append("Matching earlier reference")
+            if risk and identity.risk_finding:
+                parts.append(identity.risk_finding)
+            rec.add_event(self.tick, "findings", detail="; ".join(parts))
+        self.record_store.add(rec)
+
         if len(self.queue) >= self.queue_limit:
             self.closed_ids.add(p.id)
+            p.dlq_source_state = "NEW"
+            rec.closed_kind = "dlq"
+            rec.closed_reason = "Queue overflow"
+            rec.recovery_origin = "Queue overflow"
+            rec.last_result = "Queue overflow"
+            rec.add_event(self.tick, "overflow", detail="Queue overflow (parked in recovery queue)")
+            rec.bump_revision()
             self._park_dlq(p, "Queue overflow")
             self.error_counts["overflow"] += 1
             self.penalty("Queue overflow: a payment was lost.", True, payment=p)
             return
         self.queue.append(p)
         self.peak_queue = max(self.peak_queue, len(self.queue))
-        self._emit(
-            "arrival",
-            payment_id=p.id,
-            reference=p.reference,
-            source=p.source,
-            urgent=p.urgent,
-            risk=p.risk,
-            duplicate=p.duplicate,
-        )
+        arrival_data = {"payment_id": p.id, "reference": p.reference, "source": p.source}
+        if self.ruleset != "operations":
+            arrival_data.update({"urgent": p.urgent, "risk": p.risk, "duplicate": p.duplicate})
+        self._emit("arrival", **arrival_data)
 
     def _lane_down_active(self, lane):
         if self.down_lane != lane:
@@ -429,11 +581,20 @@ class Game:
         """One completion per request. A duplicate reference can never settle twice."""
         if p.id in self.closed_ids: return
         self.closed_ids.add(p.id)
+        rec = self._ensure_record(p)
         if route in (Route.INSTANT, Route.STANDARD):
             if p.reference in self.settled_refs:
+                rec.closed_kind = "duplicate_prevented"
+                rec.closed_reason = f"Reference {p.reference} already settled; duplicate prevented."
+                rec.last_lane = route.value
+                rec.last_result = "Duplicate prevented"
+                rec.add_event(self.tick, "discarded", lane=route.value, detail="Already settled; duplicate prevented")
+                rec.bump_revision()
+                self.record_store.mark_closed(p.id, self._live_record_ids())
                 self.penalty(f"{p.reference} already settled; duplicate prevented.", payment=p)
                 return
             self.settled_refs.add(p.reference)
+            self.record_store.mark_original_settled(p.reference)
             self.completed_value += p.cents
             self.approved += 1
             event_kind = "settled"
@@ -450,6 +611,17 @@ class Game:
         points = 100 + min(60, (self.combo - 1)*5) + max(0, (p.deadline-self.tick)//5)
         self.score += points
         self.budget += 24
+        rec.closed_kind = event_kind
+        rec.closed_reason = None
+        rec.last_lane = route.value
+        rec.last_result = (
+            f"Settled via {route.value}" if event_kind == "settled"
+            else "Sent for review" if event_kind == "reviewed"
+            else "Rejected"
+        )
+        rec.add_event(self.tick, event_kind, lane=route.value, detail=f"{rec.last_result} (+{points} pts)")
+        rec.bump_revision()
+        self.record_store.mark_closed(p.id, self._live_record_ids())
         self.notify(f"+{points}  #{p.reference} -> {route.value}  x{self.combo}", "good")
         self._emit(
             event_kind,
@@ -472,11 +644,29 @@ class Game:
         p = self.selected
         if self.over or p is None: return False
         if p.state != "NEW":
-            self.notify("Use C to check UNKNOWN/MISMATCH, then R to retry RETRY-ready payments.", "warn")
+            if p.state in ("CHECK", "RECONCILE"):
+                self.notify("Check in progress.", "warn")
+            else:
+                self.notify("Use C to check UNKNOWN/MISMATCH, then R to retry RETRY-ready payments.", "warn")
             return False
         if lane != p.route:
             self.remove_selected()
             self.closed_ids.add(p.id)
+            rec = self._ensure_record(p)
+            rec.closed_kind = "wrong_choice"
+            rec.closed_reason = f"Chosen {lane.value}; expected {p.route.value}."
+            rec.chosen_disposition = lane.value
+            rec.expected_disposition = p.route.value
+            rec.policy_explanation = POLICY_EXPLANATIONS[p.route.value]
+            rec.last_result = f"Incorrect disposition ({lane.value})"
+            rec.add_event(
+                self.tick,
+                "wrong_choice",
+                lane=lane.value,
+                detail=f"Chose {lane.value}; expected {p.route.value}",
+            )
+            rec.bump_revision()
+            self.record_store.mark_closed(p.id, self._live_record_ids())
             cat = {
                 Route.REJECT: "repeat",
                 Route.REVIEW: "risk",
@@ -494,7 +684,12 @@ class Game:
         return True
 
     def send(self, p, lane, retry=False):
+        rec = self._ensure_record(p)
         if lane == Route.REJECT:
+            p.attempts += 1
+            rec.attempts = p.attempts
+            rec.last_lane = lane.value
+            rec.add_event(self.tick, "dispatched", lane=lane.value, attempt=p.attempts, detail="Dispatched via REJECT")
             self.finish(p, lane)
             return
         latency = {Route.INSTANT: 12, Route.STANDARD: 19, Route.REVIEW: 16}[lane]
@@ -512,10 +707,25 @@ class Game:
         unknown = (not retry and lane in (Route.INSTANT, Route.STANDARD)
                    and self.has_event("timeout") and random.Random(f"{self.seed}:{p.id}:timeout").random() < .65)
         if unknown: p.outcome_settled = random.Random(f"{self.seed}:{p.id}:outcome").random() < .5
+        p.last_flight_unknown = bool(unknown)
+        p.has_outcome_data = True
+        p.attempts += 1
         via_backup = bool(self._lane_down_active(lane) and self.failover_until > self.tick)
         p.state = "FLIGHT"
         due = self.tick + latency
         self.flights.append(Flight(p, lane, self.tick, due, unknown, via_backup))
+        rec.attempts = p.attempts
+        rec.last_lane = lane.value
+        rec.last_result = f"Processing via {lane.value}"
+        suffix = " (Backup)" if via_backup else ""
+        rec.add_event(
+            self.tick,
+            "retry" if retry else "dispatched",
+            lane=lane.value,
+            attempt=p.attempts,
+            detail=(f"Retry submitted via {lane.value}{suffix}" if retry else f"Dispatched via {lane.value}{suffix}"),
+        )
+        rec.bump_revision()
         self.notify(f"#{p.reference} sent to {lane.value}. Awaiting response.")
         self._emit(
             "dispatched",
@@ -531,13 +741,29 @@ class Game:
 
     def check(self):
         p = self.selected
-        if self.over or p is None or p.state not in ("UNKNOWN", "MISMATCH"):
+        if self.over or p is None:
+            self.notify("Select an UNKNOWN or MISMATCH payment before checking status.", "warn")
+            return False
+        if p.state in ("CHECK", "RECONCILE"):
+            self.notify("Check in progress.", "warn")
+            return False
+        if p.state not in ("UNKNOWN", "MISMATCH"):
             self.notify("Select an UNKNOWN or MISMATCH payment before checking status.", "warn")
             return False
         self.checked += 1
         was_mismatch = p.state == "MISMATCH"
+        p.pre_check_state = p.state
         p.state = "RECONCILE" if was_mismatch else "CHECK"
         p.check_until = self.tick + max(2, 10 - self.upgrades[3]*4)
+        rec = self._ensure_record(p)
+        rec.last_result = "Reconciling ledger" if was_mismatch else "Checking settlement"
+        rec.add_event(
+            self.tick,
+            "check_started",
+            lane=p.route_used.value if p.route_used else None,
+            detail="Reconciling ledger" if was_mismatch else "Checking settlement status",
+        )
+        rec.bump_revision()
         self.notify(f"{'Reconciling ledger' if was_mismatch else 'Checking status'} for #{p.reference}...")
         self._emit(
             "check_started",
@@ -550,7 +776,16 @@ class Game:
 
     def retry(self):
         p = self.selected
-        if self.over or p is None or p.state != "RETRY":
+        if self.over or p is None:
+            self.notify("Retry blocked: status must first confirm NOT SETTLED.", "warn")
+            return False
+        if p.state in ("CHECK", "RECONCILE"):
+            self.notify("Check in progress.", "warn")
+            return False
+        if p.state in ("UNKNOWN", "MISMATCH"):
+            self.notify("Check settlement before retrying.", "warn")
+            return False
+        if p.state != "RETRY":
             self.notify("Retry blocked: status must first confirm NOT SETTLED.", "warn")
             return False
         if not self.available(p.route_used):
@@ -623,19 +858,79 @@ class Game:
             return False
         item = self.dlq.pop(0)
         p = item.payment
+        rec = self._ensure_record(p)
         if p.reference in self.settled_refs:
+            rec.closed_kind = "recovery_skipped"
+            rec.closed_reason = f"Reference {p.reference} already settled; recovery skipped."
+            rec.last_result = "Recovery skipped (already settled)"
+            rec.add_event(self.tick, "discarded", detail="Already settled; recovery skipped")
+            rec.bump_revision()
+            self.record_store.mark_closed(p.id, self._live_record_ids())
             self.notify(f"DLQ #{p.reference} already settled; discarded safely.", "info")
             return False
+
         self.closed_ids.discard(p.id)
-        p.state = "NEW"
-        p.route_used = None
+        if self.ruleset == "operations":
+            src_state = p.dlq_source_state or p.state
+            if src_state in ("UNKNOWN", "MISMATCH"):
+                p.state = src_state
+                recover_detail = f"Recovered to {src_state}; press C to check settlement"
+            elif src_state in ("CHECK", "RECONCILE"):
+                p.state = p.pre_check_state or ("MISMATCH" if src_state == "RECONCILE" else "UNKNOWN")
+                recover_detail = f"Recovered interrupted check to {p.state}; press C to check"
+            elif src_state == "RETRY":
+                p.state = "RETRY"
+                recover_detail = "Recovered confirmed unsettled; press R to retry"
+            elif src_state == "FLIGHT":
+                if p.route_used in (Route.REVIEW, Route.REJECT):
+                    p.state = "NEW"
+                    p.route_used = None
+                    recover_detail = "Recovered review/reject attempt to pending routing"
+                elif not p.has_outcome_data:
+                    p.state = "UNKNOWN"
+                    recover_detail = "Recovered without outcome data; press C to check settlement"
+                elif p.last_flight_unknown:
+                    p.state = "UNKNOWN"
+                    recover_detail = "Recovered timed-out transfer; press C to check settlement"
+                else:
+                    p.outcome_settled = False
+                    p.state = "RETRY"
+                    recover_detail = "Recovered unsettled transfer; confirmed unsettled (press R to retry)"
+            elif p.attempts > 0 and p.route_used in (Route.INSTANT, Route.STANDARD):
+                p.state = "UNKNOWN"
+                p.has_outcome_data = False
+                recover_detail = "Recovered dispatched transfer; press C to check settlement"
+            else:
+                p.state = "NEW"
+                p.route_used = None
+                recover_detail = f"Recovered from recovery queue ({item.reason})"
+        else:
+            p.state = "NEW"
+            p.route_used = None
+            recover_detail = f"Recovered from recovery queue ({item.reason})"
+
         p.check_until = 0
         p.from_dlq = True
+        p.dlq_source_state = None
         p.deadline = self.tick + max(75, self.deadline // 2) + self.upgrades[3] * 15
         self.queue.append(p)
         self.peak_queue = max(self.peak_queue, len(self.queue))
         self.dlq_recovered += 1
-        self.notify(f"Recovered #{p.reference} from DLQ. Route before grace SLA expires.", "good")
+
+        rec.closed_kind = None
+        rec.closed_reason = None
+        rec.recovered_count += 1
+        rec.recovery_origin = item.reason
+        rec.last_lane = p.route_used.value if p.route_used else rec.last_lane
+        rec.last_result = status_label_for(p.state, lane=rec.last_lane, from_dlq=True)
+        rec.add_event(self.tick, "recovered", lane=p.route_used.value if p.route_used else None, detail=recover_detail)
+        rec.bump_revision()
+        self.record_store.mark_reopened(p.id)
+
+        if self.ruleset == "operations":
+            self.notify(f"Recovered {format_payment_id(p.id)} from DLQ ({rec.last_result}).", "good")
+        else:
+            self.notify(f"Recovered #{p.reference} from DLQ. Route before grace SLA expires.", "good")
         self._emit("dlq_recovered", payment_id=p.id, reference=p.reference, dlq_count=len(self.dlq))
         return True
 
@@ -799,7 +1094,18 @@ class Game:
                     p.held_ticks += 1
 
         # Expire finished DLQ entries.
-        self.dlq = [item for item in self.dlq if item.expires > self.tick]
+        expired_dlq = [item for item in self.dlq if item.expires <= self.tick]
+        if expired_dlq:
+            self.dlq = [item for item in self.dlq if item.expires > self.tick]
+            live_ids = self._live_record_ids()
+            for item in expired_dlq:
+                rec = self._ensure_record(item.payment)
+                if rec.closed_kind == "dlq":
+                    rec.closed_kind = "expired"
+                    rec.closed_reason = f"{item.reason} \u00b7 Recovery window expired"
+                    rec.last_result = "Expired"
+                    rec.bump_revision()
+                self.record_store.mark_closed(item.payment.id, live_ids)
 
         # Resolve expired active incidents.
         expired_events = [name for name, until in list(self.active_events.items()) if self.tick >= until]
@@ -854,16 +1160,32 @@ class Game:
                     and random.Random(f"{self.seed}:{p.id}:reconcile").random() < .45
                 )
                 if f.unknown:
+                    rec = self._ensure_record(p)
                     if len(self.queue) >= self.queue_limit:
                         self.closed_ids.add(p.id)
+                        p.dlq_source_state = "UNKNOWN"
+                        p.last_flight_unknown = True
+                        rec.closed_kind = "dlq"
+                        rec.closed_reason = "Status response overflow"
+                        rec.recovery_origin = "Status response overflow"
+                        rec.last_result = "Status response overflow"
+                        rec.add_event(self.tick, "timeout", lane=f.lane.value, detail=f"API acknowledgement lost on {f.lane.value}")
+                        rec.add_event(self.tick, "overflow", lane=f.lane.value, detail="Status response queue overflow (parked in recovery queue)")
+                        rec.bump_revision()
                         self._park_dlq(p, "Status response overflow")
                         self.penalty(f"#{p.reference}: status response queue overflow.", True, payment=p)
                     else:
                         p.state = "UNKNOWN"
+                        rec.last_result = "Settlement unconfirmed"
+                        rec.add_event(self.tick, "timeout", lane=f.lane.value, detail=f"API acknowledgement lost on {f.lane.value}")
+                        rec.bump_revision()
                         self.queue.insert(0, p)
                         self.selection += 1 if len(self.queue)>1 else 0
                         self.clamp()
-                        self.notify(f"#{p.reference} outcome UNKNOWN. Select it and press C.", "warn")
+                        if self.ruleset == "operations":
+                            self.notify(f"{format_payment_id(p.id)} outcome UNKNOWN. Open it and press C.", "warn")
+                        else:
+                            self.notify(f"#{p.reference} outcome UNKNOWN. Select it and press C.", "warn")
                         self._emit("unknown", payment_id=p.id, reference=p.reference, lane=f.lane.value)
                 elif reconcile_drift:
                     if len(self.queue) >= self.queue_limit:
@@ -871,36 +1193,105 @@ class Game:
                     else:
                         p.state = "MISMATCH"
                         p.outcome_settled = random.Random(f"{self.seed}:{p.id}:reconcile_outcome").random() < .6
+                        p.has_outcome_data = True
                         p.deadline = max(p.deadline, self.tick + 45)
+                        rec = self._ensure_record(p)
+                        rec.last_result = "Ledger discrepancy"
+                        rec.add_event(self.tick, "mismatch", lane=f.lane.value, detail=f"Ledger discrepancy reported on {f.lane.value}")
+                        rec.bump_revision()
                         self.queue.insert(0, p)
                         self.selection += 1 if len(self.queue)>1 else 0
                         self.clamp()
-                        self.notify(f"#{p.reference} ledger MISMATCH. Select and press C to reconcile.", "warn")
+                        if self.ruleset == "operations":
+                            self.notify(f"{format_payment_id(p.id)} ledger MISMATCH. Open it and press C to reconcile.", "warn")
+                        else:
+                            self.notify(f"#{p.reference} ledger MISMATCH. Select and press C to reconcile.", "warn")
                         self._emit("mismatch", payment_id=p.id, reference=p.reference, lane=f.lane.value)
                 else:
                     self.finish(p, f.lane)
             elif self.tick >= f.payment.deadline:
                 self.flights.remove(f)
-                self.closed_ids.add(f.payment.id)
-                self._park_dlq(f.payment, "In-flight SLA missed")
+                p = f.payment
+                self.closed_ids.add(p.id)
+                p.dlq_source_state = "FLIGHT"
+                p.last_flight_unknown = bool(f.unknown)
+                p.route_used = f.lane
+                rec = self._ensure_record(p)
+                rec.closed_kind = "dlq"
+                rec.closed_reason = "In-flight SLA missed"
+                rec.recovery_origin = "In-flight SLA missed"
+                rec.last_result = "In-flight SLA missed"
+                rec.add_event(self.tick, "expired", lane=f.lane.value, detail="Processing SLA expired in flight (parked in recovery queue)")
+                rec.bump_revision()
+                self._park_dlq(p, "In-flight SLA missed")
                 self.error_counts["expired_flight"] += 1
-                self.penalty(f"#{f.payment.reference}: processing SLA missed.", True, payment=f.payment)
+                self.penalty(f"#{p.reference}: processing SLA missed.", True, payment=p)
         for p in self.queue[:]:
             if p.state in ("CHECK", "RECONCILE") and self.tick >= p.check_until:
                 was_reconcile = p.state == "RECONCILE"
+                rec = self._ensure_record(p)
                 if was_reconcile:
                     self.reconciled += 1
                     self._emit("reconciled", payment_id=p.id, reference=p.reference)
-                if p.outcome_settled:
+                if not p.has_outcome_data and p.reference in self.settled_refs:
+                    self.queue.remove(p)
+                    self.closed_ids.add(p.id)
+                    rec.closed_kind = "duplicate_prevented"
+                    rec.closed_reason = f"Reference {p.reference} already settled in ledger; duplicate prevented."
+                    rec.last_result = "Duplicate prevented"
+                    rec.add_event(
+                        self.tick,
+                        "check_result",
+                        lane=p.route_used.value if p.route_used else None,
+                        detail="Confirmed already settled in ledger",
+                    )
+                    rec.bump_revision()
+                    self.record_store.mark_closed(p.id, self._live_record_ids())
+                    self.notify(f"#{p.reference} confirmed already settled.", "info")
+                    continue
+                if p.has_outcome_data and p.outcome_settled:
+                    rec.add_event(
+                        self.tick,
+                        "check_result",
+                        lane=p.route_used.value if p.route_used else None,
+                        detail="Confirmed settled",
+                    )
                     self.queue.remove(p)
                     self.finish(p, p.route_used)
                     continue
                 p.state = "RETRY"
-                self.notify(f"#{p.reference} NOT SETTLED. Select and press R.", "good")
+                p.pre_check_state = None
+                p.has_outcome_data = True
+                p.outcome_settled = False
+                rec.last_result = "Confirmed unsettled"
+                rec.add_event(
+                    self.tick,
+                    "check_result",
+                    lane=p.route_used.value if p.route_used else None,
+                    detail="Confirmed unsettled (ready to retry)",
+                )
+                rec.bump_revision()
+                if self.ruleset == "operations":
+                    self.notify(f"{format_payment_id(p.id)} NOT SETTLED. Open it and press R.", "good")
+                else:
+                    self.notify(f"#{p.reference} NOT SETTLED. Select and press R.", "good")
                 self._emit("retry_ready", payment_id=p.id, reference=p.reference, lane=p.route_used.value if p.route_used else None)
             if self.tick >= p.deadline:
                 self.queue.remove(p)
                 self.closed_ids.add(p.id)
+                p.dlq_source_state = p.state
+                rec = self._ensure_record(p)
+                rec.closed_kind = "dlq"
+                rec.closed_reason = "SLA expired"
+                rec.recovery_origin = "SLA expired"
+                rec.last_result = "SLA expired"
+                rec.add_event(
+                    self.tick,
+                    "expired",
+                    lane=p.route_used.value if p.route_used else None,
+                    detail="SLA expired in queue (parked in recovery queue)",
+                )
+                rec.bump_revision()
                 self._park_dlq(p, "SLA expired")
                 if p.state == "UNKNOWN":
                     self.error_counts["unknown_expired"] += 1
@@ -919,7 +1310,8 @@ class Game:
             self.spawn()
             factor = .89 ** (self.level-1)
             if self.has_event("surge"): factor *= .64
-            self.next_arrival = self.tick + max(7, int(self.interval*factor))
+            min_gap = 20 if self.ruleset == "operations" else 7
+            self.next_arrival = self.tick + max(min_gap, int(self.interval*factor))
 
     def advance(self, seconds):
         if seconds < 0: raise ValueError("Time cannot be negative")
