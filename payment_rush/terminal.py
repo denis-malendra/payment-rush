@@ -84,7 +84,11 @@ class Terminal:
             while msvcrt.kbhit():
                 c = msvcrt.getwch()
                 if c in ("\x00", "\xe0"):
-                    c = {"H": "up", "P": "down"}.get(msvcrt.getwch(), "")
+                    c = {"H": "up", "P": "down", "K": "left", "M": "right"}.get(msvcrt.getwch(), "")
+                elif c == "\t":
+                    c = "tab"
+                elif c in ("\x08", "\x7f"):
+                    c = "backspace"
                 keys.append(c.lower())
             return keys
         import select
@@ -101,6 +105,12 @@ class Terminal:
             elif self.buffer.startswith(b"\x1b[B"):
                 keys.append("down")
                 self.buffer = self.buffer[3:]
+            elif self.buffer.startswith(b"\x1b[C"):
+                keys.append("right")
+                self.buffer = self.buffer[3:]
+            elif self.buffer.startswith(b"\x1b[D"):
+                keys.append("left")
+                self.buffer = self.buffer[3:]
             elif self.buffer.startswith(b"\x1b"):
                 if self.escape_since is None:
                     self.escape_since = time.monotonic()
@@ -110,7 +120,13 @@ class Terminal:
                 self.escape_since = None
                 keys.append("\x1b")
             else:
-                keys.append(chr(self.buffer[0]).lower())
+                b0 = self.buffer[0]
                 self.buffer = self.buffer[1:]
                 self.escape_since = None
+                if b0 == 9:
+                    keys.append("tab")
+                elif b0 in (8, 127):
+                    keys.append("backspace")
+                else:
+                    keys.append(chr(b0).lower())
         return keys

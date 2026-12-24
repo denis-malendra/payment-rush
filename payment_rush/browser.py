@@ -13,8 +13,18 @@ from .engine import (
     selected_hint,
 )
 from .__main__ import ROUTES, make_game
-from .storage import ACHIEVEMENTS, achievement_progress, fresh, record_run, validate_profile
-from .tutorial import TutorialSession
+from .payment_details import (
+    RULESETS,
+    RULESET_LABELS,
+    build_audit_payments,
+    build_payment_detail,
+    disabled_action_reason,
+    format_payment_id,
+    permitted_actions_for,
+    status_label_for,
+)
+from .storage import ACHIEVEMENTS, achievement_progress, best_record_key, fresh, record_run, validate_profile
+from .tutorial import OperationsPracticeSession, TutorialSession
 from . import ui
 
 SCHEMA_VERSION = 2
@@ -29,22 +39,41 @@ class BrowserSession:
     def __init__(self):
         self.profile = fresh()
         self.mode, self.diff, self.stage = "arcade", "normal", 1
+        self.ruleset = "standard"
         self.theme, self.state = "classic", "menu"
         self.day = utc_day()
         self.session_day = self.day
         self.g = None
         self.tutorial = None
+        self.ops_practice = None
+        self.ops_practice_seen_session = False
         self.paused = False
         self.new = []
         self.save_status = ""
         self.persistence_enabled = False
         self.profile_revision = 0
         self.run_id = 0
+        self.opened_id = None
+        self.detail_page = 0
+        self.audit_tab = "log"
+        self.audit_selection = 0
+        self.audit_opened_id = None
+        self.audit_detail_page = 0
         self.last_abandoned = False
         self.last_personal_best = None
         self.last_is_new_best = False
         self._event_cursor = 0
         self._session_events = []
+
+    @property
+    def shift_token(self):
+        return f"run-{self.run_id}"
+
+    @property
+    def effective_ruleset(self):
+        if self.g is not None and self.state in ("game", "shop", "audit", "gamehelp", "results"):
+            return self.g.ruleset
+        return self.ruleset if self.mode == "arcade" else "standard"
 
     def set_persistence(self, enabled):
         """Inform session whether browser localStorage saving is enabled."""
@@ -72,7 +101,17 @@ class BrowserSession:
         self.profile = fresh()
         self.theme = self.profile["theme"]
         self.stage = 1
+        self.ops_practice_seen_session = False
         self.profile_revision += 1
+        return True
+
+    def set_ruleset(self, ruleset):
+        """Choose Standard play or Operations on the menu (Operations applies to Arcade)."""
+        if self.state != "menu" or ruleset not in RULESETS:
+            return False
+        if ruleset == "operations" and self.mode != "arcade":
+            self.mode = "arcade"
+        self.ruleset = ruleset
         return True
 
     def _push_session_event(self, kind, **data):
@@ -83,13 +122,21 @@ class BrowserSession:
     def start(self, replay=False):
         if replay:
             g = self.g
-            self.g = make_game(g.mode, g.difficulty, g.stage, g.seed, {}, self.session_day)
+            self.g = make_game(g.mode, g.difficulty, g.stage, g.seed, {}, self.session_day, ruleset=g.ruleset)
         else:
             self.day = self.session_day = utc_day()
-            self.g = make_game(self.mode, self.diff, self.stage, None, {}, self.session_day)
+            chosen_ruleset = self.ruleset if self.mode == "arcade" else "standard"
+            self.g = make_game(self.mode, self.diff, self.stage, None, {}, self.session_day, ruleset=chosen_ruleset)
         self.tutorial = None
+        self.ops_practice = None
         self.paused, self.state = False, "game"
         self.run_id += 1
+        self.opened_id = None
+        self.detail_page = 0
+        self.audit_tab = "log"
+        self.audit_selection = 0
+        self.audit_opened_id = None
+        self.audit_detail_page = 0
         self.last_abandoned = False
         self.last_personal_best = None
         self.last_is_new_best = False
@@ -101,14 +148,30 @@ class BrowserSession:
         if self.state not in ("menu", "help"):
             return False
         self.tutorial = TutorialSession()
+        self.ops_practice = None
         self.state = "tutorial"
+        return True
+
+    def start_operations_practice(self):
+        """Launch the isolated Operations investigation practice exercise."""
+        if self.state not in ("menu", "help"):
+            return False
+        self.ops_practice = OperationsPracticeSession()
+        self.tutorial = None
+        self.state = "ops_practice"
         return True
 
     def finish(self, abandoned=False):
         self.new = []
+        self.opened_id = None
+        self.detail_page = 0
+        self.audit_opened_id = None
+        self.audit_detail_page = 0
+        if self.g is not None:
+            self.g.record_store.set_pinned(None, self.g._live_record_ids())
         self.last_abandoned = bool(abandoned)
         prev_unlocked = self.profile["career_unlocked"]
-        record_key = f"{self.g.mode}:{self.g.difficulty}" + (f":{self.g.stage}" if self.g.mode == "career" else "")
+        record_key = best_record_key(self.g.mode, self.g.difficulty, self.g.stage, self.g.ruleset)
         prev_best = self.profile["best"].get(record_key)
         if self.g.mode == "sandbox":
             self.save_status = "Practice: scores not recorded."
@@ -161,24 +224,188 @@ class BrowserSession:
                 return True
         return False
 
-    def act_on_payment(self, key, expected_id=None):
-        """Execute a payment-targeted action only if expected_id still matches selection."""
-        if self.state != "game" or self.paused or self.g is None:
+    def open_payment(self, payment_id):
+        """Open a payment record by ID without pausing, routing, or drawing randomness."""
+        if self.g is None:
             return False
+        try:
+            target_id = int(payment_id)
+        except (TypeError, ValueError):
+            return False
+        rec = self.g.get_record(target_id)
+        if rec is None:
+            return False
+        if self.state == "audit":
+            self.audit_tab = "payments"
+            self.audit_opened_id = target_id
+            self.audit_detail_page = 0
+            return True
+        if self.state != "game" or self.g.over:
+            return False
+        self.opened_id = target_id
+        self.detail_page = 0
+        self.g.record_store.set_pinned(target_id, self.g._live_record_ids())
+        for i, p in enumerate(self.g.queue):
+            if p.id == target_id:
+                self.g.selection = i
+                break
+        return True
+
+    def close_payment(self):
+        """Close the currently opened payment detail (or read-only audit detail)."""
+        if self.state == "audit" and self.audit_opened_id is not None:
+            self.audit_opened_id = None
+            self.audit_detail_page = 0
+            return True
+        if self.opened_id is not None:
+            self.opened_id = None
+            self.detail_page = 0
+            if self.g is not None:
+                self.g.record_store.set_pinned(None, self.g._live_record_ids())
+            return True
+        return False
+
+    def set_audit_tab(self, tab):
+        """Switch Audit overlay between global log and current-shift payments list."""
+        if self.state != "audit":
+            return False
+        self.audit_tab = "payments" if str(tab).lower() == "payments" else "log"
+        self.audit_opened_id = None
+        self.audit_detail_page = 0
+        self.audit_selection = 0
+        return True
+
+    def _current_record_state(self, target_id):
+        for p in self.g.queue:
+            if p.id == target_id:
+                return p.state, True
+        for f in self.g.flights:
+            if f.payment.id == target_id:
+                return "FLIGHT", False
+        for item in self.g.dlq:
+            if item.payment.id == target_id:
+                return "DLQ", False
+        rec = self.g.record_store.get(target_id)
+        return (rec.closed_kind or "expired") if rec else "expired", False
+
+    def act_on_payment(self, key, expected_id=None, expected_shift=None, expected_revision=None):
+        """Execute a payment-targeted action with shift, identity, revision, and state validation."""
+        key = str(key).lower()
+        if key not in ("1", "2", "3", "4", "c", "r"):
+            return False
+        # Audit and non-game screens strictly reject all payment actions.
+        if self.state != "game" or self.paused or self.g is None or self.g.over:
+            if expected_shift is not None and str(expected_shift) != self.shift_token:
+                self._push_session_event(
+                    "payment_changed",
+                    message="Payment changed. Check its current status.",
+                )
+            return False
+
+        if expected_shift is not None and str(expected_shift) != self.shift_token:
+            self._push_session_event(
+                "payment_changed",
+                message="Payment changed. Check its current status.",
+            )
+            return False
+
+        # Operations requires an opened payment for 1-4, C and R.
+        if self.g.ruleset == "operations" and self.opened_id is None:
+            self.g.notify("Open a payment with Enter first", "warn")
+            self._push_session_event("action_blocked", message="Open a payment with Enter first")
+            return False
+
+        detailed_call = (
+            self.opened_id is not None
+            or expected_shift is not None
+            or expected_revision is not None
+        )
+        if not detailed_call:
+            # Closed-view Standard shortcut with optional expected_id race guard.
+            if expected_id is not None:
+                try:
+                    target_id = int(expected_id)
+                except (TypeError, ValueError):
+                    return False
+                sel = self.g.selected
+                if sel is None or sel.id != target_id:
+                    self._push_session_event(
+                        "selection_changed",
+                        message="Selection changed. Choose a payment.",
+                    )
+                    return False
+            self.key(key)
+            return True
+
+        # Detailed command boundary validation: validate open identity, revision, membership & legal state.
         if expected_id is not None:
             try:
                 target_id = int(expected_id)
             except (TypeError, ValueError):
                 return False
-            sel = self.g.selected
-            if sel is None or sel.id != target_id:
+        else:
+            target_id = self.opened_id
+
+        if target_id is None or (self.opened_id is not None and target_id != self.opened_id):
+            self._push_session_event(
+                "payment_changed",
+                message="Payment changed. Check its current status.",
+            )
+            return False
+
+        rec = self.g.get_record(target_id)
+        if rec is None:
+            self._push_session_event(
+                "payment_changed",
+                message="Payment changed. Check its current status.",
+            )
+            return False
+
+        if expected_revision is not None:
+            try:
+                exp_rev = int(expected_revision)
+            except (TypeError, ValueError):
+                return False
+            if rec.revision != exp_rev:
                 self._push_session_event(
-                    "selection_changed",
-                    message="Selection changed. Choose a payment.",
+                    "payment_changed",
+                    message="Payment changed. Check its current status.",
                 )
                 return False
-        self.key(key)
-        return True
+
+        # Locate exact payment in live queue without ever falling back to another selection.
+        q_idx = None
+        tx = None
+        for i, item in enumerate(self.g.queue):
+            if item.id == target_id:
+                q_idx = i
+                tx = item
+                break
+
+        if tx is None:
+            cur_state, _ = self._current_record_state(target_id)
+            reason = disabled_action_reason(key, cur_state, in_queue=False, read_only=True)
+            self.g.notify(reason, "warn")
+            self._push_session_event("action_blocked", message=reason)
+            return False
+
+        legal = permitted_actions_for(tx.state, in_queue=True, read_only=False, game_over=self.g.over)
+        if key not in legal:
+            reason = disabled_action_reason(key, tx.state, in_queue=True, read_only=False)
+            self.g.notify(reason, "warn")
+            self._push_session_event("action_blocked", message=reason)
+            return False
+
+        self.g.selection = q_idx
+        if key in ROUTES:
+            acted = self.g.route(ROUTES[key])
+        elif key == "c":
+            acted = self.g.check()
+        else:
+            acted = self.g.retry()
+        if self.g.over:
+            self.finish()
+        return acted
 
     def key(self, key):
         key = str(key).lower()
@@ -187,6 +414,14 @@ class BrowserSession:
         if self.state == "menu":
             if key in tuple("123456"):
                 self.mode = MODES[int(key)-1]
+                if self.mode != "arcade":
+                    self.ruleset = "standard"
+            elif key == "o":
+                if self.mode == "arcade":
+                    self.ruleset = "operations" if self.ruleset == "standard" else "standard"
+                else:
+                    self.mode = "arcade"
+                    self.ruleset = "operations"
             elif key == "d":
                 opts = list(DIFFICULTIES)
                 self.diff = opts[(opts.index(self.diff)+1) % len(opts)]
@@ -200,6 +435,8 @@ class BrowserSession:
                 self.profile_revision += 1
             elif key == "g":
                 self.start_tutorial()
+            elif key == "i":
+                self.start_operations_practice()
             elif key in ("h", "a", "l"):
                 self.state = {"h":"help", "a":"achievements", "l":"records"}[key]
             elif enter or key == " ":
@@ -216,12 +453,32 @@ class BrowserSession:
                     self.tutorial = None
                     if outcome == "start_arcade":
                         self.mode = "arcade"
+                        self.ruleset = "standard"
+                        self.start(replay=False)
+                    else:
+                        self.state = "menu"
+        elif self.state == "ops_practice":
+            if self.ops_practice is None:
+                self.state = "menu"
+            else:
+                outcome = self.ops_practice.handle_key(key)
+                if outcome in ("skip", "menu", "start_operations"):
+                    self.ops_practice_seen_session = True
+                    if self.persistence_enabled:
+                        self.profile["operations_practice_seen"] = True
+                        self.profile_revision += 1
+                    self.ops_practice = None
+                    if outcome == "start_operations":
+                        self.mode = "arcade"
+                        self.ruleset = "operations"
                         self.start(replay=False)
                     else:
                         self.state = "menu"
         elif self.state == "help":
             if key == "g":
                 self.start_tutorial()
+            elif key == "i":
+                self.start_operations_practice()
             elif enter or back:
                 self.state = "menu"
         elif self.state in ("achievements", "records"):
@@ -234,29 +491,68 @@ class BrowserSession:
             elif key == "p":
                 self.paused = not self.paused
             elif key in ("u", "a", "?"):
+                if key == "a":
+                    self.audit_tab = "log"
+                    self.audit_selection = 0
+                    self.audit_opened_id = None
+                    self.audit_detail_page = 0
                 self.state = {"u":"shop", "a":"audit", "?":"gamehelp"}[key]
             elif key == "x" and self.g.mode == "survival":
                 if self.g.end_survival():
                     self.finish()
+            elif key in ("escape", "\x1b"):
+                self.close_payment()
+            elif self.opened_id is not None and key == "left":
+                self.detail_page = max(0, self.detail_page - 1)
+            elif self.opened_id is not None and key == "right":
+                self.detail_page += 1
             elif not self.paused:
-                if key in ROUTES:
-                    self.g.route(ROUTES[key])
-                elif key in ("up", "w"):
-                    self.g.move(-1)
-                elif key in ("down", "s"):
-                    self.g.move(1)
-                elif key == "c":
-                    self.g.check()
-                elif key == "r":
-                    self.g.retry()
-                elif key == "f":
-                    self.g.failover()
-                elif key == "b":
-                    self.g.trip_breaker()
-                elif key == "e":
-                    self.g.recover_dlq()
-                elif key == "v":
-                    self.g.rebalance_liquidity()
+                if self.opened_id is not None:
+                    if key in ("up", "w", "down", "s"):
+                        # Adjacent queued payment without wrapping; records outside queue require Escape first.
+                        q_ids = [p.id for p in self.g.queue]
+                        if self.opened_id in q_ids:
+                            idx = q_ids.index(self.opened_id)
+                            delta = -1 if key in ("up", "w") else 1
+                            new_idx = max(0, min(len(q_ids) - 1, idx + delta))
+                            if new_idx != idx:
+                                self.open_payment(q_ids[new_idx])
+                    elif key in ("1", "2", "3", "4", "c", "r"):
+                        self.act_on_payment(key, expected_id=self.opened_id)
+                    elif key == "f":
+                        self.g.failover()
+                    elif key == "b":
+                        self.g.trip_breaker()
+                    elif key == "e":
+                        self.g.recover_dlq()
+                    elif key == "v":
+                        self.g.rebalance_liquidity()
+                else:
+                    if enter:
+                        if self.g.selected is not None:
+                            self.open_payment(self.g.selected.id)
+                    elif key in ("up", "w"):
+                        self.g.move(-1)
+                    elif key in ("down", "s"):
+                        self.g.move(1)
+                    elif key in ("1", "2", "3", "4", "c", "r"):
+                        if self.g.ruleset == "operations":
+                            self.g.notify("Open a payment with Enter first", "warn")
+                            self._push_session_event("action_blocked", message="Open a payment with Enter first")
+                        elif key in ROUTES:
+                            self.g.route(ROUTES[key])
+                        elif key == "c":
+                            self.g.check()
+                        elif key == "r":
+                            self.g.retry()
+                    elif key == "f":
+                        self.g.failover()
+                    elif key == "b":
+                        self.g.trip_breaker()
+                    elif key == "e":
+                        self.g.recover_dlq()
+                    elif key == "v":
+                        self.g.rebalance_liquidity()
                 if self.g.over:
                     self.finish()
         elif self.state == "shop":
@@ -264,8 +560,36 @@ class BrowserSession:
                 self.g.upgrade(int(key)-1)
             elif enter or back or key == "u":
                 self.state = "game"
-        elif self.state in ("audit", "gamehelp"):
-            if enter or back or key == ("a" if self.state == "audit" else "?"):
+        elif self.state == "audit":
+            if self.audit_opened_id is not None:
+                if key in ("escape", "\x1b", "backspace"):
+                    self.audit_opened_id = None
+                    self.audit_detail_page = 0
+                elif key == "left":
+                    self.audit_detail_page = max(0, self.audit_detail_page - 1)
+                elif key == "right":
+                    self.audit_detail_page += 1
+                elif key in ("a", "q"):
+                    self.audit_opened_id = None
+                    self.state = "game"
+            else:
+                if key in ("tab", "left", "right"):
+                    self.set_audit_tab("payments" if self.audit_tab == "log" else "log")
+                elif self.audit_tab == "payments":
+                    items = build_audit_payments(self.g)
+                    if key in ("up", "w"):
+                        self.audit_selection = max(0, self.audit_selection - 1)
+                    elif key in ("down", "s"):
+                        self.audit_selection = min(max(0, len(items) - 1), self.audit_selection + 1)
+                    elif enter:
+                        if items and 0 <= self.audit_selection < len(items):
+                            self.open_payment(items[self.audit_selection]["id"])
+                    elif back or key == "a":
+                        self.state = "game"
+                elif enter or back or key == "a":
+                    self.state = "game"
+        elif self.state == "gamehelp":
+            if enter or back or key == "?":
                 self.state = "game"
         elif self.state == "results":
             if key == "r":
@@ -292,6 +616,7 @@ class BrowserSession:
         if g is None:
             return None
         selected = g.selected
+        is_ops = g.ruleset == "operations"
         lanes = {}
         for lane in LANES:
             st = g.lane_state(lane)
@@ -306,20 +631,45 @@ class BrowserSession:
                 "isolated": st == "ISOLATED",
                 "breaker_remaining_seconds": breaker_rem,
             }
-        # Never expose hidden outcome_settled or flight.unknown flags to the browser UI.
+        # Never expose hidden outcome_settled, flight.unknown, or computed routes.
+        # In Operations, suppress routing flags/answer hints from queue items.
         queue = []
         for idx, tx in enumerate(g.queue):
+            rec = g._ensure_record(tx)
             dl = g.payment_deadline(tx, cells=6)
-            tx_hint, tx_perm = selected_hint(tx)
-            queue.append({
+            is_exception = tx.state in ("UNKNOWN", "MISMATCH", "CHECK", "RECONCILE", "RETRY")
+            is_critical_sla = dl["remaining_ticks"] <= 30 and not dl["held"]
+            attention = bool(is_exception or tx.from_dlq or is_critical_sla)
+            attention_label = (
+                "Exception" if is_exception
+                else "Recovered" if tx.from_dlq
+                else "Deadline" if is_critical_sla
+                else None
+            )
+            status_lbl = status_label_for(
+                tx.state,
+                lane=tx.route_used.value if tx.route_used else rec.last_lane,
+                from_dlq=tx.from_dlq,
+            )
+            if is_ops:
+                tx_hint = "Open to inspect" if tx.state == "NEW" else status_lbl
+                tx_perm = "Enter"
+            else:
+                tx_hint, tx_perm = selected_hint(tx)
+            row = {
                 "id": tx.id,
+                "display_id": format_payment_id(tx.id),
+                "revision": rec.revision,
                 "reference": tx.reference,
                 "source": tx.source,
                 "cents": tx.cents,
-                "urgent": tx.urgent,
-                "risk": tx.risk,
-                "duplicate": tx.duplicate,
+                "urgent": None if is_ops else tx.urgent,
+                "risk": None if is_ops else tx.risk,
+                "duplicate": None if is_ops else tx.duplicate,
                 "state": tx.state,
+                "status": status_lbl,
+                "attention": attention,
+                "attention_label": attention_label,
                 "from_dlq": tx.from_dlq,
                 "created_tick": tx.created,
                 "deadline_tick": tx.deadline,
@@ -332,11 +682,31 @@ class BrowserSession:
                 "hint": tx_hint,
                 "permitted_action": tx_perm,
                 "selected": idx == g.selection,
+                "opened": tx.id == self.opened_id,
                 "check_until_tick": tx.check_until if tx.state in ("CHECK", "RECONCILE") else 0,
-            })
+            }
+            queue.append(row)
+
+        detail = build_payment_detail(g, self.opened_id, self.shift_token, read_only=False)
+        audit_payments = build_audit_payments(g) if self.state == "audit" else []
+        audit_detail = (
+            build_payment_detail(g, self.audit_opened_id, self.shift_token, read_only=True)
+            if self.state == "audit" and self.audit_opened_id is not None
+            else None
+        )
+
+        # Shortest other active SLA (for compact/mobile detail sheet pinned header)
+        other_active = [
+            q["remaining_seconds"]
+            for q in queue
+            if q["id"] != self.opened_id and q["remaining_seconds"] is not None
+        ]
+        shortest_other_sla = min(other_active) if other_active else None
+
         flights = [
             {
                 "payment_id": f.payment.id,
+                "display_id": format_payment_id(f.payment.id),
                 "reference": f.payment.reference,
                 "source": f.payment.source,
                 "lane": f.lane.value,
@@ -350,6 +720,7 @@ class BrowserSession:
         dlq_items = [
             {
                 "id": item.payment.id,
+                "display_id": format_payment_id(item.payment.id),
                 "reference": item.payment.reference,
                 "source": item.payment.source,
                 "reason": item.reason,
@@ -383,7 +754,15 @@ class BrowserSession:
                 or g.has_event("timeout")
             )
         )
-        sel_hint, sel_perm = selected_hint(selected)
+        if is_ops:
+            if selected is None:
+                sel_hint, sel_perm = "Waiting for payments", "None"
+            else:
+                sel_hint = "Open a payment with Enter first" if self.opened_id is None else detail["status"]
+                sel_perm = "Enter" if self.opened_id is None else (", ".join(a.upper() for a in detail["actions"]) or "Read-only")
+        else:
+            sel_hint, sel_perm = selected_hint(selected)
+
         if not (g.down_lane and g._lane_down_active(g.down_lane)):
             failover_reason = "No failed gateway needs backup."
         elif g.failover_until > g.tick:
@@ -416,21 +795,56 @@ class BrowserSession:
         else:
             rebalance_reason = f"Restore liquidity to 100% ({g.liquidity_rebalance_cost} CR)."
 
-        route_reason = "Choose a route (1-4)." if (selected and selected.state == "NEW") else (
-            "Queue clear. Waiting for payments." if selected is None else f"Selected payment is {selected.state}; {sel_perm}."
-        )
-        check_reason = (
-            "Check UNKNOWN status." if (selected and selected.state == "UNKNOWN")
-            else "Reconcile ledger MISMATCH." if (selected and selected.state == "MISMATCH")
-            else "Requires an UNKNOWN or MISMATCH payment."
-        )
-        retry_reason = (
-            "Retry confirmed unsettled payment." if (selected and selected.state == "RETRY")
-            else "Status check must confirm NOT SETTLED first."
-        )
+        if detail is not None:
+            can_route = "1" in detail["actions"]
+            can_check = "c" in detail["actions"]
+            can_retry = "r" in detail["actions"]
+            route_reason = (
+                f"Route {detail['display_id']} (1-4)."
+                if can_route
+                else disabled_action_reason("1", detail["state"], detail["in_queue"], detail["read_only"])
+            )
+            check_reason = (
+                f"Check {detail['display_id']} settlement status."
+                if can_check
+                else disabled_action_reason("c", detail["state"], detail["in_queue"], detail["read_only"])
+            )
+            retry_reason = (
+                f"Retry {detail['display_id']} on {detail['lane'] or 'original lane'}."
+                if can_retry
+                else disabled_action_reason("r", detail["state"], detail["in_queue"], detail["read_only"])
+            )
+        elif is_ops:
+            can_route = False
+            can_check = False
+            can_retry = False
+            route_reason = "Open a payment with Enter first."
+            check_reason = "Open a payment with Enter first."
+            retry_reason = "Open a payment with Enter first."
+        else:
+            can_route = bool(selected and selected.state == "NEW")
+            can_check = bool(selected and selected.state in ("UNKNOWN", "MISMATCH"))
+            can_retry = bool(selected and selected.state == "RETRY")
+            route_reason = "Choose a route (1-4)." if can_route else (
+                "Queue clear. Waiting for payments." if selected is None else f"Selected payment is {selected.state}; {sel_perm}."
+            )
+            check_reason = (
+                "Check UNKNOWN status." if (selected and selected.state == "UNKNOWN")
+                else "Reconcile ledger MISMATCH." if (selected and selected.state == "MISMATCH")
+                else "Requires an UNKNOWN or MISMATCH payment."
+            )
+            retry_reason = (
+                "Retry confirmed unsettled payment." if can_retry
+                else "Check settlement before retrying." if (selected and selected.state in ("UNKNOWN", "MISMATCH"))
+                else "Check in progress." if (selected and selected.state in ("CHECK", "RECONCILE"))
+                else "Status check must confirm NOT SETTLED first."
+            )
 
         return {
             "run_id": self.run_id,
+            "shift": self.shift_token,
+            "ruleset": g.ruleset,
+            "ruleset_label": RULESET_LABELS[g.ruleset],
             "mode": g.mode,
             "mode_name": ui.NAMES[g.mode],
             "difficulty": g.difficulty,
@@ -447,6 +861,9 @@ class BrowserSession:
             "boss_active": g.boss_active,
             "policy_strip": POLICY_STRIP,
             "selected_id": selected.id if selected else None,
+            "opened_id": self.opened_id,
+            "detail": detail,
+            "shortest_other_sla": shortest_other_sla,
             "selected_hint": sel_hint,
             "selected_action": sel_perm,
             "breaker_cooldown_seconds": breaker_cd_sec,
@@ -498,10 +915,14 @@ class BrowserSession:
                 {"time_seconds": round(t / TICKS, 1), "kind": kind, "message": msg}
                 for t, kind, msg in g.log[:24]
             ],
+            "audit_tab": self.audit_tab,
+            "audit_selection": self.audit_selection,
+            "audit_payments": audit_payments,
+            "audit_detail": audit_detail,
             "controls": {
-                "can_route": bool(selected and selected.state == "NEW"),
-                "can_check": bool(selected and selected.state in ("UNKNOWN", "MISMATCH")),
-                "can_retry": bool(selected and selected.state == "RETRY"),
+                "can_route": can_route,
+                "can_check": can_check,
+                "can_retry": can_retry,
                 "can_failover": can_failover,
                 "can_breaker": can_breaker,
                 "can_dlq": bool(g.dlq and len(g.queue) < g.queue_limit),
@@ -521,8 +942,12 @@ class BrowserSession:
     def _view_payload(self):
         state = self.state
         if state == "menu":
+            eff_ruleset = self.ruleset if self.mode == "arcade" else "standard"
             return {
                 "mode": self.mode,
+                "ruleset": eff_ruleset,
+                "ruleset_label": RULESET_LABELS[eff_ruleset],
+                "operations_available": self.mode == "arcade",
                 "difficulty": self.diff,
                 "effective_difficulty": "normal" if self.mode == "daily" else self.diff,
                 "stage": self.stage,
@@ -554,9 +979,14 @@ class BrowserSession:
                 "history_count": len(self.profile.get("history", [])),
                 "persistence_enabled": self.persistence_enabled,
                 "tutorial_v1_seen": bool(self.profile.get("tutorial_v1_seen", False)),
+                "operations_practice_seen": bool(
+                    self.ops_practice_seen_session or self.profile.get("operations_practice_seen", False)
+                ),
             }
         if state == "tutorial" and self.tutorial is not None:
             return self.tutorial.snapshot()
+        if state == "ops_practice" and self.ops_practice is not None:
+            return self.ops_practice.snapshot()
         if state in ("game", "shop", "audit", "gamehelp"):
             return self._game_snapshot()
         if state == "results":
@@ -580,6 +1010,8 @@ class BrowserSession:
                 "health": g.health,
                 "mode": g.mode,
                 "mode_name": ui.NAMES[g.mode],
+                "ruleset": g.ruleset,
+                "ruleset_label": RULESET_LABELS[g.ruleset],
                 "difficulty": g.difficulty,
                 "stage": g.stage,
                 "level": g.level,
@@ -623,6 +1055,8 @@ class BrowserSession:
                 {
                     **item,
                     "mode_name": ui.NAMES.get(item["mode"], item["mode"]),
+                    "ruleset": item.get("ruleset", "standard"),
+                    "ruleset_label": RULESET_LABELS.get(item.get("ruleset", "standard"), "Standard play"),
                 }
                 for item in self.profile.get("history", [])
             ]
@@ -641,11 +1075,17 @@ class BrowserSession:
     def frame(self):
         """Versioned JSON wire format: structured game state/events plus ASCII terminal lines."""
         state, theme, g = self.state, self.theme, self.g
+        view = self._view_payload()
+        top_detail = None
         if state == "menu":
             self.day = utc_day()
-            lines = ui.menu(self.mode, self.diff, self.stage, self.profile, self.day, theme, True)
+            eff_ruleset = self.ruleset if self.mode == "arcade" else "standard"
+            lines = ui.menu(self.mode, self.diff, self.stage, self.profile, self.day, theme, True, ruleset=eff_ruleset)
             lines = [line.replace("[Q] Quit", "") for line in lines]
             actions = [(str(i+1), ui.NAMES[m], m == self.mode) for i,m in enumerate(MODES)]
+            if self.mode == "arcade":
+                actions.append(("o", f"Rules: {RULESET_LABELS[eff_ruleset]}", eff_ruleset == "operations"))
+                actions.append(("i", "Ops practice", False))
             actions += [("enter","Start shift",False),("g","Learn to play",False),("d","Difficulty",False),
                         ("j","Next mission",False),("k","Previous mission",False),
                         ("t","Theme",False),("h","Guide",False),("a","Achievements",False),
@@ -662,17 +1102,55 @@ class BrowserSession:
                 if snap["requires_backup"]:
                     actions.append(("f", "Backup (35 CR)", False))
                 actions.append(("escape", "Skip", False))
+        elif state == "ops_practice":
+            snap = self.ops_practice.snapshot()
+            lines = ui.operations_practice_screen(snap, theme, True)
+            if snap["finished"]:
+                actions = [("enter", "Start Operations", False), ("m", "Main menu", False)]
+            elif snap["step_complete"]:
+                actions = [("enter", "Next payment", False), ("escape", "Skip", False)]
+            else:
+                actions = [
+                    ("1", "Instant", False), ("2", "Standard", False), ("3", "Review", False),
+                    ("4", "Reject", False), ("c", "Check", False), ("r", "Retry", False),
+                    ("escape", "Skip", False),
+                ]
         elif state == "game":
-            lines = ui.game_screen(g, self.paused, theme, True, rows=32)
-            actions = [("up","↑ Select",False),("down","↓ Select",False),
-                       ("1","Instant",False),("2","Standard",False),("3","Review",False),
-                       ("4","Reject",False),("c","Check",False),("r","Retry",False),
-                       ("f","Backup",False),("b","Breaker",False),("e","DLQ",False),
-                       ("v","Liquidity",False),("u","Shop",False),("a","Audit",False),
-                       ("p","Resume" if self.paused else "Pause",False),("?","Help",False),
-                       ("q","End shift",False)]
-            if g.mode == "survival":
-                actions.append(("x","Finish & score",False))
+            top_detail = view.get("detail") if isinstance(view, dict) else None
+            if top_detail is not None:
+                lines, self.detail_page = ui.payment_detail_screen(
+                    g, top_detail, self.paused, theme, True, page=self.detail_page, rows=25, cols=78
+                )
+                actions = [
+                    ("escape", "Back", False),
+                    ("left", "Prev page", False),
+                    ("right", "Next page", False),
+                    ("up", "Prev queued", False),
+                    ("down", "Next queued", False),
+                    ("1", "Instant", False),
+                    ("2", "Standard", False),
+                    ("3", "Review", False),
+                    ("4", "Reject", False),
+                    ("c", "Check", False),
+                    ("r", "Retry", False),
+                    ("f", "Backup", False),
+                    ("b", "Breaker", False),
+                    ("e", "DLQ", False),
+                    ("v", "Liquidity", False),
+                    ("p", "Resume" if self.paused else "Pause", False),
+                    ("q", "End shift", False),
+                ]
+            else:
+                lines = ui.game_screen(g, self.paused, theme, True, rows=32)
+                actions = [("up","↑ Select",False),("down","↓ Select",False),("enter","Open details",False),
+                           ("1","Instant",False),("2","Standard",False),("3","Review",False),
+                           ("4","Reject",False),("c","Check",False),("r","Retry",False),
+                           ("f","Backup",False),("b","Breaker",False),("e","DLQ",False),
+                           ("v","Liquidity",False),("u","Shop",False),("a","Audit",False),
+                           ("p","Resume" if self.paused else "Pause",False),("?","Help",False),
+                           ("q","End shift",False)]
+                if g.mode == "survival":
+                    actions.append(("x","Finish & score",False))
         elif state == "shop":
             lines = ui.upgrades(g, theme, True)
             actions = [(str(i+1), name, False) for i,(name,_,_) in enumerate(UPGRADES)]
@@ -683,29 +1161,56 @@ class BrowserSession:
             actions = [("r","Replay seed",False),("enter","Main menu",False)]
         else:
             if state == "audit":
-                lines = ui.audit(g, theme, True)
+                audit_detail = view.get("audit_detail") if isinstance(view, dict) else None
+                top_detail = audit_detail
+                if audit_detail is not None:
+                    lines, self.audit_detail_page = ui.payment_detail_screen(
+                        g, audit_detail, True, theme, True, page=self.audit_detail_page, rows=25, cols=78, read_only=True
+                    )
+                    actions = [
+                        ("escape", "Back to list", False),
+                        ("left", "Prev page", False),
+                        ("right", "Next page", False),
+                        ("a", "Return to shift", False),
+                    ]
+                else:
+                    lines = ui.audit(
+                        g, theme, True,
+                        tab=self.audit_tab,
+                        payments=view.get("audit_payments", []),
+                        selection=self.audit_selection,
+                    )
+                    actions = [("tab", "Switch tab", False)]
+                    if self.audit_tab == "payments":
+                        actions += [("up", "↑ Prev", False), ("down", "↓ Next", False), ("enter", "Inspect", False)]
+                    actions.append(("a", "Return to shift", False))
             elif state in ("help","gamehelp"):
                 lines = ui.help_screen(theme, True, in_shift=(state == "gamehelp"))
+                actions = [("enter","Return to shift" if state == "gamehelp" else "Main menu",False)]
+                if state == "help":
+                    actions += [("g", "Learn to play", False), ("i", "Ops practice", False)]
             elif state == "achievements":
                 lines = ui.achievements(self.profile, theme, True)
+                actions = [("enter","Main menu",False)]
             else:
                 lines = ui.records(self.profile, theme, True)
-            actions = [("enter","Return to shift" if state in ("audit","gamehelp") else "Main menu",False)]
-            if state == "help":
-                actions.append(("g", "Learn to play", False))
+                actions = [("enter","Main menu",False)]
         scope = "THIS BROWSER" if self.persistence_enabled else "SESSION ONLY"
         profile_label = "LOCAL BROWSER" if self.persistence_enabled else "BROWSER SESSION"
         lines = [line.replace("LOCAL PROFILE", profile_label).replace("LOCAL ONLY", scope) for line in lines]
         return json.dumps({
             "schema_version": SCHEMA_VERSION,
             "run_id": self.run_id,
+            "shift": self.shift_token,
+            "ruleset": self.effective_ruleset,
             "state": state,
             "theme": theme,
             "paused": self.paused,
             "persistence_enabled": self.persistence_enabled,
             "profile_revision": self.profile_revision,
+            "detail": top_detail,
             "lines": lines,
             "actions": actions,
-            "view": self._view_payload(),
+            "view": view,
             "events": self._drain_events(),
         })

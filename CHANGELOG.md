@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased — Payment Rush 2.2 & 2.3 (Payment Details & Operations)
+
+### Payment Details & Investigation (2.2)
+- Added `payment_rush/payment_details.py` providing a single Python-owned view model, versioned deterministic fictional party/bank/purpose/screening identities (SHA-256 keyed independently of gameplay RNG), shift-scoped bounded record retention (all live/in-flight/DLQ records + latest 100 closed records + any opened record + full-shift original-by-reference metadata), and timestamped (`+MM:SS.t`) lifecycle timelines (newest 20 events with omitted-events indicator).
+- Added live payment inspection across all live modes without pausing, consuming credits, changing deadlines, or altering Standard simulation determinism: `Enter` opens selected payment, clicking/tapping or focused `Space` selects and opens in one action, `Up`/`Down` or `W`/`S` navigates adjacent queued records without wrapping, `Escape`/`Back` returns and restores focus and queue scroll position. Opened records remain visible through dispatch, status checks, expiry, and completion.
+- Added shift token, payment ID, and eligibility revision validation on `BrowserSession.act_on_payment(key, expected_id, expected_shift, expected_revision)` (`"Payment changed. Check its current status."`), plus single-batch terminal input guards and `Left`/`Right` arrow decoding in `terminal.py`.
+- Added responsive Payment Details layouts: 40% queue / 60% details desktop split at ≥ 1000 px, full-width detail sheet below 1000 px with pinned header/context/actions (≥ 44 px touch targets), and a paginated 78×25 / 100×30+ terminal & ASCII details screen (`Decision`, `Parties`, `History` newest page first).
+- Added a read-only **Payments** tab under Audit (`A`) listing current-shift records newest activity first and rejecting all payment mutations.
+
+### Operations Ruleset (2.3)
+- Added the opt-in **Operations** ruleset for Arcade shifts (`O` on menu, browser ruleset toggle, CLI `--ruleset standard|operations` rejecting non-Arcade combinations).
+- Suppressed routing flags and answer hints from Operations queues (showing ID, source, amount, Attention, and SLA only), ASCII views, selected summaries, audit lists, and public JSON payloads; required opening a payment (`"Open a payment with Enter first"`) before `1–4`, `C`, or `R`.
+- Added exact repeat instruction copying in Operations (while consuming baseline RNG draws), Operations pacing (`easy: 65/350`, `normal: 50/250`, `hard: 35/180` ticks, 20-tick min arrival gap, 120-tick min SLA), and DLQ recovery safeguards restoring uncertain/interrupted/in-flight transfers safely (`UNKNOWN`/`MISMATCH`/`RETRY`/`NEW`) without blind resends.
+- Separated Operations personal best records by difficulty (`arcade:operations:<difficulty>`), tagged run history with `ruleset` (defaulting missing legacy tags to `standard`), retained ruleset and seed on replay, and excluded Operations from Career unlocks and achievements for this release.
+- Added an untimed, skippable 4-step **Operations practice (`I`)** exercise teaching rule precedence and safe timeout retry (including blocked early `R` before `C`) alongside the preserved 5-step guided tutorial (`G`).
+- Added Google Analytics 4 (`G-KRE1CCJ53E`) in `web/index.html` and one-per-shift `game_started` (`game_mode`, `difficulty`, `ruleset`) event reporting in `web/app.js`, and updated web/README/design privacy disclosures (standalone terminal edition remains completely offline with zero analytics).
+- Added acceptance test suite `tests/test_v22_v23.py` (A01–A22) and extended `tests/browser_smoke.cjs`.
+
+---
+
 ## Unreleased — Payment Rush 2.1 (Visual Polish & Guided Play)
 
 ### Shared Presentation Contract & Visual Language (PR21-01)

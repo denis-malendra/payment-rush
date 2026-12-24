@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import tempfile
 from .engine import MODES, DIFFICULTIES
+from .payment_details import RULESETS
 
 ACHIEVEMENTS = {
     "first_shift": ("First Shift", "Complete a timed shift."),
@@ -65,6 +66,13 @@ def _float(v, default=0.0, hi=100000.0):
     return default
 
 
+def best_record_key(mode, difficulty, stage=1, ruleset="standard"):
+    """Return canonical best-score key, separating Operations records by difficulty."""
+    if ruleset == "operations":
+        return f"{mode}:operations:{difficulty}"
+    return f"{mode}:{difficulty}" + (f":{stage}" if mode == "career" else "")
+
+
 def _validate_history_entry(entry):
     if not isinstance(entry, dict):
         return None
@@ -78,9 +86,11 @@ def _validate_history_entry(entry):
     stage = _num(entry.get("stage"), 1)
     stage = max(1, min(8, stage))
     grade = entry.get("grade") if entry.get("grade") in VALID_GRADES else "C"
+    ruleset = entry.get("ruleset") if entry.get("ruleset") in RULESETS else "standard"
     return {
         "timestamp": ts,
         "mode": mode,
+        "ruleset": ruleset,
         "difficulty": diff,
         "stage": stage,
         "score": _num(entry.get("score"), 0),
@@ -130,6 +140,8 @@ def validate_profile(raw, legacy_scores=None):
         p["display_mode"] = raw["display_mode"]
     if raw.get("tutorial_v1_seen") is True:
         p["tutorial_v1_seen"] = True
+    if raw.get("operations_practice_seen") is True:
+        p["operations_practice_seen"] = True
     history = raw.get("history", [])
     if isinstance(history, list):
         cleaned = []
@@ -170,10 +182,38 @@ def record_run(profile, g, day=None, timestamp=None):
     """Call once for a completed/failed run; do not record demos/sandbox."""
     if g.mode == "sandbox" or not g.over:
         return []
-    key = f"{g.mode}:{g.difficulty}" + (f":{g.stage}" if g.mode == "career" else "")
-    if g.mode == "daily" and day:
+    ruleset = getattr(g, "ruleset", "standard")
+    if ruleset not in RULESETS:
+        ruleset = "standard"
+    key = best_record_key(g.mode, g.difficulty, g.stage, ruleset)
+    if g.mode == "daily" and day and ruleset == "standard":
         profile["daily"][day] = max(g.score, profile["daily"].get(day, 0))
     profile["best"][key] = max(g.score, profile["best"].get(key, 0))
+
+    report = g.shift_report()
+    ts = timestamp or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    history = profile.setdefault("history", [])
+    history.insert(0, {
+        "timestamp": ts,
+        "mode": g.mode,
+        "ruleset": ruleset,
+        "difficulty": g.difficulty,
+        "stage": g.stage if g.mode == "career" else g.level,
+        "score": g.score,
+        "accuracy": round(g.accuracy, 1),
+        "availability": round(g.availability, 1),
+        "best_combo": g.best_combo,
+        "duration_seconds": round(g.time, 1),
+        "grade": report["grade"],
+        "won": bool(g.won),
+        "seed": g.seed,
+    })
+    del history[HISTORY_LIMIT:]
+
+    # Exclude Operations from existing career unlocks, stats, and achievements for this release.
+    if ruleset == "operations":
+        return []
+
     if g.mode == "career" and g.won:
         if g.stage not in profile["career_completed"]:
             profile["career_completed"].append(g.stage)
@@ -188,25 +228,6 @@ def record_run(profile, g, day=None, timestamp=None):
         "incidents": g.recovered,
     }.items():
         stats[k] += v
-
-    report = g.shift_report()
-    ts = timestamp or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    history = profile.setdefault("history", [])
-    history.insert(0, {
-        "timestamp": ts,
-        "mode": g.mode,
-        "difficulty": g.difficulty,
-        "stage": g.stage if g.mode == "career" else g.level,
-        "score": g.score,
-        "accuracy": round(g.accuracy, 1),
-        "availability": round(g.availability, 1),
-        "best_combo": g.best_combo,
-        "duration_seconds": round(g.time, 1),
-        "grade": report["grade"],
-        "won": bool(g.won),
-        "seed": g.seed,
-    })
-    del history[HISTORY_LIMIT:]
 
     checks = {
         "first_shift": g.won,

@@ -108,13 +108,39 @@ const { setTimeout: delay } = require("node:timers/promises");
     await page.locator("#view-game").waitFor({ state: "visible" });
     await page.locator("#queue-list .queue-item").first().waitFor({ state: "visible" });
     assert((await page.locator("#policy-strip").innerText()).includes("Repeat → 4 Reject"));
+    // Verify GA4 game_started event queued once for the started Arcade shift
+    const gaStarts = await page.evaluate(() =>
+      (window.dataLayer || [])
+        .map(item => Array.from(item))
+        .filter(args => args[0] === "event" && args[1] === "game_started")
+    );
+    assert.equal(gaStarts.length, 1, "Expected exactly one game_started event on first shift start");
+    assert.equal(gaStarts[0][2].game_mode, "arcade");
+    assert.equal(gaStarts[0][2].difficulty, "normal");
 
-    // T03: Selection race between pointerdown and click (release) cancels safely
+    // T03 / A06: Selection/payment race between pointerdown and click (release) cancels safely
     await page.waitForFunction(() => document.querySelectorAll("#queue-list .queue-item").length >= 2, {}, { timeout: 10000 });
     await page.locator("#btn-route-2").dispatchEvent("pointerdown");
     await page.locator("#queue-list .queue-item").nth(1).click();
+    await page.locator("#payment-detail-panel").waitFor({ state: "visible" });
     await page.locator("#btn-route-2").dispatchEvent("click");
-    assert((await page.locator("#game-message").innerText()).includes("Selection changed. Choose a payment."));
+    const raceMsg = await page.locator("#game-message").innerText();
+    assert(
+      raceMsg.includes("Payment changed. Check its current status.") || raceMsg.includes("Selection changed. Choose a payment."),
+      `Expected race cancellation message, got: ${raceMsg}`
+    );
+    // Close details via Escape and verify focus returns cleanly
+    await page.keyboard.press("Escape");
+    await page.locator("#payment-detail-panel").waitFor({ state: "hidden" });
+
+    // A02: Focused browser row accepts Space to open details without routing
+    const firstRow = page.locator("#queue-list .queue-item").first();
+    await firstRow.focus();
+    await page.keyboard.press("Space");
+    await page.locator("#payment-detail-panel").waitFor({ state: "visible" });
+    assert((await page.locator("#detail-id").innerText()).startsWith("PAY-"));
+    await page.locator("#detail-back-btn").click();
+    await page.locator("#payment-detail-panel").waitFor({ state: "hidden" });
 
     // T07: Verify deadline ticks do NOT spam #sr-announcements
     await page.evaluate(() => { document.getElementById("sr-announcements").textContent = ""; });
@@ -135,6 +161,14 @@ const { setTimeout: delay } = require("node:timers/promises");
 
     await page.locator("#btn-audit").click();
     await page.locator("#view-audit").waitFor({ state: "visible" });
+    // A14: Audit Payments tab opens read-only history and returns via Escape
+    await page.locator("#audit-tab-payments").click();
+    await page.locator("#audit-payments-list .audit-pay-row").first().waitFor({ state: "visible" });
+    await page.locator("#audit-payments-list .audit-pay-row").first().click();
+    await page.locator("#audit-detail-panel").waitFor({ state: "visible" });
+    await page.keyboard.press("Escape");
+    await page.locator("#audit-detail-panel").waitFor({ state: "hidden" });
+    await page.locator("#audit-tab-log").click();
     await page.locator("#view-audit button[data-key='enter']").click();
     await page.locator("#view-game").waitFor({ state: "visible" });
 
@@ -187,6 +221,62 @@ const { setTimeout: delay } = require("node:timers/promises");
     assert((await page.locator("#rec-history-heading").innerText()).includes("(0)"));
     assert.equal(await page.evaluate(() => localStorage.getItem("payment_rush.profile.v1")), null);
     await page.locator("#view-records button[data-key='enter']").click();
+    await page.locator("#view-menu").waitFor({ state: "visible" });
+
+    // A21 & 2.3 Operations flow: Operations practice + Operations shift (A04, A16, A19 detail sizes, replay)
+    await page.locator("#menu-modes button", { hasText: "Arcade" }).click();
+    await page.locator("#btn-ruleset-operations").click();
+    await page.locator("#menu-ops-practice-btn").click();
+    await page.locator("#view-ops-practice").waitFor({ state: "visible" });
+    assert.equal((await page.locator("#opsp-header").innerText()).trim(), "Operations Practice · step 1/4");
+    await page.locator("#view-ops-practice button[data-opsp-key='2']").click();
+    await page.locator("#opsp-next-btn").click();
+    await page.locator("#view-ops-practice button[data-opsp-key='3']").click();
+    await page.locator("#opsp-next-btn").click();
+    await page.locator("#view-ops-practice button[data-opsp-key='4']").click();
+    await page.locator("#opsp-next-btn").click();
+    await page.locator("#view-ops-practice button[data-opsp-key='1']").click();
+    // Blocked early R before C
+    await page.locator("#view-ops-practice button[data-opsp-key='r']").click();
+    assert((await page.locator("#opsp-feedback").innerText()).includes("Check settlement before retrying"));
+    await page.locator("#view-ops-practice button[data-opsp-key='c']").click();
+    await page.locator("#view-ops-practice button[data-opsp-key='r']").click();
+    await page.locator("#opsp-next-btn").click();
+    await page.locator("#opsp-start-btn").waitFor({ state: "visible" });
+    await page.locator("#opsp-start-btn").click();
+
+    await page.locator("#view-game").waitFor({ state: "visible" });
+    await page.locator("#queue-list .queue-item").first().waitFor({ state: "visible" });
+    assert.equal(await page.locator("#hud-ruleset").isVisible(), true);
+    // A04: pressing 2 without opening a payment mutates nothing and shows open-first hint
+    await page.keyboard.press("2");
+    assert((await page.locator("#game-message").innerText()).includes("Open a payment with Enter first"));
+    // A16: Operations queue hides REPEAT/RISK/URGENT/REGULAR flags
+    const opsQueueText = await page.locator("#queue-list").innerText();
+    for (const forbidden of ["REPEAT", "RISK", "URGENT", "REGULAR"]) {
+      assert(!opsQueueText.includes(forbidden), `Operations queue leaked ${forbidden}`);
+    }
+    // Open details and verify A19 viewports (1440x900, 768x1024, 320x568) with zero overflow & visible actions
+    await page.locator("#queue-list .queue-item").first().click();
+    await page.locator("#payment-detail-panel").waitFor({ state: "visible" });
+    for (const vp of [{ width: 1440, height: 900 }, { width: 768, height: 1024 }, { width: 320, height: 568 }]) {
+      await page.setViewportSize(vp);
+      await delay(80);
+      const ov = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+      assert.equal(ov, false, `Detail overflow at ${vp.width}x${vp.height}`);
+      assert.equal(await page.locator("#detail-id").isVisible(), true);
+      assert.equal(await page.locator("#btn-route-1").isVisible(), true);
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+    // End Operations shift -> replay retains Operations ruleset
+    await page.locator("#btn-end-shift").click();
+    await page.locator("#view-results").waitFor({ state: "visible" });
+    await page.locator("#view-results button[data-key='r']").click();
+    await page.locator("#view-game").waitFor({ state: "visible" });
+    assert.equal(await page.locator("#hud-ruleset").isVisible(), true);
+    await page.locator("#btn-end-shift").click();
+    await page.locator("#view-results").waitFor({ state: "visible" });
+    await page.locator("#view-results button[data-key='enter']").click();
     await page.locator("#view-menu").waitFor({ state: "visible" });
 
     // T06: Responsive matrix across desktop, tablet, mobile portrait & landscape

@@ -263,3 +263,320 @@ class TutorialSession:
                 "state": "ROUTED" if self.step_complete else "NEW",
             },
         }
+
+
+@dataclass(frozen=True)
+class OperationsPracticeStep:
+    step_number: int
+    payment_id: int
+    reference: str
+    source: str
+    source_name: str
+    cents: int
+    purpose: str
+    priority: str
+    screening: str
+    prior_match: str | None
+    sender_name: str
+    sender_bank: str
+    sender_account: str
+    beneficiary_name: str
+    beneficiary_bank: str
+    beneficiary_account: str
+    expected_key: str
+    prompt: str
+    success_explanation: str
+    wrong_explanation: str
+    scripted_timeout: bool = False
+
+
+OPERATIONS_PRACTICE_STEPS: tuple[OperationsPracticeStep, ...] = (
+    OperationsPracticeStep(
+        step_number=1,
+        payment_id=101,
+        reference="000101",
+        source="WEB",
+        source_name="Web",
+        cents=12000,
+        purpose="Invoice",
+        priority="Regular",
+        screening="Screening clear",
+        prior_match=None,
+        sender_name="Clara Vance",
+        sender_bank="Northstar Trust",
+        sender_account="0412",
+        beneficiary_name="Linden Hardware",
+        beneficiary_bank="Oakridge Savings",
+        beneficiary_account="8831",
+        expected_key="2",
+        prompt="Inspect the evidence below and choose the matching disposition.",
+        success_explanation="Regular priority, clear screening, and no earlier match route to 2 Standard.",
+        wrong_explanation="Check the evidence: no earlier match, screening is clear, and priority is Regular -> choose 2 Standard.",
+    ),
+    OperationsPracticeStep(
+        step_number=2,
+        payment_id=102,
+        reference="000102",
+        source="MOB",
+        source_name="Mobile",
+        cents=245000,
+        purpose="Invoice",
+        priority="Urgent",
+        screening="New beneficiary flagged",
+        prior_match=None,
+        sender_name="Alex Morgan",
+        sender_bank="Meridian Bank",
+        sender_account="4821",
+        beneficiary_name="Nova Trading",
+        beneficiary_bank="Horizon Bank",
+        beneficiary_account="9912",
+        expected_key="3",
+        prompt="Inspect the evidence carefully. Which rule takes priority?",
+        success_explanation="Screening findings outrank urgency under the game policy -> choose 3 Review.",
+        wrong_explanation="Urgency loses to screening under the game policy. A flagged screening finding requires 3 Review.",
+    ),
+    OperationsPracticeStep(
+        step_number=3,
+        payment_id=103,
+        reference="000102",
+        source="MOB",
+        source_name="Mobile",
+        cents=245000,
+        purpose="Invoice",
+        priority="Urgent",
+        screening="New beneficiary flagged",
+        prior_match="Matches earlier instruction PAY-000102 \u00b7 Ref 000102 \u00b7 2,450.00 CR \u00b7 Previously received",
+        sender_name="Alex Morgan",
+        sender_bank="Meridian Bank",
+        sender_account="4821",
+        beneficiary_name="Nova Trading",
+        beneficiary_bank="Horizon Bank",
+        beneficiary_account="9912",
+        expected_key="4",
+        prompt="Compare the findings. Both a prior match and screening flag are present.",
+        success_explanation="An earlier matching reference overrides screening and urgency -> choose 4 Reject.",
+        wrong_explanation="Rule 1 beats Rule 2: an earlier matching reference always takes priority over screening -> choose 4 Reject.",
+    ),
+    OperationsPracticeStep(
+        step_number=4,
+        payment_id=104,
+        reference="000104",
+        source="API",
+        source_name="API",
+        cents=85000,
+        purpose="Payroll",
+        priority="Urgent",
+        screening="Screening clear",
+        prior_match=None,
+        sender_name="Harbor Logistics",
+        sender_bank="Clearwater Bank",
+        sender_account="3075",
+        beneficiary_name="Samir Patel",
+        beneficiary_bank="Summit Federal",
+        beneficiary_account="0094",
+        expected_key="1",
+        prompt="Route this urgent, clear payment. Watch what happens after dispatch.",
+        success_explanation="Safe retry complete: checking with C confirmed NOT SETTLED before resubmitting with R.",
+        wrong_explanation="No earlier match and clear screening with Urgent priority -> choose 1 Instant.",
+        scripted_timeout=True,
+    ),
+)
+
+
+class OperationsPracticeSession:
+    """Untimed, skippable Operations investigation practice with zero record or credit awards."""
+
+    def __init__(self):
+        self.index = 0
+        self.phase = "route"  # route | timeout | retry
+        self.step_complete = False
+        self.finished = False
+        self.blocked_retry_demonstrated = False
+        self.feedback = ""
+        self.feedback_kind = "info"
+        self._events = self._initial_events(OPERATIONS_PRACTICE_STEPS[0])
+
+    @staticmethod
+    def _initial_events(step: OperationsPracticeStep) -> list[dict]:
+        events = [{"time": "+00:00.0", "kind": "received", "label": "Received"}]
+        if step.prior_match or step.screening != "Screening clear":
+            parts = []
+            if step.prior_match:
+                parts.append("Matching earlier reference")
+            if step.screening != "Screening clear":
+                parts.append(step.screening)
+            events.append({"time": "+00:00.0", "kind": "findings", "label": "; ".join(parts)})
+        return events
+
+    @property
+    def step(self) -> OperationsPracticeStep:
+        return OPERATIONS_PRACTICE_STEPS[min(self.index, len(OPERATIONS_PRACTICE_STEPS) - 1)]
+
+    @property
+    def total_steps(self) -> int:
+        return len(OPERATIONS_PRACTICE_STEPS)
+
+    def _current_state_and_status(self) -> tuple[str, str]:
+        if self.step_complete:
+            if self.step.scripted_timeout:
+                return "settled", "Settled"
+            return "completed", "Completed"
+        if self.phase == "timeout":
+            return "UNKNOWN", "Settlement unconfirmed"
+        if self.phase == "retry":
+            return "RETRY", "Confirmed unsettled"
+        return "NEW", "Pending routing"
+
+    def _current_actions(self) -> list[str]:
+        if self.finished or self.step_complete:
+            return []
+        if self.phase == "timeout":
+            return ["c"]
+        if self.phase == "retry":
+            return ["r"]
+        return ["1", "2", "3", "4"]
+
+    def _current_prompt(self) -> str:
+        if self.finished:
+            return "Operations practice complete. Ready for an Operations shift."
+        if self.step_complete:
+            return "Step complete. Press Enter for the next payment."
+        if self.phase == "timeout":
+            if self.blocked_retry_demonstrated:
+                return "Early R was blocked. Now press C to check settlement status."
+            return "API timeout: settlement unconfirmed. Try R to see why blind retry is blocked, or press C to check status."
+        if self.phase == "retry":
+            return "Status check confirmed NOT SETTLED. Press R to safely retry using the same ID and reference."
+        return self.step.prompt
+
+    def handle_key(self, raw_key: str) -> str:
+        """Process input and return intent: 'stay', 'skip', 'start_operations', or 'menu'."""
+        key = str(raw_key).lower()
+        if key in ("escape", "\x1b", "q", "skip"):
+            return "menu" if self.finished else "skip"
+        if self.finished:
+            if key in ("enter", "\r", "\n", " ", "1", "start"):
+                return "start_operations"
+            if key == "m":
+                return "menu"
+            return "stay"
+
+        if self.step_complete:
+            if key in ("enter", "\r", "\n", " ", "n", "next"):
+                if self.index + 1 >= len(OPERATIONS_PRACTICE_STEPS):
+                    self.finished = True
+                    self.feedback = "Practice complete. Start an Operations shift or return to Menu."
+                    self.feedback_kind = "good"
+                else:
+                    self.index += 1
+                    self.phase = "route"
+                    self.step_complete = False
+                    self.blocked_retry_demonstrated = False
+                    self.feedback = ""
+                    self.feedback_kind = "info"
+                    self._events = self._initial_events(self.step)
+            return "stay"
+
+        st = self.step
+        if self.phase == "route":
+            if key == st.expected_key:
+                if st.scripted_timeout:
+                    self.phase = "timeout"
+                    self._events.append({"time": "+00:01.0", "kind": "dispatched", "label": "Dispatched via INSTANT"})
+                    self._events.append({"time": "+00:02.2", "kind": "timeout", "label": "API acknowledgement lost on INSTANT"})
+                    self.feedback = "Dispatched to INSTANT, then an API timeout left settlement unconfirmed. Try R or press C to check."
+                    self.feedback_kind = "warn"
+                else:
+                    self.step_complete = True
+                    self._events.append({"time": "+00:01.0", "kind": "completed", "label": st.success_explanation})
+                    self.feedback = st.success_explanation
+                    self.feedback_kind = "good"
+                return "stay"
+            if key in ("1", "2", "3", "4", "c", "r"):
+                self.feedback = st.wrong_explanation
+                self.feedback_kind = "warn"
+            return "stay"
+
+        if self.phase == "timeout":
+            if key == "r":
+                self.blocked_retry_demonstrated = True
+                self.feedback = "Check settlement before retrying. Retrying while UNKNOWN risks settling the transfer twice."
+                self.feedback_kind = "warn"
+                return "stay"
+            if key == "c":
+                self.phase = "retry"
+                self._events.append({"time": "+00:03.0", "kind": "check_started", "label": "Checking settlement status"})
+                self._events.append({"time": "+00:04.0", "kind": "check_result", "label": "Confirmed unsettled (ready to retry)"})
+                if self.blocked_retry_demonstrated:
+                    self.feedback = "Confirmed unsettled! Now press R to retry using the same PAY ID and reference."
+                else:
+                    self.feedback = "Confirmed unsettled! Notice early R is always blocked until C finishes. Now press R to retry."
+                self.feedback_kind = "good"
+                return "stay"
+            if key in ("1", "2", "3", "4"):
+                self.feedback = "Payment is already dispatched with UNKNOWN status. Press C to check settlement."
+                self.feedback_kind = "warn"
+            return "stay"
+
+        if self.phase == "retry":
+            if key == "r":
+                self.step_complete = True
+                self._events.append({"time": "+00:04.5", "kind": "retry", "label": "Retry submitted via INSTANT (attempt 2)"})
+                self._events.append({"time": "+00:05.7", "kind": "settled", "label": "Settled via INSTANT"})
+                self.feedback = st.success_explanation
+                self.feedback_kind = "good"
+                return "stay"
+            if key in ("1", "2", "3", "4", "c"):
+                self.feedback = "Settlement is already confirmed unsettled. Press R to resubmit on INSTANT."
+                self.feedback_kind = "warn"
+            return "stay"
+
+        return "stay"
+
+    def snapshot(self) -> dict:
+        st = self.step
+        state, status = self._current_state_and_status()
+        return {
+            "practice_kind": "operations",
+            "step": st.step_number,
+            "total_steps": self.total_steps,
+            "header": (
+                f"Operations Practice \u00b7 step {st.step_number}/{self.total_steps}"
+                if not self.finished
+                else "Operations Practice \u00b7 complete"
+            ),
+            "phase": self.phase,
+            "finished": self.finished,
+            "step_complete": self.step_complete,
+            "blocked_retry_demonstrated": self.blocked_retry_demonstrated,
+            "instruction": self._current_prompt(),
+            "feedback": self.feedback,
+            "feedback_kind": self.feedback_kind,
+            "actions": self._current_actions(),
+            "payment": {
+                "id": st.payment_id,
+                "display_id": f"PAY-{st.payment_id:06d}",
+                "reference": st.reference,
+                "source": st.source,
+                "source_name": st.source_name,
+                "cents": st.cents,
+                "amount_display": f"{st.cents / 100:,.2f} CR",
+                "purpose": st.purpose,
+                "priority": st.priority,
+                "screening": st.screening,
+                "prior_match": st.prior_match,
+                "parties": {
+                    "sender_name": st.sender_name,
+                    "sender_bank": st.sender_bank,
+                    "sender_account_masked": f"****{st.sender_account}",
+                    "beneficiary_name": st.beneficiary_name,
+                    "beneficiary_bank": st.beneficiary_bank,
+                    "beneficiary_account_masked": f"****{st.beneficiary_account}",
+                },
+                "state": state,
+                "status": status,
+                "lane": "INSTANT" if (st.scripted_timeout and self.phase != "route") else None,
+                "attempts": 2 if (st.scripted_timeout and self.step_complete) else (1 if (st.scripted_timeout and self.phase != "route") else 0),
+                "events": list(self._events),
+            },
+        }

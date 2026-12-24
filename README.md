@@ -41,9 +41,9 @@ Actual compact 78×25 terminal capture during a gateway outage and critical `UNK
 | Play online | Play in terminal |
 |---|---|
 | [Open browser game](https://denis-malendra.github.io/payment-rush/#online) | [PowerShell launcher](https://denis-malendra.github.io/payment-rush/#terminal) or [GitHub Releases](https://github.com/denis-malendra/payment-rush/releases) |
-| Payment Rush 2.1 Command Center: guided 5-step first shift, responsive desktop/tablet/mobile command center, live SVG network, SLA bars, audio, plus Classic ASCII toggle. | Original standalone Python terminal game with Auto / Classic / Enhanced display modes and ASCII/no-color fallback; use Python 3.10+ for the portable launcher or a native release. |
+| Payment Rush 2.3 Command Center: Payment details & investigation, opt-in Operations ruleset for Arcade, guided practice exercises, responsive desktop/tablet/mobile command center, live SVG network, SLA bars, audio, plus Classic ASCII toggle. | Original standalone Python terminal game with Auto / Classic / Enhanced display modes, dedicated Payment Details screen, Operations ruleset (`--ruleset operations`), and ASCII/no-color fallback. |
 
-The browser and PowerShell links become available after GitHub Pages is enabled and deployed. Online play runs the **same Python simulation** via Pyodide in the browser, with all six game modes and local per-browser records, run history (last 50 finished shifts), achievements, theme, and career progress saved via `localStorage` on your device. There is no game server, login, telemetry, cookies, or data upload. You can pause local browser saving or clear all saved browser data anytime from the toolbar or Records & History screen. The browser fetches the game and pinned Python runtime assets (the runtime from jsDelivr) and may cache these like any website.
+The browser and PowerShell links become available after GitHub Pages is enabled and deployed. Online play runs the **same Python simulation** via Pyodide in the browser, with all six game modes and local per-browser records, run history (last 50 finished shifts), achievements, theme, and career progress saved via `localStorage` on your device. There is no game server, login, or score upload. The web page includes Google Analytics 4 (`G-KRE1CCJ53E`) to measure basic page visits and `game_started` events (`game_mode` and `difficulty`). You can pause local browser saving or clear all saved browser data anytime from the toolbar or Records & History screen. The browser fetches the game and pinned Python runtime assets (the runtime from jsDelivr) and may cache these like any website.
 
 The PowerShell launcher downloads the same portable game and verifies its SHA-256 against the deployed checksum before running it. It cleans up the temporary package afterward; the original terminal game still retains its usual local profile. No remote scripts are piped into PowerShell.
 
@@ -92,6 +92,12 @@ From the main menu, press **V** (or pass `--display auto|classic|enhanced`) to c
 
 Color capability is kept separate from Unicode: `--no-color` and `NO_COLOR` render cleanly using `>`, `!`, `HELD`, text labels, and ASCII bars without escape sequences. In the browser edition, the **ASCII View** toolbar switch remains independent of terminal display settings.
 
+## Payment details & Operations ruleset (2.2 / 2.3)
+
+- **Payment details (all live modes, default Standard play)**: Press **Enter** (or click/tap a queue row or press **Space** on a focused browser row) to open any queued payment without pausing, routing, or changing deadlines. Inspect fictional sender/beneficiary details, purpose, priority, screening findings, prior matching instructions, processing attempts, and timestamped lifecycle history (`+MM:SS.t`). Use **Up/Down** or **W/S** to move to adjacent queued payments without wrapping, **Left/Right** in terminal/ASCII to switch between *Decision*, *Parties*, and *History* pages, and **Esc** to return. Opened records stay visible through dispatch, status checks, expiry, and completion.
+- **Audit → Payments tab (`A`)**: Switch between the global Audit Log and the read-only current-shift **Payments** list (newest activity first) to inspect payment timelines without altering live state.
+- **Operations ruleset (opt-in for Arcade)**: Press **O** on the Arcade menu (or pass `--ruleset operations`) to play with investigation rules. The queue hides explicit routing flags and shows ID, source, amount, attention, and SLA only; payments must be opened before `1–4`, `C`, or `R` can act. Operations uses dedicated pacing (Easy 65/350, Normal 50/250, Hard 35/180 ticks), exact repeat copying, recovery safeguards that prevent blind resends after DLQ recovery, separate personal best scores by difficulty, tagged shift history, and an untimed **Operations practice (`I`)** exercise. Operations shifts are excluded from Career unlocks and existing achievements in this release.
+
 ## Guided first shift ("Learn to play")
 
 New to Payment Rush? Choose **Learn to play (`G`)** alongside **Start shift (`Enter`)** on the main menu (or replay it anytime from the menu or Operations Guide). The guided first shift is a fixed, unscored 5-step exercise shared by both terminal and browser:
@@ -119,6 +125,8 @@ A correct action sends a payment through an animated processing lane. The paymen
 
 | Key | Meaning |
 |---|---|
+| Enter / Space | Open details for the selected payment (click/tap row in browser; Esc closes) |
+| Left / Right | Switch Payment Details pages (Decision / Parties / History) in terminal & ASCII |
 | C | Check an UNKNOWN payment or reconcile a ledger MISMATCH |
 | R | Retry only a confirmed NOT SETTLED payment |
 | F | Activate backup for a failed gateway |
@@ -182,14 +190,16 @@ Credits purchase two tiers of processing speed, queue size or observability, and
 | Audit wave | Bonus for no errors or misses during the audit |
 | Cascading incidents & Boss wave | Unmitigated outages trigger dependent failures; Stage 8 CTO combines multiple simultaneous incidents |
 
-Actions are simulated locally. No real credentials, payment data, banking connections, telemetry, or money are involved.
+Actions are simulated locally. No real credentials, payment data, banking connections, or money are involved.
 
 ## CLI and custom challenges
 
 ```sh
+python -m payment_rush --mode arcade --ruleset operations
 python -m payment_rush --mode incident --difficulty hard
 python -m payment_rush --demo --seed 42
 python -m payment_rush --headless-demo --mode career --stage 8 --seed 42
+python -m payment_rush --headless-demo --ruleset operations --seed 42
 python -m payment_rush --theme navy --display enhanced
 python -m payment_rush --no-color
 python -m payment_rush --mode sandbox --scenario scenarios/incident-drill.json
@@ -210,7 +220,7 @@ Ten ticks = one second; interval must be 8–100. Valid events: gateway, timeout
 
 Records, career progress, achievements and selected theme are saved locally in `profile.json`. v0.1 scores migrate automatically into the new Arcade records. Set `PAYMENT_RUSH_DATA_DIR` to choose another folder. Default: Windows `%LOCALAPPDATA%/payment-rush`; macOS/Linux `$XDG_DATA_HOME/payment-rush` or `~/.local/share/payment-rush`.
 
-The standalone terminal edition needs no online service, network calls, account or telemetry. The browser edition needs internet to initially load its static assets and saves each player's validated profile and shift history locally in their own browser (`localStorage`), with a toolbar toggle to pause saving and a Clear Saved Data button in Records & History. No cookies, accounts, telemetry, or server uploads are used. Online leaderboard and multiplayer are not included.
+The standalone terminal edition needs no online service, network calls, account or analytics. The browser edition needs internet to initially load its static assets, uses Google Analytics 4 (`G-KRE1CCJ53E`) for basic page visit and `game_started` (`game_mode`, `difficulty`) metrics, and saves each player's validated profile and shift history locally in their own browser (`localStorage`), with a toolbar toggle to pause saving and a Clear Saved Data button in Records & History. No accounts, game servers, or score uploads are used. Online leaderboard and multiplayer are not included.
 
 ## Browser development and deployment
 
