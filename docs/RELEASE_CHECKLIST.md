@@ -22,10 +22,10 @@
 
 ## Public release
 
-1. Commit the v1 source to a release branch and review via PR.
-2. Wait for Tests/package workflow to be green; complete manual interactive checklist.
-3. Merge to main and verify main is up to date.
-4. Tag the exact version, e.g.:
+1. Integrate changes through feature PRs targeting `main-dev`. Confirm development CI and browser checks pass and complete the manual checklist.
+2. The owner opens a promotion PR with base `main` and head `main-dev`. Check the full diff and wait for CI on the proposed production merge.
+3. The owner manually merges the promotion PR using a merge commit to retain shared history. Verify production CI and the Pages deployment on `main`. Agents must stop before production promotion.
+4. For a versioned release only, the owner tags the verified production commit on `main` with its exact version, e.g.:
 
 ```sh
 git tag -a v1.0.0 -m "Payment Rush 1.0.0"

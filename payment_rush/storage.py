@@ -72,9 +72,21 @@ def fresh():
     }
 
 
+def _parse_integer(token):
+    try:
+        return int(token)
+    except ValueError:
+        # A number beyond Python's digit limit should invalidate only that field.
+        return None
+
+
+def decode_profile(text):
+    return json.loads(text, parse_int=_parse_integer)
+
+
 def _read(path):
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = decode_profile(path.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -85,7 +97,7 @@ def _num(v, default=0):
 
 
 def _float(v, default=0.0, hi=100000.0):
-    if type(v) in (int, float) and 0.0 <= float(v) <= hi:
+    if type(v) in (int, float) and 0 <= v <= hi:
         return round(float(v), 1)
     return default
 
@@ -102,7 +114,7 @@ def _validate_history_entry(entry):
         return None
     mode = entry.get("mode")
     diff = entry.get("difficulty")
-    if mode not in ALL_RECORD_MODES or diff not in DIFFICULTIES:
+    if mode not in ALL_RECORD_MODES or not isinstance(diff, str) or diff not in DIFFICULTIES:
         return None
     ts = entry.get("timestamp")
     if not isinstance(ts, str) or not (10 <= len(ts) <= 32):
@@ -181,10 +193,12 @@ def validate_profile(raw, legacy_scores=None):
     history = raw.get("history", [])
     if isinstance(history, list):
         cleaned = []
-        for item in history[:HISTORY_LIMIT]:
+        for item in history:
             valid = _validate_history_entry(item)
             if valid is not None:
                 cleaned.append(valid)
+                if len(cleaned) == HISTORY_LIMIT:
+                    break
         p["history"] = cleaned
     return p
 

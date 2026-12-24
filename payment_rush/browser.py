@@ -30,6 +30,7 @@ from .storage import (
     LEGACY_ACHIEVEMENTS,
     achievement_progress,
     best_record_key,
+    decode_profile,
     fresh,
     is_legacy_mode,
     is_legacy_record_key,
@@ -117,7 +118,7 @@ class BrowserSession:
     def import_profile(self, raw_json):
         """Load and sanitize profile/history JSON persisted in the user's browser."""
         try:
-            data = json.loads(raw_json) if isinstance(raw_json, str) else raw_json
+            data = decode_profile(raw_json) if isinstance(raw_json, str) else raw_json
         except (TypeError, ValueError):
             return False
         if not isinstance(data, dict):
