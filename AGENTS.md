@@ -73,8 +73,10 @@ Check the current branch, working tree, and relevant tests first. Do not overwri
 
 ## 7. Workflow and testing
 
-- Make cohesive, minimal changes on a feature branch (e.g. `codex/<short-purpose>`), with reviewable commits and a clear PR description.
-- Never merge, force-push, publish a release, edit repository settings, or deploy outside the requested scope without owner approval.
+- Start each task from the latest `main-dev` in the existing isolated checkout. Check for local changes first. Run `git fetch origin main-dev` then `git switch -c codex/issue-<number>-<short-name> FETCH_HEAD`. For unnumbered work use `codex/<short-purpose>`.
+- Push only your feature branch. Open a PR with `gh pr create --base main-dev` and include the issue, changes, tests and risks. GitHub defaults to production, so always specify and verify the base.
+- Agents may merge authorized work into `main-dev` after applicable tests and CI pass and review threads are resolved, unless asked to stop at review. Check the base and head SHA with `gh pr view <number> --json baseRefName,headRefOid` and use `gh pr merge <number> --merge --match-head-commit <sha>` only for a verified development PR. Never bypass protections.
+- Only the owner promotes `main-dev` to `main` manually. Never push or merge into `main`, deploy, tag or publish releases. Do not force-push or edit repository settings without explicit owner approval.
 - Do not disable tests, relax invariants, or change expected results merely to make CI green.
 - Run the baseline regression suite before/after changes when available:
 

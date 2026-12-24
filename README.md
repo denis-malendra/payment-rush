@@ -234,9 +234,11 @@ python -m http.server 8000 --directory dist/web
 
 Open http://localhost:8000. Pyodide is loaded only when opening Play Online.
 
-To publish: in the GitHub repository select Settings → Pages → Build and deployment → Source: GitHub Actions. Run the **Build and deploy browser game** workflow on main (or merge a change into main after enabling Pages). The default project URL is https://denis-malendra.github.io/payment-rush/. The workflow tests the Python game, builds the browser assets and portable archive, and deploys a static Pages artifact.
+Only the repository owner promotes tested changes by manually merging a PR from `main-dev` into `main`. With GitHub Actions enabled for Pages, this triggers **Build and deploy browser game**. The default project URL is https://denis-malendra.github.io/payment-rush/. The workflow tests the Python game, builds the browser assets and portable archive, and deploys a static Pages artifact.
 
 ## Development
+
+Use `main-dev` for development. GitHub defaults to `main`, which is reserved for production. Branch from the latest `main-dev` and explicitly target it when opening a PR. See [Contributing](CONTRIBUTING.md) for commands and [the release checklist](docs/RELEASE_CHECKLIST.md) for owner promotion.
 
 ```sh
 python -m unittest discover -s tests -v

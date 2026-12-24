@@ -1,7 +1,7 @@
 name: Test, package and release
 on:
   push:
-    branches: [main, 'codex/**', 'release/**']
+    branches: [main, main-dev, 'codex/**', 'release/**']
     tags: ['v*']
   pull_request:
   workflow_dispatch:
