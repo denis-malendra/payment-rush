@@ -17,11 +17,17 @@ Check existing Actions variables under Settings → Secrets and variables → Ac
 | --- | --- |
 | AI_PROJECT_OWNER | GitHub user or organization login |
 | AI_PROJECT_NUMBER | Project v2 number from its URL |
+| AI_DEV_MODEL | Optional AI Developer model ID. Defaults to `gpt-6.2-sol` |
+| AI_QA_MODEL | Optional AI QA Controller model ID. Defaults to `gpt-6.2-sol` |
 | AI_BASE_BRANCH | Development branch, defaults to main-dev |
 | AI_AUTOMATION_MODE | manual by default. Only scheduled permits development every 30 minutes |
 | AI_AUTO_REWORK | false by default. true opts into event-driven fixes even in manual mode |
 | AI_MAX_REWORK_ATTEMPTS | Total additional commits per PR, default 2, clamped to 0–10 |
 | AI_REQUIRED_CHECKS | Optional comma-separated exact extra check or status names. Include all classic branch protection contexts here |
+
+Set either repository variable independently or leave it empty to use the default.
+Both workflows set reasoning effort to `medium` because GPT-6.2 Sol does not
+support `none`. Choose models that support `medium`.
 
 The controller always requires successful pull_request runs of ci.yml and
 pages.yml for the same head, plus required status checks from branch rulesets.
