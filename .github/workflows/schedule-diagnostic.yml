@@ -1,0 +1,14 @@
+name: Schedule diagnostic
+
+on:
+  schedule:
+    - cron: '4,14,24,34,44,54 * * * *'
+
+permissions: {}
+
+jobs:
+  timestamp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      - run: date -u '+%Y-%m-%dT%H:%M:%SZ'
