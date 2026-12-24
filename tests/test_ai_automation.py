@@ -1,6 +1,7 @@
 """Offline tests for the trusted Actions controller."""
 
 import importlib.util
+import json
 import os
 import subprocess
 import tempfile
@@ -13,6 +14,82 @@ spec = importlib.util.spec_from_file_location(
 )
 ai = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ai)
+
+
+@patch.dict(
+    os.environ,
+    PROJECT_TOKEN="fake-project",
+    REPO_TOKEN="fake-repo",
+    OWNER="example",
+    NUMBER="4",
+)
+class ProjectsAPI(unittest.TestCase):
+    @patch.object(ai, "urlopen")
+    def test_board_queries_and_move(self, urlopen):
+        def page(field, node):
+            connection = {"nodes": [node], "pageInfo": {"hasNextPage": False}}
+            project = {"id": "p", field: connection}
+            return {"data": {"repositoryOwner": {"projectV2": project}}}
+
+        status = {
+            "id": "s",
+            "name": "Status",
+            "options": [{"id": name, "name": name} for name in ai.states],
+        }
+        item = {
+            "id": "i",
+            "isArchived": False,
+            "status": {"name": ai.ready},
+            "priority": {"number": 0},
+            "content": {
+                "__typename": "Issue",
+                "number": 5,
+                "state": "OPEN",
+                "repository": {"nameWithOwner": ai.repo},
+            },
+        }
+        urlopen.return_value.__enter__.return_value.read.side_effect = [
+            json.dumps(page("fields", status)),
+            json.dumps(page("items", item)),
+            "{}",
+        ]
+        board = ai.Board()
+        self.assertEqual(ai.rank((5, board.items[5]))[0], 0)
+        board.move(5, ai.active)
+        fields, items, move = [
+            json.loads(call.args[0].data)["query"] for call in urlopen.call_args_list
+        ]
+        self.assertIn("ProjectV2SingleSelectField", fields)
+        self.assertEqual(items.count("ProjectV2ItemFieldNumberValue{number}"), 2)
+        self.assertNotIn("ProjectV2ItemFieldNumber{", items)
+        self.assertIn("ProjectV2ItemFieldSingleSelectValue{name}", items)
+        self.assertIn("updateProjectV2ItemFieldValue", move)
+
+    @patch.object(ai, "urlopen")
+    def test_graphql_error_excludes_untrusted_text(self, urlopen):
+        errors = [
+            {
+                "message": "Bearer fake-project\n::warning::fake-repo",
+                "extensions": {"code": "undefinedType"},
+                "locations": [{"line": 3, "column": 7}],
+            },
+            {"type": "fake-repo", "path": ["fake-project"]},
+        ]
+        urlopen.return_value.__enter__.return_value.read.return_value = json.dumps(
+            {"errors": errors, "data": None}
+        )
+        with self.assertRaises(RuntimeError) as caught:
+            list(ai.connection("items", "id"))
+        self.assertEqual(
+            str(caught.exception),
+            "Projects items GraphQL error: undefinedType at line 3, column 7, unknown error",
+        )
+
+    @patch.object(ai, "urlopen")
+    def test_http_error_omits_reason_and_url(self, urlopen):
+        urlopen.side_effect = ai.HTTPError("fake-project", 403, "fake-repo", {}, None)
+        with self.assertRaisesRegex(RuntimeError, "^Projects fields HTTP 403$"):
+            list(ai.connection("fields", "id"))
 
 
 class Dispatch(unittest.TestCase):

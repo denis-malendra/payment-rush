@@ -24,7 +24,34 @@ ready, active, review, human, rework, blocked, done = states = (
 )
 
 
-def api(path, data=None, method=None, project=False):
+def graphql_detail(error):
+    # Messages, paths and arbitrary extension values may echo private input.
+    if not isinstance(error, dict):
+        return "unknown error"
+    extensions = error.get("extensions")
+    code = extensions.get("code") if isinstance(extensions, dict) else None
+    code = code or error.get("type")
+    if code not in (
+        "undefinedType",
+        "undefinedField",
+        "selectionMismatch",
+        "variableMismatch",
+        "FORBIDDEN",
+        "NOT_FOUND",
+        "RATE_LIMITED",
+        "UNAUTHORIZED",
+        "INTERNAL",
+    ):
+        code = "unknown error"
+    locations = error.get("locations")
+    if isinstance(locations, list) and locations and isinstance(locations[0], dict):
+        line, column = locations[0].get("line"), locations[0].get("column")
+        if type(line) is int and type(column) is int:
+            return f"{code} at line {line}, column {column}"
+    return code
+
+
+def api(path, data=None, method=None, project=None):
     url = "https://api.github.com/" + (
         "graphql" if project else "repos/" + repo + "/" + path
     )
@@ -35,12 +62,21 @@ def api(path, data=None, method=None, project=False):
         {"Authorization": "Bearer " + token, "Content-Type": "application/json"},
         method=method,
     )
-    with urlopen(req, timeout=30) as r:
-        result = json.loads(r.read() or b"null")
+    operation = f"Projects {project}" if project else "GitHub REST"
+    try:
+        with urlopen(req, timeout=30) as r:
+            result = json.loads(r.read() or b"null")
+    except HTTPError as exc:
+        # ref() handles missing branches.
+        if not project and exc.code == 404 and path.startswith("git/ref/heads/"):
+            raise
+        raise RuntimeError(f"{operation} HTTP {exc.code}") from None
     if project and result.get("errors"):
-        raise RuntimeError(
-            "Projects API error. Check owner, fields and token permissions"
-        )
+        errors = result["errors"]
+        if not isinstance(errors, list):
+            errors = [errors]
+        details = ", ".join(graphql_detail(e) for e in errors[:3])
+        raise RuntimeError(f"{operation} GraphQL error: {details}")
     return result
 
 
@@ -81,7 +117,7 @@ def connection(field, selection):
                     "cursor": cursor,
                 },
             },
-            project=True,
+            project=field,
         )["data"]["repositoryOwner"]["projectV2"]
         yield p["id"], p[field]["nodes"]
         info = p[field]["pageInfo"]
@@ -109,7 +145,7 @@ class Board:
             "items",
             """id isArchived
             status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}
-            priority:fieldValueByName(name:"Priority"){... on ProjectV2ItemFieldSingleSelectValue{name} ... on ProjectV2ItemFieldNumber{number}}
+            priority:fieldValueByName(name:"Priority"){... on ProjectV2ItemFieldSingleSelectValue{name} ... on ProjectV2ItemFieldNumberValue{number}}
             content{__typename ... on Issue{number state repository{nameWithOwner}}}""",
         ):
             for row in rows:
@@ -140,7 +176,7 @@ class Board:
                     "o": self.options[state],
                 },
             },
-            project=True,
+            project="status update",
         )
         print(f"#{n}: {row['state']} -> {state}")
         row["state"] = state
