@@ -97,6 +97,8 @@ const VIEWS = {
   shop: byId("view-shop"),
   audit: byId("view-audit"),
   results: byId("view-results"),
+  demo_report: byId("view-demo-report"),
+  demo_error: byId("view-demo-error"),
   help: byId("view-help"),
   achievements: byId("view-achievements"),
   records: byId("view-records"),
@@ -152,6 +154,11 @@ let lastDetailStateAnnounced = "";
 let lastDetailEventsSig = "";
 let lastAuditPaymentsSig = "";
 let lastQueueRuleset = "";
+let enterHeld = false;
+let lastDemoCaptionAnnounced = "";
+let lastDemoTargetSig = "";
+let currentDemoHighlightEl = null;
+let currentDemoHighlightSvg = null;
 
 // Screen-reader announcement batching for bursts (never deadline ticks)
 let srPending = [];
@@ -405,7 +412,23 @@ function clearTransientFx() {
   }
 }
 
+function clearDemoHighlight() {
+  if (currentDemoHighlightEl) {
+    currentDemoHighlightEl.classList.remove("demo-highlight");
+    currentDemoHighlightEl = null;
+  }
+  if (currentDemoHighlightSvg) {
+    currentDemoHighlightSvg.classList.remove("demo-highlight-svg");
+    currentDemoHighlightSvg = null;
+  }
+  lastDemoTargetSig = "";
+}
+
 function clearGameDomCaches() {
+  clearDemoHighlight();
+  lastDemoCaptionAnnounced = "";
+  const demoSr = byId("demo-sr-caption");
+  if (demoSr) demoSr.textContent = "";
   queueRowMap.forEach(entry => entry.el.remove());
   queueRowMap.clear();
   flightDotMap.forEach(dot => dot.remove());
@@ -794,10 +817,14 @@ function renderAscii(frame) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.textContent = label;
-      if ((frame.state === "menu" && /^[1-6]$/.test(key)) || key === ".") {
+      if ((frame.state === "menu" && /^[1-4]$/.test(key)) || key === ".") {
         btn.setAttribute("aria-pressed", String(selected));
       }
       btn.addEventListener("click", () => {
+        if (latestFrame && latestFrame.state === "menu" && key === "4") {
+          startDemoNow();
+          return;
+        }
         if (latestFrame && latestFrame.state === "game" && latestFrame.view && latestFrame.view.detail &&
             ["1", "2", "3", "4", "c", "r"].includes(key)) {
           const d = latestFrame.view.detail;
@@ -825,44 +852,124 @@ function applyTheme(theme) {
 
 function renderMenuView(view) {
   showView("menu");
-  byId("menu-daily-badge").textContent = `Daily Best (${view.day}): ${view.daily_best.toLocaleString()}`;
   byId("menu-ach-badge").textContent = `Achievements: ${view.achievements_unlocked}/${view.achievements_total}`;
+  const achCountEl = byId("menu-ach-count");
+  if (achCountEl) achCountEl.textContent = `${view.achievements_unlocked}/${view.achievements_total}`;
 
   const tutBtn = byId("menu-tutorial-btn");
   tutBtn.innerHTML = view.tutorial_v1_seen
-    ? 'Replay tutorial <kbd>G</kbd>'
-    : 'Learn to play <kbd>G</kbd>';
+    ? '<kbd>G</kbd> Replay tutorial'
+    : '<kbd>G</kbd> Learn to play';
 
   const grid = byId("menu-modes");
   if (grid.childElementCount !== view.modes.length) {
     grid.replaceChildren();
     view.modes.forEach(m => {
+      const slot = document.createElement("div");
+      slot.className = "mode-card-slot";
+      slot.dataset.modeId = m.id;
+
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "mode-card";
+      btn.id = `mode-card-${m.id}`;
+      btn.className = "mode-card" + (m.kind === "watch" ? " watch-card" : "");
       btn.dataset.modeKey = m.key;
+      btn.dataset.modeId = m.id;
+
       const head = document.createElement("div");
       head.className = "mode-card-head";
+      const titleWrap = document.createElement("span");
+      titleWrap.className = "mode-card-title-wrap";
       const title = document.createElement("strong");
-      title.textContent = m.name;
+      title.textContent = m.label || m.name;
+      const selTag = document.createElement("span");
+      selTag.className = "mode-selected-tag";
+      selTag.textContent = "Selected";
+      selTag.hidden = !m.selected;
+      titleWrap.append(title, selTag);
       const kbd = document.createElement("kbd");
       kbd.textContent = m.key;
-      head.append(title, kbd);
+      head.append(titleWrap, kbd);
+
       const desc = document.createElement("small");
-      desc.textContent = m.desc;
-      btn.append(head, desc);
-      btn.addEventListener("click", () => sendKey(m.key));
-      grid.append(btn);
+      desc.textContent = m.description || m.desc;
+
+      const ctx = document.createElement("span");
+      ctx.className = "mode-card-context";
+      ctx.textContent = m.context || "";
+
+      btn.append(head, desc, ctx);
+      btn.addEventListener("click", () => {
+        if (m.kind === "watch") startDemoNow();
+        else sendKey(m.key);
+      });
+      slot.append(btn);
+
+      if (m.id === "career") {
+        const nav = document.createElement("div");
+        nav.className = "career-card-nav";
+        nav.setAttribute("role", "group");
+        nav.setAttribute("aria-label", "Select unlocked Career mission");
+
+        const prevBtn = document.createElement("button");
+        prevBtn.type = "button";
+        prevBtn.id = "menu-stage-prev";
+        prevBtn.className = "icon-btn";
+        prevBtn.setAttribute("aria-label", "Previous mission (K)");
+        prevBtn.textContent = "◀";
+        prevBtn.addEventListener("click", e => {
+          e.stopPropagation();
+          selectCareerMission(-1);
+        });
+
+        const info = document.createElement("div");
+        info.className = "career-nav-info";
+        const lbl = document.createElement("span");
+        lbl.id = "menu-stage-label";
+        lbl.className = "career-title";
+        const meta = document.createElement("small");
+        meta.id = "menu-stage-desc";
+        meta.className = "career-nav-meta";
+        info.append(lbl, meta);
+
+        const nextBtn = document.createElement("button");
+        nextBtn.type = "button";
+        nextBtn.id = "menu-stage-next";
+        nextBtn.className = "icon-btn";
+        nextBtn.setAttribute("aria-label", "Next mission (J)");
+        nextBtn.textContent = "▶";
+        nextBtn.addEventListener("click", e => {
+          e.stopPropagation();
+          selectCareerMission(1);
+        });
+
+        nav.append(prevBtn, info, nextBtn);
+        slot.append(nav);
+      }
+
+      grid.append(slot);
     });
   }
-  Array.from(grid.children).forEach((btn, i) => {
+
+  Array.from(grid.children).forEach((slot, i) => {
     const m = view.modes[i];
-    btn.setAttribute("aria-pressed", String(m.selected));
+    const btn = slot.querySelector(".mode-card");
+    if (!btn || !m) return;
+    btn.setAttribute("aria-pressed", String(Boolean(m.selected)));
+    const selTag = btn.querySelector(".mode-selected-tag");
+    if (selTag) selTag.hidden = !m.selected;
+    const ctx = btn.querySelector(".mode-card-context");
+    if (ctx) ctx.textContent = m.context || "";
   });
 
+  const isDemoSelected = Boolean(view.is_demo_selected);
+  byId("menu-diff-block").hidden = isDemoSelected;
+  byId("menu-ruleset-box").hidden = isDemoSelected;
+  byId("menu-demo-note").hidden = !isDemoSelected;
+
   const diffBtn = byId("menu-diff-btn");
-  diffBtn.textContent = view.mode === "daily" ? "NORMAL (FIXED)" : view.difficulty.toUpperCase();
-  diffBtn.disabled = view.mode === "daily";
+  diffBtn.textContent = view.difficulty.toUpperCase();
+  diffBtn.disabled = isDemoSelected;
 
   const btnStd = byId("btn-ruleset-standard");
   const btnOps = byId("btn-ruleset-operations");
@@ -877,16 +984,36 @@ function renderMenuView(view) {
   const opsPracticeBtn = byId("menu-ops-practice-btn");
   opsPracticeBtn.hidden = !opsAvail;
   opsPracticeBtn.innerHTML = view.operations_practice_seen
-    ? 'Replay Ops practice <kbd>I</kbd>'
-    : 'Operations practice <kbd>I</kbd>';
+    ? '<kbd>I</kbd> Replay Ops practice'
+    : '<kbd>I</kbd> Operations practice';
+
+  const startBtn = byId("menu-start-btn");
+  startBtn.innerHTML = isDemoSelected
+    ? '<kbd>ENTER</kbd> ▶ Watch Demo'
+    : '<kbd>ENTER</kbd> ▶ Start shift';
 
   byId("menu-theme-btn").textContent = view.theme.toUpperCase();
 
   const mission = view.missions[view.stage - 1] || view.missions[0];
-  byId("menu-stage-label").textContent = `${mission.stage}/8 ${mission.name}` + (mission.completed ? " ✓" : "");
-  byId("menu-stage-desc").textContent = `${mission.desc} · Goal: ${mission.objective}`;
-  byId("menu-stage-prev").disabled = view.stage <= 1;
-  byId("menu-stage-next").disabled = view.stage >= view.career_unlocked;
+  const stageLbl = byId("menu-stage-label");
+  const stageDesc = byId("menu-stage-desc");
+  const prevStageBtn = byId("menu-stage-prev");
+  const nextStageBtn = byId("menu-stage-next");
+  if (stageLbl) {
+    const statusWord = mission.completed ? "Completed" : "Selected";
+    stageLbl.textContent = `Career: ${mission.stage}/8 ${mission.name}`;
+    stageLbl.setAttribute(
+      "aria-label",
+      `Career mission ${mission.stage} of 8: ${mission.name}, ${statusWord}. ${view.career_unlocked} of 8 unlocked, ${8 - view.career_unlocked} locked.`
+    );
+  }
+  if (stageDesc) {
+    const compTag = mission.completed ? "Completed" : "Unlocked";
+    const lockTag = view.career_unlocked < 8 ? ` · ${8 - view.career_unlocked} locked` : " · All unlocked";
+    stageDesc.textContent = `[J/K] Select unlocked mission · ${compTag}${lockTag}`;
+  }
+  if (prevStageBtn) prevStageBtn.disabled = view.stage <= 1;
+  if (nextStageBtn) nextStageBtn.disabled = view.stage >= view.career_unlocked;
 }
 
 function renderOpsPracticeView(v) {
@@ -1332,21 +1459,27 @@ function renderIncidentBanner(v) {
   }
 }
 
-function renderGameView(v) {
+function renderGameView(v, isDemo = false) {
   showView("game");
   const m = v.metrics;
   const isOps = v.ruleset === "operations";
 
   byId("view-game").classList.toggle("ruleset-operations", isOps);
-  byId("hud-mode").textContent = v.mode_name.toUpperCase();
+  byId("hud-mode").textContent = isDemo ? "WATCH DEMO" : v.mode_name.toUpperCase();
   const rulesetBadge = byId("hud-ruleset");
   if (rulesetBadge) {
     rulesetBadge.hidden = !isOps;
     rulesetBadge.textContent = (v.ruleset_label || "OPERATIONS").toUpperCase();
   }
+  byId("hud-stage").hidden = isDemo;
   byId("hud-stage").textContent = `Stage ${v.level}/8`;
   byId("hud-boss").hidden = !v.boss_active;
-  byId("hud-paused").hidden = !v.paused;
+  byId("hud-paused").hidden = isDemo || !v.paused;
+  byId("kpi-time-card").hidden = isDemo;
+  byId("kpi-integrity-card").hidden = isDemo;
+  byId("mobile-clock-chip").hidden = isDemo;
+  byId("mobile-integrity-chip").hidden = isDemo;
+  byId("btn-hud-pause").hidden = isDemo;
 
   if (lastQueueRuleset !== v.ruleset) {
     lastQueueRuleset = v.ruleset;
@@ -1595,9 +1728,13 @@ function renderGameView(v) {
 
       el.append(refSpan, srcSpan, amtSpan, flagsSpan, stateWrap, slaSpan);
 
-      // Clicking or tapping a row selects and opens that ID in one action (never routes)
-      el.addEventListener("click", () => openPaymentById(tx.id));
+      // Clicking or tapping a row selects and opens that ID in one action (never routes; disabled in Demo)
+      el.addEventListener("click", () => {
+        if (latestFrame && latestFrame.state === "demo") return;
+        openPaymentById(tx.id);
+      });
       el.addEventListener("keydown", e => {
+        if (latestFrame && latestFrame.state === "demo") return;
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
           e.stopPropagation();
@@ -1800,10 +1937,172 @@ function renderGameView(v) {
   const pauseLabel = v.paused ? '<kbd>P</kbd> Resume' : '<kbd>P</kbd> Pause';
   byId("btn-pause").innerHTML = pauseLabel;
   byId("btn-hud-pause").innerHTML = pauseLabel;
-  byId("btn-survival-end").hidden = v.mode !== "survival";
   byId("more-clock-note").textContent = v.paused
     ? "Simulation paused · Press P to resume"
     : "Shift clock running · Press P to pause";
+}
+
+function applyDemoHighlight(demo) {
+  const tgt = demo && demo.target ? demo.target : null;
+  const sig = tgt ? `${demo.panel}:${tgt.type}:${tgt.id}:${tgt.payment_id || ""}` : "";
+  if (sig === lastDemoTargetSig) return;
+  clearDemoHighlight();
+  lastDemoTargetSig = sig;
+  if (!tgt) return;
+
+  let domEl = null;
+  let svgEl = null;
+  if (tgt.type === "payment") {
+    if (demo.panel === "details") {
+      domEl = byId("payment-detail-panel");
+    } else if (tgt.payment_id && queueRowMap.has(Number(tgt.payment_id))) {
+      domEl = queueRowMap.get(Number(tgt.payment_id)).el;
+    }
+  } else if (tgt.type === "lane") {
+    if (tgt.id === "HUB") {
+      svgEl = byId("node-hub");
+      domEl = byId("topology-card");
+    } else {
+      svgEl = byId(`node-lane-${tgt.id}`);
+      domEl = byId(`sum-lane-${tgt.id}`);
+    }
+  } else if (tgt.type === "control") {
+    domEl = byId(`btn-${tgt.id}`);
+  } else if (tgt.type === "upgrade") {
+    const idx = Number(tgt.id);
+    const cards = byId("shop-grid").children;
+    if (Number.isInteger(idx) && cards[idx]) domEl = cards[idx];
+  } else if (tgt.type === "metric") {
+    if (tgt.id === "grade") domEl = byId("demo-rep-grade");
+    else if (tgt.id === "accuracy") domEl = byId("demo-rep-acc-card");
+    else if (tgt.id === "availability") domEl = byId("demo-rep-avail-card");
+  } else if (tgt.type === "audit") {
+    domEl = byId("audit-list");
+  }
+
+  if (svgEl) {
+    svgEl.classList.add("demo-highlight-svg");
+    currentDemoHighlightSvg = svgEl;
+  }
+  if (domEl && !domEl.closest("[hidden]")) {
+    domEl.classList.add("demo-highlight");
+    currentDemoHighlightEl = domEl;
+    if (typeof domEl.scrollIntoView === "function") {
+      try {
+        domEl.scrollIntoView({ block: "nearest", inline: "nearest", behavior: reducedMotionQuery.matches ? "auto" : "smooth" });
+      } catch {
+        domEl.scrollIntoView({ block: "nearest" });
+      }
+    }
+  }
+}
+
+function renderDemoReportView(demo) {
+  showView("demo_report");
+  const repWrap = demo.report;
+  if (!repWrap) return;
+  const rep = repWrap.report;
+  byId("demo-rep-title").textContent = demo.state === "complete" ? "Demo complete" : "Sample shift report";
+  byId("demo-rep-sub").textContent = repWrap.label || "Demo results • Not saved";
+  const gradeEl = byId("demo-rep-grade");
+  gradeEl.textContent = rep.grade;
+  gradeEl.className = `grade-badge grade-${rep.grade}`;
+
+  byId("demo-rep-score").textContent = Number(repWrap.score || 0).toLocaleString();
+  byId("demo-rep-accuracy").textContent = `${Number(repWrap.accuracy ?? 100).toFixed(1)}%`;
+  byId("demo-rep-availability").textContent = `${Number(repWrap.availability ?? 100).toFixed(1)}%`;
+  byId("demo-rep-combo").textContent = `×${repWrap.best_combo ?? 0}`;
+  byId("demo-rep-incidents").textContent = String(repWrap.incidents_resolved ?? 0);
+
+  const tbody = byId("demo-rep-table-body");
+  tbody.replaceChildren();
+  (repWrap.table_rows || []).forEach(([m1, v1, m2, v2]) => {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td>${escapeHtml(m1)}</td><td class="num">${escapeHtml(v1)}</td><td>${escapeHtml(m2)}</td><td class="num">${escapeHtml(v2)}</td>`;
+    tbody.append(tr);
+  });
+
+  const objList = byId("demo-rep-objectives");
+  objList.replaceChildren();
+  (rep.objectives || []).forEach(o => {
+    const li = document.createElement("li");
+    const left = document.createElement("span");
+    left.textContent = `${o.label} (${o.target}) — ${o.actual}`;
+    const badge = document.createElement("span");
+    badge.className = "obj-status " + (o.met ? "pass" : "miss");
+    badge.textContent = o.met ? "PASS" : "MISS";
+    li.append(left, badge);
+    objList.append(li);
+  });
+
+  const insights = byId("demo-rep-insights");
+  insights.replaceChildren();
+  (rep.insights || []).forEach(text => {
+    const li = document.createElement("li");
+    li.textContent = text;
+    insights.append(li);
+  });
+
+  byId("demo-complete-actions").hidden = demo.state !== "complete";
+}
+
+function renderDemoView(frame) {
+  const demo = frame.demo;
+  if (!demo) return;
+  consoleEl.classList.add("demo-watching");
+  byId("demo-chrome").hidden = false;
+
+  const elapsedStr = formatClock(Math.floor((demo.elapsed_ticks || 0) / 10));
+  const totalStr = formatClock(Math.floor((demo.duration_ticks || 900) / 10));
+  const pausedSuffix = demo.state === "paused" ? " • PAUSED" : "";
+  byId("demo-header-text").textContent = `DEMO • ${elapsedStr} / ${totalStr} • Not saved${pausedSuffix}`;
+  byId("demo-chapter-pill").textContent = demo.chapter_title || demo.chapter || "Watch Demo";
+
+  const exBadge = byId("demo-example-badge");
+  if (demo.example_label) {
+    exBadge.hidden = false;
+    exBadge.textContent = demo.example_label;
+  } else {
+    exBadge.hidden = true;
+  }
+
+  const playingControls = byId("demo-controls-playing");
+  playingControls.hidden = demo.state === "complete" || demo.state === "error";
+  const pauseBtn = byId("demo-btn-pause");
+  if (pauseBtn) {
+    pauseBtn.innerHTML = demo.state === "paused" ? '<kbd>P</kbd> Resume' : '<kbd>P</kbd> Pause';
+  }
+
+  const actChip = byId("demo-action-chip");
+  if (demo.action) {
+    actChip.hidden = false;
+    actChip.textContent = demo.shortcut ? `AUTO [${demo.shortcut}] ${demo.action}` : `AUTO ${demo.action}`;
+  } else {
+    actChip.hidden = true;
+  }
+
+  const capText = demo.caption || "";
+  byId("demo-caption-text").textContent = capText;
+  if (capText && capText !== lastDemoCaptionAnnounced) {
+    lastDemoCaptionAnnounced = capText;
+    const srEl = byId("demo-sr-caption");
+    if (srEl) srEl.textContent = capText;
+  }
+
+  if (demo.state === "error") {
+    showView("demo_error");
+    byId("demo-error-text").textContent = demo.error_message || "Demo interrupted. Restart or return to the menu.";
+  } else if (demo.panel === "report" || demo.state === "complete") {
+    renderDemoReportView(demo);
+  } else if (demo.panel === "shop") {
+    renderShopView(frame.view);
+  } else if (demo.panel === "audit") {
+    renderAuditView(frame.view);
+  } else {
+    renderGameView(frame.view, true);
+  }
+
+  applyDemoHighlight(demo);
 }
 
 function renderShopView(v) {
@@ -1828,9 +2127,12 @@ function renderShopView(v) {
 
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.disabled = !u.can_afford;
+    btn.disabled = !u.can_afford || (latestFrame && latestFrame.state === "demo");
     btn.innerHTML = u.cost === null ? "MAX TIER" : `<kbd>${u.key}</kbd> Buy · ${u.cost} CR`;
-    btn.addEventListener("click", () => sendKey(u.key));
+    btn.addEventListener("click", () => {
+      if (latestFrame && latestFrame.state === "demo") return;
+      sendKey(u.key);
+    });
 
     card.append(top, p, btn);
     grid.append(card);
@@ -2076,6 +2378,23 @@ function renderAchievementsView(v) {
     }
     grid.append(card);
   });
+  const legacySection = byId("ach-legacy-section");
+  const legacyGrid = byId("ach-legacy-grid");
+  const legacyItems = Array.isArray(v.legacy_items) ? v.legacy_items : [];
+  if (legacySection && legacyGrid) {
+    legacyGrid.replaceChildren();
+    legacySection.hidden = legacyItems.length === 0;
+    legacyItems.forEach(item => {
+      const card = document.createElement("div");
+      card.className = "ach-card unlocked";
+      const strong = document.createElement("strong");
+      strong.textContent = `[X] ${item.title}`;
+      const small = document.createElement("small");
+      small.textContent = item.desc;
+      card.append(strong, small);
+      legacyGrid.append(card);
+    });
+  }
 }
 
 function updateSaveUi() {
@@ -2083,7 +2402,7 @@ function updateSaveUi() {
     saveToggleBtn.disabled = true;
     saveToggleBtn.setAttribute("aria-pressed", "false");
     saveToggleBtn.textContent = "Session Only";
-    if (session) statusEl.textContent = "Online · Payment Rush 2.1 · Session only";
+    if (session) statusEl.textContent = "Online · Payment Rush 2.4 · Session only";
     return;
   }
   saveToggleBtn.disabled = false;
@@ -2091,13 +2410,14 @@ function updateSaveUi() {
   saveToggleBtn.textContent = saveEnabled ? "Save On" : "Save Paused";
   if (session) {
     statusEl.textContent = saveEnabled
-      ? "Online · Payment Rush 2.1 · Saved in this browser"
-      : "Online · Payment Rush 2.1 · Saving paused (session only)";
+      ? "Online · Payment Rush 2.4 · Saved in this browser"
+      : "Online · Payment Rush 2.4 · Saving paused (session only)";
   }
 }
 
 function syncBrowserPersistence(frame) {
   if (!session || !storageReady || !saveEnabled) return;
+  if (frame && frame.state === "demo") return;
   if (typeof frame.profile_revision === "number" && frame.profile_revision !== lastSavedRevision) {
     if (browserStorage.saveProfile(session.export_profile())) {
       lastSavedRevision = frame.profile_revision;
@@ -2129,6 +2449,19 @@ function renderRecordsView(v) {
     });
   }
 
+  const legacySection = byId("rec-legacy-section");
+  const legacyBody = byId("rec-legacy-body");
+  const legacyRows = Array.isArray(v.legacy_rows) ? v.legacy_rows : [];
+  if (legacySection && legacyBody) {
+    legacyBody.replaceChildren();
+    legacySection.hidden = legacyRows.length === 0;
+    legacyRows.forEach(r => {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `<td>${escapeHtml(r.label)}</td><td class="num">${r.score.toLocaleString()}</td>`;
+      legacyBody.append(tr);
+    });
+  }
+
   const history = Array.isArray(v.history) ? v.history : [];
   byId("rec-history-heading").textContent = `Recent Shift History (${history.length})`;
   const hbody = byId("rec-history-body");
@@ -2141,13 +2474,14 @@ function renderRecordsView(v) {
     history.forEach(item => {
       const tr = document.createElement("tr");
       const rsTag = item.ruleset === "operations" ? " · Operations" : "";
+      const legTag = item.legacy ? ' <span class="legacy-tag">Legacy</span>' : "";
       const modeDetail = item.mode === "career"
         ? `${item.mode_name} · S${item.stage}`
         : `${item.mode_name}${rsTag} · ${item.difficulty.toUpperCase()}`;
       const outcomeLabel = item.won ? "CLEARED" : "ENDED";
       tr.innerHTML =
         `<td>${escapeHtml(formatUtcTimestamp(item.timestamp))}</td>` +
-        `<td>${escapeHtml(modeDetail)}</td>` +
+        `<td>${escapeHtml(modeDetail)}${legTag}</td>` +
         `<td class="num">${item.score.toLocaleString()}</td>` +
         `<td class="num">${Number(item.accuracy).toFixed(1)}%</td>` +
         `<td><span class="mini-grade grade-${escapeHtml(item.grade)}">${escapeHtml(item.grade)}</span></td>` +
@@ -2172,7 +2506,11 @@ function renderHelpView(state) {
 /* ================= Smooth 60 FPS Visual Interpolation ================= */
 
 function animateVisuals(now) {
-  if (!latestFrame || asciiMode || latestFrame.state !== "game") return;
+  if (!latestFrame || asciiMode) return;
+  const isLiveGame = latestFrame.state === "game";
+  const isDemoQueue = latestFrame.state === "demo" && latestFrame.demo
+    && (latestFrame.demo.panel === "queue" || latestFrame.demo.panel === "details");
+  if (!isLiveGame && !isDemoQueue) return;
   const v = latestFrame.view;
   if (!v) return;
 
@@ -2261,13 +2599,26 @@ function renderSnapshot() {
   }
   trackGameStarted(frame);
 
-  const inActiveSessionStates = s => s === "game" || s === "shop" || s === "audit" || s === "gamehelp";
+  const inActiveSessionStates = s => s === "game" || s === "shop" || s === "audit" || s === "gamehelp" || s === "demo";
   if (prevState && inActiveSessionStates(prevState) && !inActiveSessionStates(frame.state)) {
     clearGameDomCaches();
   }
 
-  // Restore focus to opener when closing an overlay back to menu or game
-  if (prevState && prevState !== frame.state && (frame.state === "menu" || frame.state === "game")) {
+  if (frame.state !== "demo") {
+    consoleEl.classList.remove("demo-watching");
+    const demoChrome = byId("demo-chrome");
+    if (demoChrome) demoChrome.hidden = true;
+    clearDemoHighlight();
+  }
+
+  // Restore focus to Watch Demo card when returning from Demo, or to opener when closing overlays
+  if (prevState === "demo" && frame.state === "menu") {
+    overlayOpener = null;
+    window.setTimeout(() => {
+      const target = asciiMode ? screenEl : (byId("mode-card-demo") || consoleEl);
+      if (target && document.contains(target) && !target.closest("[hidden]")) target.focus();
+    }, 0);
+  } else if (prevState && prevState !== frame.state && (frame.state === "menu" || frame.state === "game")) {
     if (overlayOpener && document.contains(overlayOpener) && !overlayOpener.closest("[hidden]")) {
       const target = overlayOpener;
       overlayOpener = null;
@@ -2292,9 +2643,10 @@ function renderSnapshot() {
   } else {
     switch (frame.state) {
       case "menu": renderMenuView(frame.view); break;
+      case "demo": renderDemoView(frame); break;
       case "tutorial": renderTutorialView(frame.view); break;
       case "ops_practice": renderOpsPracticeView(frame.view); break;
-      case "game": renderGameView(frame.view); break;
+      case "game": renderGameView(frame.view, false); break;
       case "shop": renderShopView(frame.view); break;
       case "audit": renderAuditView(frame.view); break;
       case "results": renderResultsView(frame.view); break;
@@ -2417,8 +2769,41 @@ function sendKey(key) {
   }
 }
 
-function sendPaymentAction(key, expectedId, expectedShift = null, expectedRevision = null) {
+function startDemoNow() {
   if (!active || !session) return;
+  try {
+    audio.ensureContext();
+    if (typeof session.start_demo === "function") {
+      session.start_demo();
+    } else {
+      session.key("4");
+      session.key("enter");
+    }
+    lastEngineAt = performance.now();
+    renderSnapshot();
+  } catch (err) {
+    fail(err);
+  }
+}
+
+function selectCareerMission(delta) {
+  if (!active || !session) return;
+  try {
+    audio.ensureContext();
+    if (typeof session.select_career_mission === "function") {
+      session.select_career_mission(delta);
+    } else {
+      session.key("2");
+      session.key(delta > 0 ? "j" : "k");
+    }
+    renderSnapshot();
+  } catch (err) {
+    fail(err);
+  }
+}
+
+function sendPaymentAction(key, expectedId, expectedShift = null, expectedRevision = null) {
+  if (!active || !session || (latestFrame && latestFrame.state === "demo")) return;
   try {
     audio.ensureContext();
     if (typeof session.act_on_payment === "function") {
@@ -2437,7 +2822,7 @@ function sendPaymentAction(key, expectedId, expectedShift = null, expectedRevisi
 }
 
 function selectPaymentById(id) {
-  if (!active || !session) return;
+  if (!active || !session || (latestFrame && latestFrame.state === "demo")) return;
   try {
     audio.ensureContext();
     session.select_payment(id);
@@ -2448,7 +2833,7 @@ function selectPaymentById(id) {
 }
 
 function openPaymentById(id) {
-  if (!active || !session) return;
+  if (!active || !session || (latestFrame && latestFrame.state === "demo")) return;
   try {
     audio.ensureContext();
     if (typeof session.open_payment === "function") {
@@ -2464,7 +2849,7 @@ function openPaymentById(id) {
 }
 
 function closePaymentDetail() {
-  if (!active || !session) return;
+  if (!active || !session || (latestFrame && latestFrame.state === "demo")) return;
   try {
     audio.ensureContext();
     if (typeof session.close_payment === "function") {
@@ -2749,8 +3134,6 @@ byId("menu-diff-btn").addEventListener("click", () => sendKey("d"));
 byId("btn-ruleset-standard").addEventListener("click", () => setRuleset("standard"));
 byId("btn-ruleset-operations").addEventListener("click", () => setRuleset("operations"));
 byId("menu-theme-btn").addEventListener("click", () => sendKey("t"));
-byId("menu-stage-prev").addEventListener("click", () => sendKey("k"));
-byId("menu-stage-next").addEventListener("click", () => sendKey("j"));
 byId("menu-start-btn").addEventListener("click", () => sendKey("enter"));
 byId("menu-tutorial-btn").addEventListener("click", () => sendKey("g"));
 byId("menu-ops-practice-btn").addEventListener("click", () => sendKey("i"));
@@ -2830,8 +3213,16 @@ bindPaymentActionButton(byId("btn-retry"), "r");
   });
 });
 
-// Delegated data-key, tutorial & operations practice button handler across Console views
+// Delegated data-key, demo, tutorial & operations practice button handler across Console views
 consoleEl.addEventListener("click", event => {
+  const demoBtn = event.target.closest("button[data-demo-key]");
+  if (demoBtn && !demoBtn.disabled) {
+    sendKey(demoBtn.dataset.demoKey);
+    return;
+  }
+  if (latestFrame && latestFrame.state === "demo") {
+    return;
+  }
   const tutBtn = event.target.closest("button[data-tut-key]");
   if (tutBtn && !tutBtn.disabled) {
     sendKey(tutBtn.dataset.tutKey);
@@ -2851,15 +3242,32 @@ consoleEl.addEventListener("click", event => {
 });
 
 document.addEventListener("visibilitychange", () => {
+  enterHeld = false;
   const now = performance.now();
   lastEngineAt = now;
   lastSyncAt = now;
   if (document.hidden) {
     clearTransientFx();
     audio.stopPulse();
+    if (active && session && latestFrame && latestFrame.state === "demo" &&
+        latestFrame.demo && latestFrame.demo.state === "playing" &&
+        typeof session.pause_demo === "function") {
+      try {
+        session.pause_demo("hidden");
+        renderSnapshot();
+      } catch {}
+    }
   } else if (active && audio.musicEnabled) {
     audio.startPulse();
   }
+});
+
+window.addEventListener("blur", () => {
+  enterHeld = false;
+});
+
+document.addEventListener("keyup", event => {
+  if (event.key === "Enter") enterHeld = false;
 });
 
 document.addEventListener("keydown", event => {
@@ -2872,7 +3280,16 @@ document.addEventListener("keydown", event => {
     return;
   }
 
-  // Respect focused buttons and links for Enter/Space
+  // Consume Enter activation once and require key release before handling the next Enter
+  if (event.key === "Enter") {
+    if (event.repeat || enterHeld) {
+      event.preventDefault();
+      return;
+    }
+    enterHeld = true;
+  }
+
+  // Respect focused native buttons and links for Enter/Space
   if (event.target.closest("button,a") && ["Enter", " "].includes(event.key)) return;
 
   const mapped = {
@@ -2892,6 +3309,21 @@ document.addEventListener("keydown", event => {
     || (asciiDetailActive && (key === "left" || key === "right"));
   if (event.repeat && !isNavKey) {
     event.preventDefault();
+    return;
+  }
+
+  // Strict Watch Demo playback key handling: disable all game/settings/shop actions while watching
+  if (latestFrame && latestFrame.state === "demo") {
+    const demoState = latestFrame.demo ? latestFrame.demo.state : "playing";
+    const allowed = demoState === "complete"
+      ? ["enter", "2", "r", "escape", "q"]
+      : demoState === "error"
+        ? ["r", "escape", "q"]
+        : ["p", " ", "r", "enter", "escape", "q"];
+    if (allowed.includes(key)) {
+      event.preventDefault();
+      sendKey(key);
+    }
     return;
   }
 

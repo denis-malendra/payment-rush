@@ -37,23 +37,11 @@ GOLDEN_BASELINE = {
         "reviewed": 17, "rejected": 12, "completed_value": 28158700,
         "incidents": 4, "serial": 88, "checked": 0, "retries": 0,
     },
-    "incident:normal:77:1": {
-        "tick": 900, "score": 10126, "health": 5, "budget": 1552,
-        "correct": 58, "wrong": 0, "missed": 0, "approved": 39,
-        "reviewed": 10, "rejected": 9, "completed_value": 18843513,
-        "incidents": 7, "serial": 60, "checked": 8, "retries": 5,
-    },
     "career:normal:99:8": {
         "tick": 600, "score": 10448, "health": 5, "budget": 1694,
         "correct": 61, "wrong": 0, "missed": 0, "approved": 40,
         "reviewed": 11, "rejected": 10, "completed_value": 21930491,
         "incidents": 7, "serial": 61, "checked": 11, "retries": 8,
-    },
-    "daily:normal:20261224:1": {
-        "tick": 900, "score": 10711, "health": 5, "budget": 1729,
-        "correct": 61, "wrong": 0, "missed": 0, "approved": 40,
-        "reviewed": 9, "rejected": 12, "completed_value": 20100034,
-        "incidents": 4, "serial": 62, "checked": 1, "retries": 1,
     },
 }
 

@@ -1,6 +1,22 @@
 # Changelog
 
-## Unreleased — Payment Rush 2.4 (Single-Screen Payment Details)
+## Unreleased — Payment Rush 2.4 (Game Modes, Watch Demo & Single-Screen Details)
+
+> Choose Arcade, Career or Sandbox, or watch a 90-second automated shift. Your Career progress and previous records carry over. Earned Survivor and Daily Operator badges appear under Legacy achievements.
+
+### Game Modes, Career Navigation & Legacy Compatibility
+- Focused the menu under **GAME MODES** on three playable modes (**1 Arcade**, **2 Career**, **3 Sandbox**) and one viewing option (**4 Watch Demo**), retiring Survival, standalone Incident Commander, and Daily Challenge from new play while keeping incident simulation, Career mission 6 (Incident Commander), Operations ruleset, guided tutorial (`G`), Operations practice (`I`), and both browser presentations.
+- Placed Career mission selection directly on the Career card with Previous/Next buttons outside the card's main button (`K`/`J` semantics, selecting Career without starting, clamped to `1..career_unlocked` capped at 8).
+- Separated menu selection from last playable configuration so selecting or watching Demo hides irrelevant settings, ignores `D`/`O`, preserves Arcade Operations/Career/difficulty settings, and focuses Watch Demo on return; added Enter key-release guarding and focused native-button precedence.
+- Replaced active `survivor` and `daily` achievements with **Crisis Manager** (win a Standard Arcade or Career shift in which at least three incidents end; tracks `stats.best_incidents_won` capped at 3) and **Reliable Operator** (win five Standard Arcade shifts; tracks `stats.arcade_wins` capped at 5).
+- Added idempotent profile migration preserving earned `Survivor` and `Daily Operator` badges under **Legacy achievements** (excluded from the 10-badge active denominator) and keeping retired `survival`, `incident`, and `daily` bests, daily records, and run history read-only under **Legacy** in Records without replay.
+- Added `--showcase` CLI flag to launch the curated 90-second Watch Demo directly (rejecting combinations with explicit game setup, `--demo`, or `--headless-demo`, and rejecting retired `--mode` values with exit code `2` while allowing `--theme`, `--display`, and `--no-color`).
+
+### Deterministic 90-Second Watch Demo (`payment_rush/demo.py`)
+- Added shared `DemoSession` running a deterministic 900-tick (90s at 10 Hz, seed 42) showcase on a disposable Standard Sandbox simulation plus an isolated temporary Operations investigation example excluded from report totals.
+- Covered all 10 chapters: multi-channel arrivals, Urgent/Standard routing, Repeat > Risk > Urgent precedence, Operations evidence inspection, API timeout `UNKNOWN` -> `Check status` -> `RETRY` -> single safe retry, gateway outage `Circuit breaker` (`B`) + `Gateway backup` (`F`), surge/lag + Shop upgrade with real credit debit, liquidity rebalance (`V`) + reconciliation mismatch (`C`) + Audit log (`A`), overlapping incidents + DLQ recovery (`E`), and the real operational report labeled **Demo results • Not saved**.
+- Added persistent `DEMO • MM:SS / 01:30 • Not saved` chrome, polite caption-only screen-reader announcements, single-target outline + `ACTIVE` marker highlights, `>= 44px` touch controls on mobile, explicit resume after hidden tab or undersized terminal pauses, safe error state (`Demo interrupted. Restart or return to the menu.`), and verified zero profile mutation or persistence across every Demo exit path.
+- Added acceptance suite `tests/test_v24_modes_demo.py` (M01–B01) and updated `tests/browser_smoke.cjs`.
 
 ### Fixes
 - Browser and terminal profiles now retain valid progress when history contains oversized numbers or invalid difficulty values. Only valid runs count toward the 50-entry history limit.
@@ -11,6 +27,10 @@
 - Replaced live and audit page counters in `payment_rush/__main__.py` and `payment_rush/browser.py` with anchored history scrolling (`Left`/`Right` newer/older, pinning the top visible event when new events arrive or the terminal resizes) and a `.` (`[.] Full text`) overflow toggle for unusually long descriptive fields marked with trailing `~`, while preserving `Record unavailable - Esc to queue` command locking and stripping raw control characters from event text.
 - Added presentation-only `BrowserSession.set_ascii_viewport(cols, rows)` (defaulting to `78×25`) and dynamic browser ASCII container measurement in `web/app.js` + `web/style.css` using computed monospace cell width and line height coalesced per animation frame (via `ResizeObserver`, `visualViewport`, and font-load readiness), clamping small mobile viewports to a scrollable `78×25` grid without pausing simulation and scoping `.` and history keys strictly to ASCII details without affecting the graphical Command Center or analytics.
 - Added acceptance suite `tests/test_v24_details.py` (T01–T18), updated `tests/test_v22_v23.py` (A19), and extended `tests/browser_smoke.cjs` (T17).
+
+### Main Menu Layout & Credits
+- Reorganized the terminal, browser ASCII, and browser Command Center main menu with a double-line separator and extra breathing room before a dedicated **GAME SETTINGS** section displaying control keys on the left and descriptions/values on the right (including inline `[A]` Achievements, `[T]` Theme, and `[V]` Display controls on the same row as their values, expanding cleanly on `≥ 30`-row terminals while keeping `78×25` compact compliance).
+- Added a double-line separated **DISCLAIMER** section (`All payments are fictional. No connection to banking systems.`) and a **DEVELOPED BY: Denis Malendra** section across both terminal and browser menus.
 
 ---
 
