@@ -121,6 +121,7 @@ let latestFrame = null;
 let previousAsciiActions = "";
 
 let currentRunId = -1;
+let lastTrackedRunId = 0;
 let lastScoreShown = null;
 let lastComboShown = null;
 let prevComboValue = 0;
@@ -2126,6 +2127,23 @@ function animateVisuals(now) {
   }
 }
 
+function trackGameStarted(frame) {
+  if (!frame || frame.state !== "game" || !frame.view) return;
+  const runId = Number(frame.run_id || 0);
+  if (!runId || runId === lastTrackedRunId) return;
+  lastTrackedRunId = runId;
+  if (typeof window.gtag !== "function") return;
+  try {
+    window.gtag("event", "game_started", {
+      game_mode: frame.view.mode,
+      difficulty: frame.view.difficulty,
+      ruleset: frame.view.ruleset || "standard",
+    });
+  } catch {
+    // Ignore blocked or unavailable analytics runtime.
+  }
+}
+
 /* ================= Main Sync & Single Authoritative Loop ================= */
 
 function renderSnapshot() {
@@ -2139,6 +2157,7 @@ function renderSnapshot() {
     currentRunId = frame.run_id;
     clearGameDomCaches();
   }
+  trackGameStarted(frame);
 
   const inActiveSessionStates = s => s === "game" || s === "shop" || s === "audit" || s === "gamehelp";
   if (prevState && inActiveSessionStates(prevState) && !inActiveSessionStates(frame.state)) {
@@ -2222,6 +2241,7 @@ function fail(err) {
     session = null;
   }
   latestFrame = null;
+  lastTrackedRunId = 0;
   previousAsciiActions = "";
   actionsEl.replaceChildren();
   clearGameDomCaches();

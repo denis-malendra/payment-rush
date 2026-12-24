@@ -108,6 +108,15 @@ const { setTimeout: delay } = require("node:timers/promises");
     await page.locator("#view-game").waitFor({ state: "visible" });
     await page.locator("#queue-list .queue-item").first().waitFor({ state: "visible" });
     assert((await page.locator("#policy-strip").innerText()).includes("Repeat → 4 Reject"));
+    // Verify GA4 game_started event queued once for the started Arcade shift
+    const gaStarts = await page.evaluate(() =>
+      (window.dataLayer || [])
+        .map(item => Array.from(item))
+        .filter(args => args[0] === "event" && args[1] === "game_started")
+    );
+    assert.equal(gaStarts.length, 1, "Expected exactly one game_started event on first shift start");
+    assert.equal(gaStarts[0][2].game_mode, "arcade");
+    assert.equal(gaStarts[0][2].difficulty, "normal");
 
     // T03 / A06: Selection/payment race between pointerdown and click (release) cancels safely
     await page.waitForFunction(() => document.querySelectorAll("#queue-list .queue-item").length >= 2, {}, { timeout: 10000 });

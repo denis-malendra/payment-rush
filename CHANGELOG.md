@@ -15,6 +15,7 @@
 - Added exact repeat instruction copying in Operations (while consuming baseline RNG draws), Operations pacing (`easy: 65/350`, `normal: 50/250`, `hard: 35/180` ticks, 20-tick min arrival gap, 120-tick min SLA), and DLQ recovery safeguards restoring uncertain/interrupted/in-flight transfers safely (`UNKNOWN`/`MISMATCH`/`RETRY`/`NEW`) without blind resends.
 - Separated Operations personal best records by difficulty (`arcade:operations:<difficulty>`), tagged run history with `ruleset` (defaulting missing legacy tags to `standard`), retained ruleset and seed on replay, and excluded Operations from Career unlocks and achievements for this release.
 - Added an untimed, skippable 4-step **Operations practice (`I`)** exercise teaching rule precedence and safe timeout retry (including blocked early `R` before `C`) alongside the preserved 5-step guided tutorial (`G`).
+- Added Google Analytics 4 (`G-KRE1CCJ53E`) in `web/index.html` and one-per-shift `game_started` (`game_mode`, `difficulty`, `ruleset`) event reporting in `web/app.js`, and updated web/README/design privacy disclosures (standalone terminal edition remains completely offline with zero analytics).
 - Added acceptance test suite `tests/test_v22_v23.py` (A01–A22) and extended `tests/browser_smoke.cjs`.
 
 ---

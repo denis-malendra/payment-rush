@@ -43,7 +43,7 @@ Actual compact 78×25 terminal capture during a gateway outage and critical `UNK
 | [Open browser game](https://denis-malendra.github.io/payment-rush/#online) | [PowerShell launcher](https://denis-malendra.github.io/payment-rush/#terminal) or [GitHub Releases](https://github.com/denis-malendra/payment-rush/releases) |
 | Payment Rush 2.3 Command Center: Payment details & investigation, opt-in Operations ruleset for Arcade, guided practice exercises, responsive desktop/tablet/mobile command center, live SVG network, SLA bars, audio, plus Classic ASCII toggle. | Original standalone Python terminal game with Auto / Classic / Enhanced display modes, dedicated Payment Details screen, Operations ruleset (`--ruleset operations`), and ASCII/no-color fallback. |
 
-The browser and PowerShell links become available after GitHub Pages is enabled and deployed. Online play runs the **same Python simulation** via Pyodide in the browser, with all six game modes and local per-browser records, run history (last 50 finished shifts), achievements, theme, and career progress saved via `localStorage` on your device. There is no game server, login, telemetry, cookies, or data upload. You can pause local browser saving or clear all saved browser data anytime from the toolbar or Records & History screen. The browser fetches the game and pinned Python runtime assets (the runtime from jsDelivr) and may cache these like any website.
+The browser and PowerShell links become available after GitHub Pages is enabled and deployed. Online play runs the **same Python simulation** via Pyodide in the browser, with all six game modes and local per-browser records, run history (last 50 finished shifts), achievements, theme, and career progress saved via `localStorage` on your device. There is no game server, login, or score upload. The web page includes Google Analytics 4 (`G-KRE1CCJ53E`) to measure basic page visits and `game_started` events (`game_mode` and `difficulty`). You can pause local browser saving or clear all saved browser data anytime from the toolbar or Records & History screen. The browser fetches the game and pinned Python runtime assets (the runtime from jsDelivr) and may cache these like any website.
 
 The PowerShell launcher downloads the same portable game and verifies its SHA-256 against the deployed checksum before running it. It cleans up the temporary package afterward; the original terminal game still retains its usual local profile. No remote scripts are piped into PowerShell.
 
@@ -190,7 +190,7 @@ Credits purchase two tiers of processing speed, queue size or observability, and
 | Audit wave | Bonus for no errors or misses during the audit |
 | Cascading incidents & Boss wave | Unmitigated outages trigger dependent failures; Stage 8 CTO combines multiple simultaneous incidents |
 
-Actions are simulated locally. No real credentials, payment data, banking connections, telemetry, or money are involved.
+Actions are simulated locally. No real credentials, payment data, banking connections, or money are involved.
 
 ## CLI and custom challenges
 
@@ -220,7 +220,7 @@ Ten ticks = one second; interval must be 8–100. Valid events: gateway, timeout
 
 Records, career progress, achievements and selected theme are saved locally in `profile.json`. v0.1 scores migrate automatically into the new Arcade records. Set `PAYMENT_RUSH_DATA_DIR` to choose another folder. Default: Windows `%LOCALAPPDATA%/payment-rush`; macOS/Linux `$XDG_DATA_HOME/payment-rush` or `~/.local/share/payment-rush`.
 
-The standalone terminal edition needs no online service, network calls, account or telemetry. The browser edition needs internet to initially load its static assets and saves each player's validated profile and shift history locally in their own browser (`localStorage`), with a toolbar toggle to pause saving and a Clear Saved Data button in Records & History. No cookies, accounts, telemetry, or server uploads are used. Online leaderboard and multiplayer are not included.
+The standalone terminal edition needs no online service, network calls, account or analytics. The browser edition needs internet to initially load its static assets, uses Google Analytics 4 (`G-KRE1CCJ53E`) for basic page visit and `game_started` (`game_mode`, `difficulty`) metrics, and saves each player's validated profile and shift history locally in their own browser (`localStorage`), with a toolbar toggle to pause saving and a Clear Saved Data button in Records & History. No accounts, game servers, or score uploads are used. Online leaderboard and multiplayer are not included.
 
 ## Browser development and deployment
 

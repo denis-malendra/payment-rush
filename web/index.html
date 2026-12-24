@@ -15,6 +15,14 @@
   <meta property="og:image:alt" content="Retro Payment Rush arcade cover with a payment hub, operator and failing gateway.">
   <link rel="stylesheet" href="style.css?v=4">
   <script defer src="app.js?v=4"></script>
+  <!-- Google tag (gtag.js) -->
+  <script async src="https://www.googletagmanager.com/gtag/js?id=G-KRE1CCJ53E"></script>
+  <script>
+    window.dataLayer = window.dataLayer || [];
+    function gtag(){dataLayer.push(arguments);}
+    gtag('js', new Date());
+    gtag('config', 'G-KRE1CCJ53E');
+  </script>
 </head>
 <body>
   <main id="page-main">
@@ -38,7 +46,7 @@
       <div class="panel-top">
         <span id="status" role="status">Ready to load</span>
         <div class="panel-tools">
-          <button id="save-toggle" type="button" aria-pressed="true" title="Toggle local browser saving (no server or cookies)">Save On</button>
+          <button id="save-toggle" type="button" aria-pressed="true" title="Toggle local browser saving (no accounts or score uploads)">Save On</button>
           <button id="sound-toggle" type="button" aria-pressed="true" title="Toggle synthesized sound effects (M)">SFX On</button>
           <button id="music-toggle" type="button" aria-pressed="false" title="Toggle subtle retro synth pulse">Pulse Off</button>
           <button id="view-toggle" type="button" aria-pressed="false" title="Switch between Command Center and Classic ASCII Terminal">ASCII View</button>
@@ -877,7 +885,7 @@
         <div id="actions" class="actions" aria-label="Classic terminal game controls"></div>
       </div>
 
-      <p class="note">Keyboard, mouse and touch controls supported. Scores, career progress, achievements and run history can be saved locally in this browser only (no accounts, cookies or uploads). Pause saving or clear saved data anytime. The simulation pauses when the tab is hidden.</p>
+      <p class="note">Keyboard, mouse and touch controls supported. Scores, career progress, achievements and run history are saved locally in this browser only (no accounts or score uploads). This web page uses Google Analytics (GA4) for basic visit and game-start counts (mode and difficulty). Pause local saving or clear saved data anytime. The simulation pauses when the tab is hidden.</p>
     </section>
 
     <section id="terminal-panel" hidden aria-label="Play in Terminal">
@@ -892,7 +900,7 @@
       <a class="link-button" href="https://github.com/denis-malendra/payment-rush/releases">GitHub Releases (Native Builds) ↗</a>
       <p class="note">Native builds may be unsigned. Verify the published SHA-256 checksum before running. Played locally, the terminal game stores its normal personal profile on your device and works offline after download.</p>
     </section>
-    <footer>All payments and credits are fictional. No account, telemetry or banking connections.</footer>
+    <footer>All payments and credits are fictional. No accounts or banking connections. Web edition uses Google Analytics (GA4) for visit and game-start counts; the terminal edition is fully offline.</footer>
   </main>
 </body>
 </html>
