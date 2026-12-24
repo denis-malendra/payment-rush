@@ -83,6 +83,8 @@ jobs:
       - run: git init -q
       - uses: openai/codex-action@72a8252ca7bc8723ad872daa57b92783c378dc11
         with:
+          model: ${{ vars.AI_DEV_MODEL || 'gpt-6.2-sol' }}
+          effort: medium
           openai-api-key: ${{ secrets.OPENAI_API_KEY }}
           codex-version: '0.180.0'
           safety-strategy: drop-sudo
