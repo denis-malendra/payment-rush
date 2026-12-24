@@ -64,6 +64,28 @@
         <div id="toasts" class="toasts" aria-hidden="true"></div>
         <div id="fx-layer" class="fx-layer" aria-hidden="true"></div>
 
+        <!-- Watch Demo Persistent Header & Caption Chrome (hidden outside Demo) -->
+        <div id="demo-chrome" class="demo-chrome" hidden>
+          <div class="demo-bar">
+            <div class="demo-bar-meta">
+              <strong id="demo-header-text" class="demo-header-text">DEMO • 00:00 / 01:30 • Not saved</strong>
+              <span id="demo-chapter-pill" class="pill">Channels &amp; Deadlines</span>
+              <span id="demo-example-badge" class="demo-example-badge" hidden>Temporary Operations Example</span>
+            </div>
+            <div id="demo-controls-playing" class="demo-controls" role="group" aria-label="Watch Demo controls">
+              <button type="button" id="demo-btn-pause" data-demo-key="p"><kbd>P</kbd> Pause</button>
+              <button type="button" id="demo-btn-restart" data-demo-key="r"><kbd>R</kbd> Restart</button>
+              <button type="button" id="demo-btn-play-arcade" class="btn-start" data-demo-key="enter"><kbd>ENTER</kbd> Play Arcade</button>
+              <button type="button" id="demo-btn-menu" data-demo-key="escape"><kbd>ESC</kbd> Main Menu</button>
+            </div>
+          </div>
+          <div class="demo-caption-bar">
+            <span id="demo-action-chip" class="demo-action-chip" hidden></span>
+            <p id="demo-caption-text" class="demo-caption-text"></p>
+          </div>
+          <div id="demo-sr-caption" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+        </div>
+
         <!-- Loading & Error Recovery View -->
         <div id="view-loading" class="view-pane loading-pane">
           <div id="loading-spinner" class="loading-spinner" aria-hidden="true"></div>
@@ -79,65 +101,80 @@
         <div id="view-menu" class="view-pane" hidden>
           <div class="console-header">
             <div>
-              <h1 class="console-title">PAYMENT RUSH <span>2.3</span></h1>
+              <h1 class="console-title">PAYMENT RUSH <span>2.4</span></h1>
               <p class="console-sub">Keep payments moving. Stay calm when production fails.</p>
             </div>
             <div class="menu-badges">
-              <span id="menu-daily-badge" class="pill">Daily Best: 0</span>
               <span id="menu-ach-badge" class="pill">Achievements: 0/10</span>
             </div>
           </div>
 
-          <div id="menu-modes" class="mode-grid" role="group" aria-label="Select game mode"></div>
+          <section class="menu-modes-section" aria-labelledby="menu-modes-title">
+            <h2 id="menu-modes-title" class="menu-section-title">GAME MODES</h2>
+            <div id="menu-modes" class="mode-grid" role="group" aria-labelledby="menu-modes-title"></div>
+          </section>
 
-          <div class="menu-config-row">
-            <div class="config-block">
-              <span class="config-label">Difficulty <kbd>D</kbd></span>
-              <button id="menu-diff-btn" type="button" class="chip-btn">NORMAL</button>
-            </div>
-            <div class="config-block" id="menu-ruleset-box">
-              <span class="config-label">Ruleset <kbd>O</kbd></span>
-              <div class="ruleset-toggle" role="group" aria-label="Choose ruleset">
-                <button id="btn-ruleset-standard" type="button" class="chip-btn" aria-pressed="true">Standard play</button>
-                <button id="btn-ruleset-operations" type="button" class="chip-btn" aria-pressed="false">Operations</button>
+          <div class="menu-divider-double" aria-hidden="true"></div>
+
+          <section class="menu-settings-section" aria-labelledby="menu-settings-title">
+            <h2 id="menu-settings-title" class="menu-section-title">GAME SETTINGS</h2>
+
+            <div class="menu-config-row" id="menu-config-row">
+              <div class="config-block" id="menu-diff-block">
+                <span class="config-label"><kbd>D</kbd> Difficulty</span>
+                <button id="menu-diff-btn" type="button" class="chip-btn">NORMAL</button>
+              </div>
+              <div class="config-block" id="menu-ruleset-box">
+                <span class="config-label"><kbd>O</kbd> Ruleset</span>
+                <div class="ruleset-toggle" role="group" aria-label="Choose ruleset">
+                  <button id="btn-ruleset-standard" type="button" class="chip-btn" aria-pressed="true">Standard play</button>
+                  <button id="btn-ruleset-operations" type="button" class="chip-btn" aria-pressed="false">Operations</button>
+                </div>
+              </div>
+              <div class="config-block" id="menu-demo-note" hidden>
+                <span class="config-label">Watch Demo</span>
+                <span class="demo-settings-note">90-second automated shift · No input required · No progress saved</span>
+              </div>
+              <div class="config-block">
+                <span class="config-label"><kbd>T</kbd> Theme</span>
+                <button id="menu-theme-btn" type="button" class="chip-btn">CLASSIC</button>
               </div>
             </div>
-            <div class="config-block">
-              <span class="config-label">Palette <kbd>T</kbd></span>
-              <button id="menu-theme-btn" type="button" class="chip-btn">CLASSIC</button>
-            </div>
-            <div class="config-block career-block" id="menu-career-box">
-              <span class="config-label">Career Mission <kbd>J</kbd>/<kbd>K</kbd></span>
-              <div class="career-picker">
-                <button id="menu-stage-prev" type="button" class="icon-btn" aria-label="Previous mission">◀</button>
-                <span id="menu-stage-label" class="career-title">1/8 Junior Operator</span>
-                <button id="menu-stage-next" type="button" class="icon-btn" aria-label="Next mission">▶</button>
+
+            <div id="menu-ops-offer" class="ops-offer-banner" hidden>
+              <div>
+                <strong>New to Operations?</strong>
+                <span>Practice inspecting payment evidence, rule precedence, and safe timeout retries (untimed, skippable).</span>
               </div>
-              <small id="menu-stage-desc" class="career-desc"></small>
+              <button id="menu-ops-offer-btn" type="button" class="btn-guide"><kbd>I</kbd> Try Operations practice</button>
             </div>
-          </div>
 
-          <div id="menu-ops-offer" class="ops-offer-banner" hidden>
-            <div>
-              <strong>New to Operations?</strong>
-              <span>Practice inspecting payment evidence, rule precedence, and safe timeout retries (untimed, skippable).</span>
+            <div class="menu-footer-actions">
+              <div class="menu-primary-btns">
+                <button id="menu-start-btn" type="button" class="btn-start"><kbd>ENTER</kbd> ▶ Start shift</button>
+                <button id="menu-tutorial-btn" type="button" class="btn-guide"><kbd>G</kbd> Learn to play</button>
+                <button id="menu-ops-practice-btn" type="button" class="btn-guide" hidden><kbd>I</kbd> Operations practice</button>
+              </div>
+              <div class="menu-secondary-btns">
+                <button id="menu-help-btn" type="button"><kbd>H</kbd> Guide</button>
+                <button id="menu-ach-btn" type="button"><kbd>A</kbd> Achievements <span id="menu-ach-count" class="btn-meta">0/10</span></button>
+                <button id="menu-rec-btn" type="button"><kbd>L</kbd> Records &amp; History</button>
+              </div>
             </div>
-            <button id="menu-ops-offer-btn" type="button" class="btn-guide">Try Operations practice <kbd>I</kbd></button>
-          </div>
+          </section>
 
-          <div class="menu-footer-actions">
-            <div class="menu-primary-btns">
-              <button id="menu-start-btn" type="button" class="btn-start">▶ Start shift <kbd>ENTER</kbd></button>
-              <button id="menu-tutorial-btn" type="button" class="btn-guide">Learn to play <kbd>G</kbd></button>
-              <button id="menu-ops-practice-btn" type="button" class="btn-guide" hidden>Operations practice <kbd>I</kbd></button>
-            </div>
-            <div class="menu-secondary-btns">
-              <button id="menu-help-btn" type="button">Guide <kbd>H</kbd></button>
-              <button id="menu-ach-btn" type="button">Achievements <kbd>A</kbd></button>
-              <button id="menu-rec-btn" type="button">Records &amp; History <kbd>L</kbd></button>
-            </div>
-          </div>
-          <p class="disclaimer">All payments and credits are fictional. Powered by the authoritative Python 10 Hz simulation engine.</p>
+          <div class="menu-divider-double" aria-hidden="true"></div>
+
+          <section class="menu-info-section" aria-labelledby="menu-disclaimer-title">
+            <h2 id="menu-disclaimer-title" class="menu-section-title">DISCLAIMER</h2>
+            <p class="disclaimer">All payments are fictional. No connection to banking systems.</p>
+          </section>
+
+          <div class="menu-divider-single" aria-hidden="true"></div>
+
+          <section class="menu-credit-section" aria-label="Developer credit">
+            <p class="menu-credit"><span class="menu-credit-label">DEVELOPED BY:</span> Denis Malendra</p>
+          </section>
         </div>
 
         <!-- Guided First Shift View (Shared Python Exercise) -->
@@ -617,7 +654,6 @@
                     <button type="button" id="btn-audit" data-key="a"><kbd>A</kbd> Audit</button>
                     <button type="button" id="btn-pause" data-key="p"><kbd>P</kbd> Pause</button>
                     <button type="button" id="btn-help" data-key="?"><kbd>?</kbd> Help</button>
-                    <button type="button" id="btn-survival-end" data-key="x" hidden><kbd>X</kbd> Finish &amp; Save</button>
                     <button type="button" id="btn-end-shift" data-key="q" class="btn-danger"><kbd>Q</kbd> End Shift</button>
                   </div>
                   <div id="control-reason" class="control-reason" aria-live="off"></div>
@@ -790,6 +826,77 @@
           </div>
         </div>
 
+        <!-- Watch Demo Sample Operational Report / Completion View -->
+        <div id="view-demo-report" class="view-pane overlay-pane" hidden>
+          <div class="overlay-head">
+            <div>
+              <h2 id="demo-rep-title">Demo complete</h2>
+              <p id="demo-rep-sub" class="overlay-sub">Demo results • Not saved</p>
+            </div>
+            <div id="demo-rep-grade" class="grade-badge" aria-label="Sample operational grade">B</div>
+          </div>
+
+          <div class="results-hero-grid" aria-label="Sample operational summary">
+            <div class="res-hero-card">
+              <span class="kpi-label">Score</span>
+              <strong id="demo-rep-score" class="kpi-value">0</strong>
+            </div>
+            <div class="res-hero-card" id="demo-rep-acc-card">
+              <span class="kpi-label">Accuracy</span>
+              <strong id="demo-rep-accuracy" class="kpi-value">100.0%</strong>
+            </div>
+            <div class="res-hero-card" id="demo-rep-avail-card">
+              <span class="kpi-label">Availability</span>
+              <strong id="demo-rep-availability" class="kpi-value">100.0%</strong>
+            </div>
+            <div class="res-hero-card">
+              <span class="kpi-label">Best Combo</span>
+              <strong id="demo-rep-combo" class="kpi-value">×0</strong>
+            </div>
+            <div class="res-hero-card">
+              <span class="kpi-label">Incidents</span>
+              <strong id="demo-rep-incidents" class="kpi-value">0</strong>
+            </div>
+          </div>
+
+          <div class="results-layout">
+            <div class="results-table-box">
+              <h3>Demo results • Not saved</h3>
+              <table class="data-table" id="demo-rep-table" aria-label="Sample operational scoreboard">
+                <thead>
+                  <tr><th>Metric</th><th>Value</th><th>Metric</th><th>Value</th></tr>
+                </thead>
+                <tbody id="demo-rep-table-body"></tbody>
+              </table>
+            </div>
+            <div class="results-report-box">
+              <h3>Operational Objectives</h3>
+              <ul id="demo-rep-objectives" class="obj-list"></ul>
+              <h4>Operational Summary</h4>
+              <ul id="demo-rep-insights" class="insight-list"></ul>
+            </div>
+          </div>
+
+          <div id="demo-complete-actions" class="overlay-footer" hidden>
+            <button type="button" id="demo-end-arcade" class="btn-start" data-demo-key="enter"><kbd>ENTER</kbd> Play Arcade</button>
+            <button type="button" id="demo-end-career" class="btn-guide" data-demo-key="2"><kbd>2</kbd> Start Career</button>
+            <button type="button" id="demo-end-again" data-demo-key="r"><kbd>R</kbd> Watch Again</button>
+            <button type="button" id="demo-end-menu" data-demo-key="escape"><kbd>ESC</kbd> Main Menu</button>
+          </div>
+        </div>
+
+        <!-- Watch Demo Error View -->
+        <div id="view-demo-error" class="view-pane overlay-pane" hidden>
+          <div class="overlay-head">
+            <h2>Watch Demo</h2>
+          </div>
+          <p id="demo-error-text" class="game-message bad" role="alert">Demo interrupted. Restart or return to the menu.</p>
+          <div class="overlay-footer">
+            <button type="button" id="demo-err-restart" class="btn-start" data-demo-key="r"><kbd>R</kbd> Restart</button>
+            <button type="button" id="demo-err-menu" data-demo-key="escape"><kbd>ESC</kbd> Main Menu</button>
+          </div>
+        </div>
+
         <!-- Help / Quick Guide -->
         <div id="view-help" class="view-pane overlay-pane" hidden>
           <div class="overlay-head">
@@ -834,6 +941,10 @@
             </div>
           </div>
           <div id="ach-grid" class="ach-grid"></div>
+          <section id="ach-legacy-section" class="legacy-section" hidden aria-labelledby="ach-legacy-heading">
+            <h3 id="ach-legacy-heading" class="menu-section-title">Legacy achievements</h3>
+            <div id="ach-legacy-grid" class="ach-grid"></div>
+          </section>
           <div class="overlay-footer">
             <button type="button" class="btn-start" data-key="enter">Main menu <kbd>ENTER</kbd></button>
           </div>
@@ -853,6 +964,13 @@
             <table class="data-table" aria-label="Personal best records">
               <thead><tr><th>Mode / Difficulty / Mission</th><th class="num">Best Score</th></tr></thead>
               <tbody id="rec-table-body"></tbody>
+            </table>
+          </div>
+          <div class="records-section" id="rec-legacy-section" hidden>
+            <h3>Legacy <span class="legacy-tag">Read-only</span></h3>
+            <table class="data-table" id="rec-legacy-table" aria-label="Legacy records from retired modes">
+              <thead><tr><th>Retired Mode / Difficulty</th><th class="num">Best Score</th></tr></thead>
+              <tbody id="rec-legacy-body"></tbody>
             </table>
           </div>
           <div class="records-section">

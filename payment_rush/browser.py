@@ -1,9 +1,11 @@
 """Nonblocking, in-memory browser adapter for the Python game engine and UI."""
 from datetime import datetime, timezone
 import json
+from .demo import DEFAULT_DEMO_SEED, DemoSession
 from .engine import (
     DIFFICULTIES,
     LANES,
+    MENU_ENTRIES,
     MISSIONS,
     MISSION_OBJECTIVES,
     MODES,
@@ -23,11 +25,23 @@ from .payment_details import (
     permitted_actions_for,
     status_label_for,
 )
-from .storage import ACHIEVEMENTS, achievement_progress, best_record_key, decode_profile, fresh, record_run, validate_profile
+from .storage import (
+    ACHIEVEMENTS,
+    LEGACY_ACHIEVEMENTS,
+    achievement_progress,
+    best_record_key,
+    decode_profile,
+    fresh,
+    is_legacy_mode,
+    is_legacy_record_key,
+    record_run,
+    validate_profile,
+)
 from .tutorial import OperationsPracticeSession, TutorialSession
 from . import ui
 
 SCHEMA_VERSION = 2
+_MENU_BY_KEY = {entry["key"]: entry for entry in MENU_ENTRIES}
 
 
 def utc_day():
@@ -38,12 +52,14 @@ class BrowserSession:
     """One tab's session; no disk writes, OS terminal calls or network access."""
     def __init__(self):
         self.profile = fresh()
+        self.menu_entry = "arcade"
         self.mode, self.diff, self.stage = "arcade", "normal", 1
         self.ruleset = "standard"
         self.theme, self.state = "classic", "menu"
         self.day = utc_day()
         self.session_day = self.day
         self.g = None
+        self.demo_session = None
         self.tutorial = None
         self.ops_practice = None
         self.ops_practice_seen_session = False
@@ -64,6 +80,7 @@ class BrowserSession:
         self.last_abandoned = False
         self.last_personal_best = None
         self.last_is_new_best = False
+        self._demo_return_focus = False
         self._event_cursor = 0
         self._session_events = []
 
@@ -73,6 +90,8 @@ class BrowserSession:
 
     @property
     def effective_ruleset(self):
+        if self.state == "demo" and self.demo_session is not None:
+            return self.demo_session.active_game.ruleset
         if self.g is not None and self.state in ("game", "shop", "audit", "gamehelp", "results"):
             return self.g.ruleset
         return self.ruleset if self.mode == "arcade" else "standard"
@@ -106,7 +125,7 @@ class BrowserSession:
             return False
         self.profile = validate_profile(data)
         self.theme = self.profile["theme"]
-        self.stage = max(1, min(self.profile["career_unlocked"], self.stage))
+        self.stage = max(1, min(min(8, self.profile["career_unlocked"]), self.stage))
         return True
 
     def clear_profile(self):
@@ -120,11 +139,67 @@ class BrowserSession:
 
     def set_ruleset(self, ruleset):
         """Choose Standard play or Operations on the menu (Operations applies to Arcade)."""
-        if self.state != "menu" or ruleset not in RULESETS:
+        if self.state != "menu" or self.menu_entry == "demo" or ruleset not in RULESETS:
             return False
         if ruleset == "operations" and self.mode != "arcade":
+            self.menu_entry = "arcade"
             self.mode = "arcade"
         self.ruleset = ruleset
+        return True
+
+    def select_career_mission(self, delta):
+        """Step Career mission selection (K = -1, J = +1), select Career, never start."""
+        if self.state != "menu":
+            return False
+        try:
+            step = int(delta)
+        except (TypeError, ValueError):
+            return False
+        self.menu_entry = "career"
+        self.mode = "career"
+        cap = min(8, self.profile["career_unlocked"])
+        self.stage = max(1, min(cap, self.stage + step))
+        return True
+
+    def start_demo(self, seed=DEFAULT_DEMO_SEED, fault_step=None):
+        """Launch a fresh disposable 90-second Watch Demo without touching player profile."""
+        if self.demo_session is not None:
+            self.demo_session.dispose()
+        self.demo_session = DemoSession(seed=seed, fault_step=fault_step)
+        self.g = None
+        self.tutorial = None
+        self.ops_practice = None
+        self.paused = False
+        self.opened_id = None
+        self.detail_scroll.reset()
+        self.audit_opened_id = None
+        self.audit_detail_scroll.reset()
+        self._demo_return_focus = False
+        self._event_cursor = 0
+        self._session_events = []
+        self.run_id += 1
+        self.state = "demo"
+        return True
+
+    def pause_demo(self, reason="hidden"):
+        """Pause an active Watch Demo (e.g. on hidden browser tab)."""
+        if self.state == "demo" and self.demo_session is not None:
+            return self.demo_session.pause(reason=reason)
+        return False
+
+    def _dispose_demo(self):
+        if self.demo_session is not None:
+            self.demo_session.dispose()
+            self.demo_session = None
+
+    def exit_demo_to_menu(self):
+        """Dispose Watch Demo and return to menu preserving pre-demo config and focusing Watch Demo."""
+        self._dispose_demo()
+        self.g = None
+        self.paused = False
+        self.menu_entry = "demo"
+        self._demo_return_focus = True
+        self.state = "menu"
         return True
 
     def _push_session_event(self, kind, **data):
@@ -133,12 +208,15 @@ class BrowserSession:
         self._session_events.append(entry)
 
     def start(self, replay=False):
+        self._dispose_demo()
+        self._demo_return_focus = False
         if replay:
             g = self.g
             self.g = make_game(g.mode, g.difficulty, g.stage, g.seed, {}, self.session_day, ruleset=g.ruleset)
         else:
             self.day = self.session_day = utc_day()
             chosen_ruleset = self.ruleset if self.mode == "arcade" else "standard"
+            self.stage = max(1, min(min(8, self.profile["career_unlocked"]), self.stage))
             self.g = make_game(self.mode, self.diff, self.stage, None, {}, self.session_day, ruleset=chosen_ruleset)
         self.tutorial = None
         self.ops_practice = None
@@ -218,6 +296,10 @@ class BrowserSession:
         self.state = "results"
 
     def tick(self, dt):
+        # Dispatch Demo before game completion and recording.
+        if self.state == "demo" and self.demo_session is not None:
+            self.demo_session.advance(max(0.0, min(float(dt), 0.25)))
+            return
         if self.state == "game" and not self.paused:
             self.g.advance(max(0, min(float(dt), .25)))
             if self.g.over:
@@ -424,24 +506,54 @@ class BrowserSession:
         key = str(key).lower()
         enter = key in ("enter", "\r", "\n")
         back = key in ("escape", "\x1b", "q")
+        if self.state == "demo":
+            if self.demo_session is None:
+                self.exit_demo_to_menu()
+                return
+            intent = self.demo_session.handle_key(key)
+            if intent == "restart":
+                self.start_demo(seed=self.demo_session.seed)
+            elif intent == "play_arcade":
+                self._dispose_demo()
+                self.menu_entry = "arcade"
+                self.mode = "arcade"
+                self.start(replay=False)
+            elif intent == "start_career":
+                self._dispose_demo()
+                self.menu_entry = "career"
+                self.mode = "career"
+                self.start(replay=False)
+            elif intent == "menu":
+                self.exit_demo_to_menu()
+            return
         if self.state == "menu":
-            if key in tuple("123456"):
-                self.mode = MODES[int(key)-1]
-                if self.mode != "arcade":
-                    self.ruleset = "standard"
+            self._demo_return_focus = False
+            if key in _MENU_BY_KEY:
+                entry = _MENU_BY_KEY[key]
+                self.menu_entry = entry["id"]
+                if entry["kind"] == "play":
+                    self.mode = entry["id"]
+            elif key in ("5", "6"):
+                return
             elif key == "o":
+                if self.menu_entry == "demo":
+                    return
                 if self.mode == "arcade":
                     self.ruleset = "operations" if self.ruleset == "standard" else "standard"
                 else:
+                    self.menu_entry = "arcade"
                     self.mode = "arcade"
                     self.ruleset = "operations"
             elif key == "d":
+                if self.menu_entry == "demo":
+                    return
                 opts = list(DIFFICULTIES)
                 self.diff = opts[(opts.index(self.diff)+1) % len(opts)]
             elif key == "j":
-                self.stage = min(self.profile["career_unlocked"], self.stage+1)
+                cap = min(8, self.profile["career_unlocked"])
+                self.stage = min(cap, self.stage + 1)
             elif key == "k":
-                self.stage = max(1, self.stage-1)
+                self.stage = max(1, self.stage - 1)
             elif key == "t":
                 self.theme = ui.THEMES[(ui.THEMES.index(self.theme)+1) % len(ui.THEMES)]
                 self.profile["theme"] = self.theme
@@ -453,7 +565,10 @@ class BrowserSession:
             elif key in ("h", "a", "l"):
                 self.state = {"h":"help", "a":"achievements", "l":"records"}[key]
             elif enter or key == " ":
-                self.start()
+                if self.menu_entry == "demo":
+                    self.start_demo()
+                else:
+                    self.start()
         elif self.state == "tutorial":
             if self.tutorial is None:
                 self.state = "menu"
@@ -465,6 +580,7 @@ class BrowserSession:
                         self.profile_revision += 1
                     self.tutorial = None
                     if outcome == "start_arcade":
+                        self.menu_entry = "arcade"
                         self.mode = "arcade"
                         self.ruleset = "standard"
                         self.start(replay=False)
@@ -482,6 +598,7 @@ class BrowserSession:
                         self.profile_revision += 1
                     self.ops_practice = None
                     if outcome == "start_operations":
+                        self.menu_entry = "arcade"
                         self.mode = "arcade"
                         self.ruleset = "operations"
                         self.start(replay=False)
@@ -510,9 +627,6 @@ class BrowserSession:
                     self.audit_opened_id = None
                     self.audit_detail_scroll.reset()
                 self.state = {"u":"shop", "a":"audit", "?":"gamehelp"}[key]
-            elif key == "x" and self.g.mode == "survival":
-                if self.g.end_survival():
-                    self.finish()
             elif key in ("escape", "\x1b"):
                 self.close_payment()
             elif self.opened_id is not None and key == "left":
@@ -619,8 +733,12 @@ class BrowserSession:
 
     def _drain_events(self):
         out = []
-        if self.g is not None:
-            for ev in self.g.events:
+        src_game = self.demo_session.active_game if (self.state == "demo" and self.demo_session is not None) else self.g
+        if src_game is not None:
+            # When demo switches between main_game and ops_game, reset cursor safely if needed
+            if src_game.events and self._event_cursor > src_game.events[-1]["seq"]:
+                self._event_cursor = 0
+            for ev in src_game.events:
                 if ev["seq"] > self._event_cursor:
                     out.append(ev)
                     self._event_cursor = ev["seq"]
@@ -629,10 +747,11 @@ class BrowserSession:
             self._session_events = []
         return out
 
-    def _game_snapshot(self):
-        g = self.g
+    def _game_snapshot(self, game_override=None, opened_override=None, read_only_demo=False):
+        g = game_override if game_override is not None else self.g
         if g is None:
             return None
+        opened_id = opened_override if read_only_demo else self.opened_id
         selected = g.selected
         is_ops = g.ruleset == "operations"
         lanes = {}
@@ -700,12 +819,12 @@ class BrowserSession:
                 "hint": tx_hint,
                 "permitted_action": tx_perm,
                 "selected": idx == g.selection,
-                "opened": tx.id == self.opened_id,
+                "opened": tx.id == opened_id,
                 "check_until_tick": tx.check_until if tx.state in ("CHECK", "RECONCILE") else 0,
             }
             queue.append(row)
 
-        detail = build_payment_detail(g, self.opened_id, self.shift_token, read_only=False)
+        detail = build_payment_detail(g, opened_id, self.shift_token, read_only=read_only_demo)
         audit_payments = build_audit_payments(g) if self.state == "audit" else []
         audit_detail = (
             build_payment_detail(g, self.audit_opened_id, self.shift_token, read_only=True)
@@ -717,7 +836,7 @@ class BrowserSession:
         other_active = [
             q["remaining_seconds"]
             for q in queue
-            if q["id"] != self.opened_id and q["remaining_seconds"] is not None
+            if q["id"] != opened_id and q["remaining_seconds"] is not None
         ]
         shortest_other_sla = min(other_active) if other_active else None
 
@@ -776,8 +895,8 @@ class BrowserSession:
             if selected is None:
                 sel_hint, sel_perm = "Waiting for payments", "None"
             else:
-                sel_hint = "Open a payment with Enter first" if self.opened_id is None else detail["status"]
-                sel_perm = "Enter" if self.opened_id is None else (", ".join(a.upper() for a in detail["actions"]) or "Read-only")
+                sel_hint = "Open a payment with Enter first" if opened_id is None else detail["status"]
+                sel_perm = "Enter" if opened_id is None else (", ".join(a.upper() for a in detail["actions"]) or "Read-only")
         else:
             sel_hint, sel_perm = selected_hint(selected)
 
@@ -863,8 +982,8 @@ class BrowserSession:
             "shift": self.shift_token,
             "ruleset": g.ruleset,
             "ruleset_label": RULESET_LABELS[g.ruleset],
-            "mode": g.mode,
-            "mode_name": ui.NAMES[g.mode],
+            "mode": "demo" if read_only_demo else g.mode,
+            "mode_name": "Watch Demo" if read_only_demo else ui.NAMES[g.mode],
             "difficulty": g.difficulty,
             "stage": g.stage,
             "level": g.level,
@@ -875,11 +994,11 @@ class BrowserSession:
             "elapsed_seconds": g.tick // TICKS,
             "remaining_ticks": g.remaining,
             "remaining_seconds": None if g.remaining is None else (g.remaining + TICKS - 1) // TICKS,
-            "paused": self.paused,
+            "paused": (self.demo_session.is_paused if read_only_demo and self.demo_session else self.paused),
             "boss_active": g.boss_active,
             "policy_strip": POLICY_STRIP,
             "selected_id": selected.id if selected else None,
-            "opened_id": self.opened_id,
+            "opened_id": opened_id,
             "detail": detail,
             "shortest_other_sla": shortest_other_sla,
             "selected_hint": sel_hint,
@@ -959,25 +1078,52 @@ class BrowserSession:
 
     def _view_payload(self):
         state = self.state
+        if state == "demo" and self.demo_session is not None:
+            return self._game_snapshot(
+                game_override=self.demo_session.active_game,
+                opened_override=self.demo_session.opened_id,
+                read_only_demo=True,
+            )
         if state == "menu":
+            self.stage = max(1, min(min(8, self.profile["career_unlocked"]), self.stage))
             eff_ruleset = self.ruleset if self.mode == "arcade" else "standard"
+            arcade_best_key = best_record_key("arcade", self.diff, 1, self.ruleset)
+            arcade_best = self.profile["best"].get(arcade_best_key, 0)
+            mission_name = MISSIONS[self.stage - 1][0]
+            mode_contexts = {
+                "arcade": f"{RULESET_LABELS[self.ruleset]} \u2022 {self.diff.title()} \u2022 Best {arcade_best:,}",
+                "career": f"{self.stage}/8 {mission_name}",
+                "sandbox": "Scores are not saved",
+                "demo": "No input required \u2022 No progress saved",
+            }
             return {
+                "selected_entry": self.menu_entry,
                 "mode": self.mode,
+                "is_demo_selected": self.menu_entry == "demo",
+                "demo_return_focus": self._demo_return_focus,
                 "ruleset": eff_ruleset,
+                "arcade_ruleset": self.ruleset,
                 "ruleset_label": RULESET_LABELS[eff_ruleset],
-                "operations_available": self.mode == "arcade",
+                "operations_available": self.menu_entry == "arcade",
                 "difficulty": self.diff,
-                "effective_difficulty": "normal" if self.mode == "daily" else self.diff,
                 "stage": self.stage,
-                "career_unlocked": self.profile["career_unlocked"],
+                "career_unlocked": min(8, self.profile["career_unlocked"]),
                 "career_completed": list(self.profile["career_completed"]),
-                "day": self.day,
-                "daily_best": self.profile["daily"].get(self.day, 0),
                 "theme": self.theme,
                 "themes": list(ui.THEMES),
                 "modes": [
-                    {"key": str(i + 1), "id": m, "name": ui.NAMES[m], "desc": ui.DESCS[m], "selected": m == self.mode}
-                    for i, m in enumerate(MODES)
+                    {
+                        "key": entry["key"],
+                        "id": entry["id"],
+                        "label": entry["label"],
+                        "name": entry["label"],
+                        "desc": entry["description"],
+                        "description": entry["description"],
+                        "context": mode_contexts[entry["id"]],
+                        "kind": entry["kind"],
+                        "selected": entry["id"] == self.menu_entry,
+                    }
+                    for entry in MENU_ENTRIES
                 ],
                 "missions": [
                     {
@@ -993,6 +1139,7 @@ class BrowserSession:
                 ],
                 "achievements_unlocked": len(self.profile["achievements"]),
                 "achievements_total": len(ACHIEVEMENTS),
+                "legacy_achievements_count": len(self.profile.get("legacy_achievements", [])),
                 "runs": self.profile["stats"]["runs"],
                 "history_count": len(self.profile.get("history", [])),
                 "persistence_enabled": self.persistence_enabled,
@@ -1052,6 +1199,7 @@ class BrowserSession:
             }
         if state == "achievements":
             progress = achievement_progress(self.profile)
+            legacy_ids = self.profile.get("legacy_achievements", [])
             return {
                 "items": [
                     {
@@ -1063,30 +1211,54 @@ class BrowserSession:
                     }
                     for k, (title, desc) in ACHIEVEMENTS.items()
                 ],
+                "legacy_items": [
+                    {
+                        "id": k,
+                        "title": LEGACY_ACHIEVEMENTS[k][0],
+                        "desc": LEGACY_ACHIEVEMENTS[k][1],
+                        "unlocked": True,
+                    }
+                    for k in legacy_ids
+                    if k in LEGACY_ACHIEVEMENTS
+                ],
                 "persistence_enabled": self.persistence_enabled,
                 "runs": self.profile["stats"]["runs"],
                 "correct": self.profile["stats"]["correct"],
             }
         if state == "records":
-            keys = sorted(self.profile["best"], key=lambda k: self.profile["best"][k], reverse=True)
+            active_keys = sorted(
+                (k for k in self.profile["best"] if not is_legacy_record_key(k)),
+                key=lambda k: self.profile["best"][k],
+                reverse=True,
+            )
+            legacy_keys = sorted(
+                (k for k in self.profile["best"] if is_legacy_record_key(k)),
+                key=lambda k: self.profile["best"][k],
+                reverse=True,
+            )
             history = [
                 {
                     **item,
                     "mode_name": ui.NAMES.get(item["mode"], item["mode"]),
                     "ruleset": item.get("ruleset", "standard"),
                     "ruleset_label": RULESET_LABELS.get(item.get("ruleset", "standard"), "Standard play"),
+                    "legacy": is_legacy_mode(item["mode"]),
                 }
                 for item in self.profile.get("history", [])
             ]
             return {
                 "rows": [
                     {"key": k, "label": k.replace(":", " / ").upper(), "score": self.profile["best"][k]}
-                    for k in keys[:15]
+                    for k in active_keys[:15]
+                ],
+                "legacy_rows": [
+                    {"key": k, "label": k.replace(":", " / ").upper(), "score": self.profile["best"][k]}
+                    for k in legacy_keys[:15]
                 ],
                 "history": history,
                 "persistence_enabled": self.persistence_enabled,
                 "career_completed": len(self.profile["career_completed"]),
-                "career_unlocked": self.profile["career_unlocked"],
+                "career_unlocked": min(8, self.profile["career_unlocked"]),
             }
         return {"return_to": "menu"}
 
@@ -1095,19 +1267,55 @@ class BrowserSession:
         state, theme, g = self.state, self.theme, self.g
         view = self._view_payload()
         top_detail = None
+        demo_payload = self.demo_session.payload() if (state == "demo" and self.demo_session is not None) else None
         if state == "menu":
             self.day = utc_day()
             eff_ruleset = self.ruleset if self.mode == "arcade" else "standard"
-            lines = ui.menu(self.mode, self.diff, self.stage, self.profile, self.day, theme, True, ruleset=eff_ruleset)
-            lines = [line.replace("[Q] Quit", "") for line in lines]
-            actions = [(str(i+1), ui.NAMES[m], m == self.mode) for i,m in enumerate(MODES)]
-            if self.mode == "arcade":
+            lines = ui.menu(
+                self.menu_entry, self.diff, self.stage, self.profile, self.day,
+                theme, True, ruleset=self.ruleset, rows=self.ascii_rows, cols=self.ascii_cols,
+            )
+            lines = [line.replace("   [Q] Quit", "").replace("[Q] Quit", "") for line in lines]
+            actions = [(e["key"], e["label"], e["id"] == self.menu_entry) for e in MENU_ENTRIES]
+            if self.menu_entry == "arcade":
                 actions.append(("o", f"Rules: {RULESET_LABELS[eff_ruleset]}", eff_ruleset == "operations"))
                 actions.append(("i", "Ops practice", False))
-            actions += [("enter","Start shift",False),("g","Learn to play",False),("d","Difficulty",False),
-                        ("j","Next mission",False),("k","Previous mission",False),
-                        ("t","Theme",False),("h","Guide",False),("a","Achievements",False),
-                        ("l","Records",False)]
+            if self.menu_entry == "demo":
+                actions += [("enter", "Watch Demo", False)]
+            else:
+                actions += [("enter", "Start shift", False), ("d", "Difficulty", False)]
+            actions += [("g", "Learn to play", False),
+                        ("j", "Next mission", False), ("k", "Previous mission", False),
+                        ("t", "Theme", False), ("h", "Guide", False), ("a", "Achievements", False),
+                        ("l", "Records", False)]
+        elif state == "demo" and self.demo_session is not None:
+            top_detail = view.get("detail") if isinstance(view, dict) else None
+            lines = ui.demo_screen(
+                self.demo_session,
+                theme,
+                True,
+                rows=self.ascii_rows,
+                cols=self.ascii_cols,
+                display_mode="auto",
+                unicode_ok=False,
+            )
+            d_st = self.demo_session.state
+            if d_st == "complete":
+                actions = [
+                    ("enter", "Play Arcade", False),
+                    ("2", "Start Career", False),
+                    ("r", "Watch Again", False),
+                    ("escape", "Main Menu", False),
+                ]
+            elif d_st == "error":
+                actions = [("r", "Restart", False), ("escape", "Main Menu", False)]
+            else:
+                actions = [
+                    ("p", "Resume" if d_st == "paused" else "Pause", d_st == "paused"),
+                    ("r", "Restart", False),
+                    ("enter", "Play Arcade", False),
+                    ("escape", "Main Menu", False),
+                ]
         elif state == "tutorial":
             snap = self.tutorial.snapshot()
             lines = ui.tutorial_screen(snap, theme, True)
@@ -1189,8 +1397,6 @@ class BrowserSession:
                            ("v","Liquidity",False),("u","Shop",False),("a","Audit",False),
                            ("p","Resume" if self.paused else "Pause",False),("?","Help",False),
                            ("q","End shift",False)]
-                if g.mode == "survival":
-                    actions.append(("x","Finish & score",False))
         elif state == "shop":
             lines = ui.upgrades(g, theme, True)
             actions = [(str(i+1), name, False) for i,(name,_,_) in enumerate(UPGRADES)]
@@ -1258,10 +1464,11 @@ class BrowserSession:
             "ruleset": self.effective_ruleset,
             "state": state,
             "theme": theme,
-            "paused": self.paused,
+            "paused": self.demo_session.is_paused if (state == "demo" and self.demo_session is not None) else self.paused,
             "persistence_enabled": self.persistence_enabled,
             "profile_revision": self.profile_revision,
             "detail": top_detail,
+            "demo": demo_payload,
             "lines": lines,
             "actions": actions,
             "view": view,

@@ -37,9 +37,9 @@ class TerminalSmokeTest(unittest.TestCase):
             self.fail(f"Expected {text!r}, received {output[-1800:]!r}")
         def key(k): os.write(master,k)
         try:
-            expect(b"SELECT MODE")
+            expect(b"GAME MODES")
             key(b"h");expect(b"QUICK GUIDE")
-            key(b"\r");expect(b"SELECT MODE")
+            key(b"\r");expect(b"GAME MODES")
             key(b"\r");expect(b"INCOMING PAYMENTS")
             key(b"1");expect(b"sent to INSTANT")
             expect(b"-> INSTANT")
@@ -54,9 +54,9 @@ class TerminalSmokeTest(unittest.TestCase):
             resize(30,100);expect(b"INCOMING PAYMENTS")
             key(b"q");expect(b"SCOREBOARD")
             expect(b"METRIC")
-            key(b"\r");expect(b"SELECT MODE")
+            key(b"\r");expect(b"GAME MODES")
             key(b"l");expect(b"PERSONAL RECORDS")
-            key(b"\r");expect(b"SELECT MODE")
+            key(b"\r");expect(b"GAME MODES")
             key(b"q")
             deadline=time.monotonic()+5
             output=b""

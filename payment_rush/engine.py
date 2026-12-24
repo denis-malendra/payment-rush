@@ -66,7 +66,40 @@ class Route(str, Enum):
 LANES = (Route.INSTANT, Route.STANDARD, Route.REVIEW)
 DIFFICULTIES = {"easy": (32, 180, 7), "normal": (24, 145, 5), "hard": (17, 120, 4)}
 OPERATIONS_DIFFICULTIES = {"easy": (65, 350, 7), "normal": (50, 250, 5), "hard": (35, 180, 4)}
-MODES = ("arcade", "career", "survival", "incident", "daily", "sandbox")
+PLAYABLE_MODES = ("arcade", "career", "sandbox")
+HISTORICAL_MODES = ("survival", "incident", "daily")
+ALL_RECORD_MODES = PLAYABLE_MODES + HISTORICAL_MODES
+MODES = PLAYABLE_MODES
+MENU_ENTRIES = (
+    {
+        "key": "1",
+        "id": "arcade",
+        "label": "Arcade",
+        "description": "Route payments and handle incidents in 90 seconds.",
+        "kind": "play",
+    },
+    {
+        "key": "2",
+        "id": "career",
+        "label": "Career",
+        "description": "Complete eight missions from Junior Operator to CTO.",
+        "kind": "play",
+    },
+    {
+        "key": "3",
+        "id": "sandbox",
+        "label": "Sandbox",
+        "description": "Practice without a time limit or integrity loss.",
+        "kind": "play",
+    },
+    {
+        "key": "4",
+        "id": "demo",
+        "label": "Watch Demo",
+        "description": "Watch an automated shift in 90 seconds.",
+        "kind": "watch",
+    },
+)
 MISSIONS = (
     ("Junior Operator", "Learn regular and urgent routing.", 1),
     ("Payment Specialist", "Balance multiple incoming channels.", 2),
@@ -98,12 +131,6 @@ MISSION_OBJECTIVES = {
 MODE_OBJECTIVES = {
     "arcade": {"min_accuracy": 90.0, "max_avg_latency": 5.0, "min_availability": 90.0,
                "summary": "Keep accuracy, latency and availability on target"},
-    "incident": {"min_accuracy": 88.0, "max_avg_latency": 5.5, "min_availability": 85.0,
-                 "summary": "Contain rapid & cascading infrastructure incidents"},
-    "daily": {"min_accuracy": 90.0, "max_avg_latency": 5.0, "min_availability": 90.0,
-              "summary": "Beat the daily shift SLA and accuracy targets"},
-    "survival": {"min_accuracy": 90.0, "max_avg_latency": 5.2, "min_availability": 88.0,
-                 "summary": "Sustain service health under endless pressure"},
     "sandbox": {"min_accuracy": 85.0, "max_avg_latency": 6.0, "min_availability": 85.0,
                 "summary": "Practice routing, failover, breakers and recovery"},
 }
@@ -172,7 +199,7 @@ class DlqItem:
 class Game:
     """One run. Time is virtual, and each simulated operation is serialized."""
     def __init__(self, mode="arcade", difficulty="normal", seed=None, stage=1, sandbox=None, ruleset="standard"):
-        if mode not in MODES or difficulty not in DIFFICULTIES:
+        if mode not in PLAYABLE_MODES or difficulty not in DIFFICULTIES:
             raise ValueError("Invalid mode or difficulty")
         if ruleset not in RULESETS:
             raise ValueError("Invalid ruleset")
@@ -187,17 +214,22 @@ class Game:
         self.interval, self.deadline, self.max_health = diff_table[difficulty]
         self.tick, self.remainder = 0, 0.0
         self.ended = False
-        self.duration = {"arcade": 900, "career": 600, "survival": None, "incident": 900,
-                         "daily": 900, "sandbox": None}[mode]
+        self.duration = {"arcade": 900, "career": 600, "sandbox": None}[mode]
         self.sandbox = sandbox or {}
         self.interval = self.sandbox.get("interval_ticks", self.interval) if mode == "sandbox" else self.interval
         self.sandbox_incidents = self.sandbox.get("incidents", True)
+        self._suppress_random_arrivals = bool(mode == "sandbox" and self.sandbox.get("suppress_random_arrivals", False))
+        self._suppress_random_incidents = bool(mode == "sandbox" and self.sandbox.get("suppress_random_incidents", False))
+        self._forced_outcomes: dict[int, dict] = {}
         self.health = self.max_health
         self.score = self.combo = self.best_combo = self.correct = self.wrong = self.missed = 0
         self.completed_value = self.approved = self.rejected = self.reviewed = 0
         self.recovered = self.checked = self.retries = self.failovers = self.incidents = self.total_latency = 0
         self.breakers_tripped = self.dlq_recovered = self.reconciled = self.liquidity_rebalances = self.cascades = 0
-        self.budget = 300 if mode != "sandbox" else 9999
+        if mode == "sandbox" and "initial_budget" in self.sandbox:
+            self.budget = int(self.sandbox["initial_budget"])
+        else:
+            self.budget = 300 if mode != "sandbox" else 9999
         self.upgrades = [0, 0, 0, 0]
         self.queue, self.flights, self.log = [], [], []
         self.dlq: list[DlqItem] = []
@@ -205,7 +237,7 @@ class Game:
         self.record_store = PaymentRecordStore()
         self.selection, self.serial = 0, 0
         self.next_arrival = self.interval
-        self.next_incident = 80 if mode == "incident" else 180
+        self.next_incident = 180
         self.event, self.event_until, self.down_lane = "", 0, None
         self.active_events: dict[str, int] = {}
         self.event_started: dict[str, int] = {}
@@ -242,7 +274,8 @@ class Game:
             else "Select a payment; press 1-4 to send it.",
             "info",
         )
-        self.spawn()
+        if not (mode == "sandbox" and self.sandbox.get("initial_spawn") is False):
+            self.spawn()
 
     def _live_record_ids(self):
         return (
@@ -318,7 +351,7 @@ class Game:
     @property
     def level(self):
         if self.mode == "career": return self.stage
-        return min(8, 1 + self.tick // (115 if self.mode != "survival" else 200))
+        return min(8, 1 + self.tick // 115)
     @property
     def over(self): return self.ended or (self.health == 0 and self.mode != "sandbox") or (self.duration is not None and self.tick >= self.duration)
     @property
@@ -406,10 +439,6 @@ class Game:
         return EVENT_DESCRIPTIONS.get(name, f"{name} incident active.")
 
     def clamp(self): self.selection = max(0, min(self.selection, len(self.queue) - 1))
-    def end_survival(self):
-        if self.mode != "survival" or self.over: return False
-        self.ended = True
-        return True
 
     def move(self, offset):
         if self.queue: self.selection = (self.selection + offset) % len(self.queue)
@@ -463,7 +492,7 @@ class Game:
         # Consume the same arrival sequence even when a queue is full.
         self.serial += 1
         # First two career stages and the beginning of arcade ease new players in.
-        complex_rules = self.level >= 2 or self.mode in ("incident", "sandbox")
+        complex_rules = self.level >= 2 or self.mode == "sandbox"
         dup = bool(complex_rules and self.references and self.rng.random() < .16)
         ref = self.rng.choice(self.references) if dup else f"{self.serial:06d}"
         if not dup: self.references.append(ref)
@@ -538,6 +567,94 @@ class Game:
         if self.ruleset != "operations":
             arrival_data.update({"urgent": p.urgent, "risk": p.risk, "duplicate": p.duplicate})
         self._emit("arrival", **arrival_data)
+
+    def inject_payment(
+        self,
+        source,
+        cents,
+        urgent=False,
+        risk=False,
+        duplicate=False,
+        reference=None,
+        sla_ticks=None,
+        force_timeout=None,
+        outcome_settled=None,
+        force_mismatch=None,
+        reconcile_settled=None,
+    ):
+        """Narrowly scoped fixture hook for deterministic showcase arrivals."""
+        self.serial += 1
+        ref = reference if reference is not None else f"{self.serial:06d}"
+        if not duplicate and ref not in self.references:
+            self.references.append(ref)
+        orig = self.record_store.get_original(ref) if duplicate else None
+        if duplicate and self.ruleset == "operations" and orig is not None:
+            cents = orig.cents
+            source = orig.source
+            urgent = orig.urgent
+            risk = orig.risk
+            identity = orig.identity
+            prior_match_exact = True
+        else:
+            identity = generate_identity(self.seed, self.serial, risk)
+            prior_match_exact = False
+        sla = int(sla_ticks) if sla_ticks is not None else (
+            max(120 if self.ruleset == "operations" else 80, self.deadline - (self.level - 1) * 5) + self.upgrades[3] * 25
+        )
+        p = Payment(self.serial, ref, int(cents), source, bool(urgent), bool(risk), bool(duplicate), self.tick, self.tick + sla)
+        if not duplicate:
+            self.record_store.register_original(p.id, ref, p.cents, source, p.urgent, p.risk, identity)
+        rec = PaymentRecord(
+            id=p.id,
+            reference=ref,
+            cents=p.cents,
+            source=source,
+            urgent=p.urgent,
+            risk=p.risk,
+            duplicate=p.duplicate,
+            created_tick=self.tick,
+            identity=identity,
+            prior_match_id=orig.id if orig is not None else None,
+            prior_match_cents=orig.cents if orig is not None else None,
+            prior_match_exact=prior_match_exact,
+            last_activity_tick=self.tick,
+        )
+        rec.add_event(self.tick, "received", detail="Received")
+        if p.duplicate or p.risk:
+            parts = []
+            if p.duplicate:
+                parts.append("Matching earlier reference")
+            if p.risk and identity.risk_finding:
+                parts.append(identity.risk_finding)
+            rec.add_event(self.tick, "findings", detail="; ".join(parts))
+        self.record_store.add(rec)
+        if any(v is not None for v in (force_timeout, outcome_settled, force_mismatch, reconcile_settled)):
+            self._forced_outcomes[p.id] = {
+                "timeout": force_timeout,
+                "outcome_settled": outcome_settled,
+                "mismatch": force_mismatch,
+                "reconcile_settled": reconcile_settled,
+            }
+        if len(self.queue) >= self.queue_limit:
+            self.closed_ids.add(p.id)
+            p.dlq_source_state = "NEW"
+            rec.closed_kind = "dlq"
+            rec.closed_reason = "Queue overflow"
+            rec.recovery_origin = "Queue overflow"
+            rec.last_result = "Queue overflow"
+            rec.add_event(self.tick, "overflow", detail="Queue overflow (parked in recovery queue)")
+            rec.bump_revision()
+            self._park_dlq(p, "Queue overflow")
+            self.error_counts["overflow"] += 1
+            self.penalty("Queue overflow: a payment was lost.", True, payment=p)
+            return p
+        self.queue.append(p)
+        self.peak_queue = max(self.peak_queue, len(self.queue))
+        arrival_data = {"payment_id": p.id, "reference": p.reference, "source": p.source}
+        if self.ruleset != "operations":
+            arrival_data.update({"urgent": p.urgent, "risk": p.risk, "duplicate": p.duplicate})
+        self._emit("arrival", **arrival_data)
+        return p
 
     def _lane_down_active(self, lane):
         if self.down_lane != lane:
@@ -704,9 +821,15 @@ class Game:
         self.cooldowns[lane] = self.tick + max(3, 7 - self.upgrades[0]*2)
         p.route_used = lane
         # An acknowledgement can be lost; the outcome is determined once, before status checking.
-        unknown = (not retry and lane in (Route.INSTANT, Route.STANDARD)
-                   and self.has_event("timeout") and random.Random(f"{self.seed}:{p.id}:timeout").random() < .65)
-        if unknown: p.outcome_settled = random.Random(f"{self.seed}:{p.id}:outcome").random() < .5
+        forced = self._forced_outcomes.get(p.id)
+        if forced and forced.get("timeout") is not None and not retry:
+            unknown = bool(forced["timeout"]) and lane in (Route.INSTANT, Route.STANDARD) and self.has_event("timeout")
+            if unknown:
+                p.outcome_settled = bool(forced.get("outcome_settled", False))
+        else:
+            unknown = (not retry and lane in (Route.INSTANT, Route.STANDARD)
+                       and self.has_event("timeout") and random.Random(f"{self.seed}:{p.id}:timeout").random() < .65)
+            if unknown: p.outcome_settled = random.Random(f"{self.seed}:{p.id}:outcome").random() < .5
         p.last_flight_unknown = bool(unknown)
         p.has_outcome_data = True
         p.attempts += 1
@@ -993,10 +1116,9 @@ class Game:
             cause=cause,
         )
 
-    def start_event(self, event=None):
+    def start_event(self, event=None, duration=None, down_lane=None):
         if self.mode == "sandbox" and not self.sandbox_incidents: return
         event_pool = EVENTS[:max(1, min(len(EVENTS), self.level+1))]
-        if self.mode == "incident": event_pool = EVENTS
         if self.mode == "sandbox": event_pool = self.sandbox.get("events", EVENTS)
         if self.mode == "career":
             event_pool = {
@@ -1007,10 +1129,10 @@ class Game:
                 8: EVENTS,
             }.get(self.stage, ("gateway",))
         chosen = event or self.event_rng.choice(event_pool)
-        duration = 75 if self.mode == "incident" else 55
+        dur = int(duration) if duration is not None else 55
         if chosen in ("gateway", "database"):
             self.failover_until, self.down_lane = 0, None
-        self._activate_incident(chosen, duration, primary=True)
+        self._activate_incident(chosen, dur, primary=True, down_lane=down_lane)
         self.notify(self._event_text(chosen), "warn")
 
     def start_boss_wave(self):
@@ -1028,12 +1150,11 @@ class Game:
 
     def _check_cascades(self):
         """Unmitigated service stress can cascade into a dependent incident."""
-        if self.mode == "sandbox" and not self.sandbox_incidents:
+        if (self.mode == "sandbox" and not self.sandbox_incidents) or self._suppress_random_incidents:
             return
         allow_cascade = (
-            self.mode == "incident"
-            or (self.mode == "career" and self.stage >= 5)
-            or (self.mode in ("arcade", "survival", "daily") and self.level >= 5)
+            (self.mode == "career" and self.stage >= 5)
+            or (self.mode == "arcade" and self.level >= 5)
         )
         if not allow_cascade or len(self.active_events) >= 2:
             return
@@ -1141,9 +1262,9 @@ class Game:
         if self.mode == "career" and self.stage == 8 and not self.boss_triggered and self.tick == 240:
             self.start_boss_wave()
             self.next_incident = max(self.next_incident, self.tick + 120)
-        elif self.tick >= self.next_incident:
+        elif not self._suppress_random_incidents and self.tick >= self.next_incident:
             if self.mode != "career" or self.stage >= 4: self.start_event()
-            self.next_incident = self.tick + (130 if self.mode == "incident" else max(155, 235-self.level*7))
+            self.next_incident = self.tick + max(155, 235-self.level*7)
 
         # Check for cascading incidents from unmitigated primary stress.
         self._check_cascades()
@@ -1152,13 +1273,19 @@ class Game:
             if self.tick >= f.due:
                 self.flights.remove(f)
                 p = f.payment
-                reconcile_drift = (
-                    not f.unknown
-                    and f.lane in (Route.INSTANT, Route.STANDARD)
-                    and p.state == "FLIGHT"
-                    and (self.has_event("reconcile") or (self.has_event("audit") and self.level >= 7))
-                    and random.Random(f"{self.seed}:{p.id}:reconcile").random() < .45
-                )
+                forced = self._forced_outcomes.get(p.id)
+                if forced and forced.get("mismatch") is not None and not f.unknown and f.lane in (Route.INSTANT, Route.STANDARD) and p.state == "FLIGHT":
+                    reconcile_drift = bool(forced["mismatch"]) and (self.has_event("reconcile") or self.has_event("audit"))
+                    if reconcile_drift:
+                        forced["mismatch"] = False
+                else:
+                    reconcile_drift = (
+                        not f.unknown
+                        and f.lane in (Route.INSTANT, Route.STANDARD)
+                        and p.state == "FLIGHT"
+                        and (self.has_event("reconcile") or (self.has_event("audit") and self.level >= 7))
+                        and random.Random(f"{self.seed}:{p.id}:reconcile").random() < .45
+                    )
                 if f.unknown:
                     rec = self._ensure_record(p)
                     if len(self.queue) >= self.queue_limit:
@@ -1192,7 +1319,10 @@ class Game:
                         self.finish(p, f.lane)
                     else:
                         p.state = "MISMATCH"
-                        p.outcome_settled = random.Random(f"{self.seed}:{p.id}:reconcile_outcome").random() < .6
+                        if forced and forced.get("reconcile_settled") is not None:
+                            p.outcome_settled = bool(forced["reconcile_settled"])
+                        else:
+                            p.outcome_settled = random.Random(f"{self.seed}:{p.id}:reconcile_outcome").random() < .6
                         p.has_outcome_data = True
                         p.deadline = max(p.deadline, self.tick + 45)
                         rec = self._ensure_record(p)
@@ -1306,7 +1436,7 @@ class Game:
         if self.over:
             # At shift end, unresolved items are explicitly reported but are not errors.
             return
-        if self.tick >= self.next_arrival:
+        if not self._suppress_random_arrivals and self.tick >= self.next_arrival:
             self.spawn()
             factor = .89 ** (self.level-1)
             if self.has_event("surge"): factor *= .64
@@ -1431,15 +1561,18 @@ class Game:
             "actionable_tip": self.actionable_tip(),
         }
 
-    def auto_action(self):
+    def auto_action(self, reserved_ids=None):
         """A conservative tutorial/demo player: never bypass the routing rules."""
         if self.down_lane and self._lane_down_active(self.down_lane) and self.failover_until <= self.tick:
             if not self.failover():
                 self.trip_breaker()
         if self.liquidity < 25 and self.budget >= self.liquidity_rebalance_cost:
             self.rebalance_liquidity()
+        reserved = reserved_ids or ()
         # Prefer earliest deadline, not necessarily queue order.
         for p in sorted(self.queue, key=lambda x:x.deadline):
+            if p.id in reserved:
+                continue
             self.selection = self.queue.index(p)
             if p.state in ("UNKNOWN", "MISMATCH"): return self.check()
             if p.state == "RETRY" and self.available(p.route_used): return self.retry()
