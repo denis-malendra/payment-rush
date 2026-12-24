@@ -2413,6 +2413,7 @@ details.status-card[open] > summary.status-card-label {
   overflow: auto;
   -webkit-overflow-scrolling: touch;
   padding: var(--sp-3);
+  height: clamp(320px, calc(100dvh - 210px), 860px);
   min-height: 240px;
 }
 
@@ -2425,7 +2426,7 @@ pre {
 #output {
   color: var(--text);
   min-width: max-content;
-  min-height: 18em;
+  font: 500 clamp(11px, 1.05vw, 12.5px)/1.25 var(--mono);
 }
 
 .actions {
