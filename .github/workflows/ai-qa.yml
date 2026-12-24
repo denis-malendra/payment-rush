@@ -1,0 +1,22 @@
+name: AI QA
+run-name: AI QA PR ${{ inputs.pr || github.event.pull_request.number }}
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: AI pull request number
+        required: true
+        type: number
+permissions: {}
+jobs:
+  signal:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       startsWith(github.head_ref, 'codex/ai-issue-'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - run: echo "Default branch controller will verify the PR independently."
