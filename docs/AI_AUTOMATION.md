@@ -62,6 +62,27 @@ Optional Priority sorts ascending by numeric value or P0, P1, P2 etc.
 Critical and Urgent rank 0, High 1, Medium 2 and Low 3. Unknowns come
 last in the normal range. Lower issue numbers win ties.
 
+## Selection and skipped tickets
+
+On a live selection run, AI Developer checks open Ready for AI issues before
+claiming one. It looks for a same-repository PR that referenced the issue
+before merging into the development base. Put a closing instruction such as
+`Closes #36`, `Fixes #36` or `Resolves #36` on its own line in the PR body.
+The controller verifies merge metadata and ignores merges predating a reopen.
+It comments “Already implemented in” with the PR link and moves the project
+item to Done without closing the GitHub issue or requesting model work for it.
+This checks PR history only. Unlinked implementations need manual review.
+
+An open PR reference takes precedence over completion. Open PRs, existing
+claim branches and requests mentioning `.github/workflows/`, `.github/codex/`
+or `AGENTS.md` receive a skip explanation. Apply the optional `manual-only`
+label for other work requiring a maintainer. A skipped ticket stays Ready
+until the blocker is removed or a maintainer moves it. The next eligible
+ticket can still run. Lower-ranked eligible tickets receive a waiting note.
+Repeated identical reasons are suppressed. Preview logs decisions through
+the first eligible issue without writing comments, claims or project changes.
+If GitHub never starts a run, the controller cannot post an explanation.
+
 ## Check scheduled runs
 
 AI Developer requests two runs per hour at :07 and :37 UTC (`7,37 * * * *`)

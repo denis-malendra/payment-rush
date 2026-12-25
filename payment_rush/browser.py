@@ -67,7 +67,9 @@ class BrowserSession:
         self.new = []
         self.save_status = ""
         self.persistence_enabled = False
+        self.storage_status = None
         self.profile_revision = 0
+        self._theme_changed = False
         self.run_id = 0
         self.opened_id = None
         self.detail_scroll = ui.DetailScrollState()
@@ -100,6 +102,15 @@ class BrowserSession:
         """Inform session whether browser localStorage saving is enabled."""
         self.persistence_enabled = bool(enabled)
 
+    def set_storage_status(self, status):
+        """Display the storage outcome reported by the browser."""
+        self.storage_status = status
+
+    def _result_save_status(self):
+        if self.storage_status and self.g.mode != "sandbox" and not self.last_abandoned:
+            return self.storage_status
+        return self.save_status
+
     def set_ascii_viewport(self, cols, rows):
         """Presentation-only ASCII viewport size (integer columns and rows). Never alters simulation."""
         try:
@@ -115,7 +126,7 @@ class BrowserSession:
         """Return validated JSON string of the current profile and run history."""
         return json.dumps(validate_profile(self.profile))
 
-    def import_profile(self, raw_json):
+    def import_profile(self, raw_json, merge_session=False):
         """Load and sanitize profile/history JSON persisted in the user's browser."""
         try:
             data = decode_profile(raw_json) if isinstance(raw_json, str) else raw_json
@@ -123,7 +134,27 @@ class BrowserSession:
             return False
         if not isinstance(data, dict):
             return False
-        self.profile = validate_profile(data)
+        saved = validate_profile(data)
+        if merge_session:
+            current = self.profile
+            for key, score in current["best"].items():
+                saved["best"][key] = max(score, saved["best"].get(key, 0))
+            for key in ("career_completed", "achievements"):
+                saved[key] = list(set(saved[key]) | set(current[key]))
+            saved["career_unlocked"] = max(saved["career_unlocked"], current["career_unlocked"])
+            for key, value in current["stats"].items():
+                if key == "best_incidents_won":
+                    saved["stats"][key] = max(saved["stats"][key], value)
+                else:
+                    saved["stats"][key] += value
+            saved["history"] = current["history"] + saved["history"]
+            for key in ("tutorial_v1_seen", "operations_practice_seen"):
+                if current.get(key):
+                    saved[key] = True
+            if self._theme_changed:
+                saved["theme"] = current["theme"]
+            saved = validate_profile(saved)
+        self.profile = saved
         self.theme = self.profile["theme"]
         self.stage = max(1, min(min(8, self.profile["career_unlocked"]), self.stage))
         return True
@@ -131,6 +162,7 @@ class BrowserSession:
     def clear_profile(self):
         """Clear saved profile, personal bests, career progress and run history."""
         self.profile = fresh()
+        self._theme_changed = False
         self.theme = self.profile["theme"]
         self.stage = 1
         self.ops_practice_seen_session = False
@@ -557,6 +589,7 @@ class BrowserSession:
             elif key == "t":
                 self.theme = ui.THEMES[(ui.THEMES.index(self.theme)+1) % len(ui.THEMES)]
                 self.profile["theme"] = self.theme
+                self._theme_changed = True
                 self.profile_revision += 1
             elif key == "g":
                 self.start_tutorial()
@@ -1189,7 +1222,7 @@ class BrowserSession:
                 "abandoned": self.last_abandoned,
                 "personal_best": self.last_personal_best,
                 "is_new_best": self.last_is_new_best,
-                "save_status": self.save_status,
+                "save_status": self._result_save_status(),
                 "table_rows": table_rows,
                 "report": g.shift_report(),
                 "new_achievements": [
@@ -1402,7 +1435,7 @@ class BrowserSession:
             actions = [(str(i+1), name, False) for i,(name,_,_) in enumerate(UPGRADES)]
             actions.append(("enter","Return to shift",False))
         elif state == "results":
-            lines = ui.results(g, self.new, self.save_status, theme, True)
+            lines = ui.results(g, self.new, self._result_save_status(), theme, True)
             lines = [line.replace("[Q] Exit", "[Q] Main menu") for line in lines]
             actions = [("r","Replay seed",False),("enter","Main menu",False)]
         else:
@@ -1456,6 +1489,8 @@ class BrowserSession:
                 actions = [("enter","Main menu",False)]
         scope = "THIS BROWSER" if self.persistence_enabled else "SESSION ONLY"
         profile_label = "LOCAL BROWSER" if self.persistence_enabled else "BROWSER SESSION"
+        if self.storage_status:
+            scope = profile_label = "SEE SAVE STATUS"
         lines = [line.replace("LOCAL PROFILE", profile_label).replace("LOCAL ONLY", scope) for line in lines]
         return json.dumps({
             "schema_version": SCHEMA_VERSION,

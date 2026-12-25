@@ -19,6 +19,11 @@ const loadingTextEl = byId("loading-text");
 const loadingDetailEl = byId("loading-detail");
 const loadingErrorActions = byId("loading-error-actions");
 const saveToggleBtn = byId("save-toggle");
+const saveRetryBtn = document.createElement("button");
+saveRetryBtn.type = "button";
+saveRetryBtn.textContent = "Retry storage";
+saveRetryBtn.hidden = true;
+saveToggleBtn.after(saveRetryBtn);
 const clearHistoryBtn = byId("clear-history-btn");
 const soundToggleBtn = byId("sound-toggle");
 const musicToggleBtn = byId("music-toggle");
@@ -31,22 +36,12 @@ const STORAGE_PROFILE_KEY = "payment_rush.profile.v1";
 const STORAGE_PREF_KEY = "payment_rush.save_enabled.v1";
 
 const browserStorage = {
-  available() {
-    try {
-      const k = "__pr_test__";
-      window.localStorage.setItem(k, "1");
-      window.localStorage.removeItem(k);
-      return true;
-    } catch {
-      return false;
-    }
-  },
   isSaveEnabled() {
     try {
       const val = window.localStorage.getItem(STORAGE_PREF_KEY);
       return val === null ? true : val === "1";
     } catch {
-      return false;
+      return null;
     }
   },
   setSaveEnabled(enabled) {
@@ -61,7 +56,7 @@ const browserStorage = {
     try {
       return window.localStorage.getItem(STORAGE_PROFILE_KEY);
     } catch {
-      return null;
+      return undefined;
     }
   },
   saveProfile(jsonStr) {
@@ -139,9 +134,16 @@ let incidentExpanded = false;
 let lastEventFeedback = { text: "Select a payment; press 1–4 to send it.", kind: "info" };
 let seenEventKeys = new Set();
 
-let storageReady = false;
-let saveEnabled = false;
-let lastSavedRevision = -1;
+let saveEnabled = null;
+let pendingSavePreference = false;
+let profileLoaded = false;
+let lastSavedRevision = null;
+let hasSavedProfile = false;
+let storageFailure = "";
+let storageRetryIndex = 0;
+let storageRetryAt = 0;
+const STORAGE_RETRY_DELAYS = [1000, 3000];
+let clearFailed = false;
 let clearConfirmTimer = null;
 
 let userNetworkPref = null; // null = auto by viewport height/width
@@ -2348,8 +2350,7 @@ function renderResultsView(v) {
 
 function renderAchievementsView(v) {
   showView("achievements");
-  const scope = v.persistence_enabled ? "Saved locally in this browser" : "Saving paused (session only)";
-  byId("ach-stats").textContent = `Finished runs: ${v.runs} · Correct routes: ${v.correct} · ${scope}`;
+  byId("ach-stats").textContent = `Finished runs: ${v.runs} · Correct routes: ${v.correct} · ${storageStatus()}`;
   const grid = byId("ach-grid");
   grid.replaceChildren();
   v.items.forEach(item => {
@@ -2397,32 +2398,91 @@ function renderAchievementsView(v) {
   }
 }
 
+function storageStatus() {
+  if (storageFailure) return storageFailure;
+  if (saveEnabled === false) return "Saving paused (session only)";
+  if (hasSavedProfile) return "Saved locally in this browser";
+  return "No saved progress yet";
+}
+
+function storageNotice() {
+  return storageStatus() + (clearFailed ? " · Could not clear saved data. Try again from Records." : "");
+}
+
 function updateSaveUi() {
-  if (!storageReady) {
-    saveToggleBtn.disabled = true;
-    saveToggleBtn.setAttribute("aria-pressed", "false");
-    saveToggleBtn.textContent = "Session Only";
-    if (session) statusEl.textContent = "Online · Payment Rush 2.4 · Session only";
-    return;
-  }
-  saveToggleBtn.disabled = false;
-  saveToggleBtn.setAttribute("aria-pressed", String(saveEnabled));
-  saveToggleBtn.textContent = saveEnabled ? "Save On" : "Save Paused";
-  if (session) {
-    statusEl.textContent = saveEnabled
-      ? "Online · Payment Rush 2.4 · Saved in this browser"
-      : "Online · Payment Rush 2.4 · Saving paused (session only)";
+  const label = saveEnabled === null ? "Session Only"
+    : saveEnabled === false ? "Save Paused"
+    : storageFailure ? "Save Pending" : "Save On";
+  const status = `Online · Payment Rush 2.4 · ${storageNotice()}`;
+  if (saveToggleBtn.textContent !== label) saveToggleBtn.textContent = label;
+  saveToggleBtn.disabled = saveEnabled === null || session.state === "demo";
+  saveToggleBtn.setAttribute("aria-pressed", String(saveEnabled === true));
+  if (!storageFailure && document.activeElement === saveRetryBtn) saveToggleBtn.focus();
+  saveRetryBtn.hidden = !storageFailure;
+  saveRetryBtn.disabled = session.state === "demo";
+  if (statusEl.textContent !== status) {
+    statusEl.textContent = status;
+    session.set_storage_status(storageStatus());
   }
 }
 
-function syncBrowserPersistence(frame) {
-  if (!session || !storageReady || !saveEnabled) return;
-  if (frame && frame.state === "demo") return;
-  if (typeof frame.profile_revision === "number" && frame.profile_revision !== lastSavedRevision) {
-    if (browserStorage.saveProfile(session.export_profile())) {
-      lastSavedRevision = frame.profile_revision;
+function recordStorageFailure(message, now) {
+  storageFailure = message;
+  const delay = STORAGE_RETRY_DELAYS[storageRetryIndex++];
+  storageRetryAt = delay === undefined ? Infinity : now + delay;
+}
+
+function syncBrowserPersistence(now) {
+  // Use the existing snapshot loop without writing on every frame after a failure.
+  if (session.state === "demo" || now < storageRetryAt) return;
+  if (saveEnabled === null) {
+    saveEnabled = browserStorage.isSaveEnabled();
+    if (saveEnabled === null) {
+      recordStorageFailure("Could not read save settings. Progress is in this tab.", now);
+      return;
     }
+    session.set_persistence(saveEnabled);
   }
+  if (pendingSavePreference) {
+    if (!browserStorage.setSaveEnabled(saveEnabled)) {
+      const message = saveEnabled ? "Could not enable saving. Changes are unsaved."
+        : "Saving paused for this tab. Pause could not be saved.";
+      recordStorageFailure(message, now);
+      return;
+    }
+    pendingSavePreference = false;
+  }
+  if (!profileLoaded) {
+    const saved = browserStorage.loadProfile();
+    if (saved === undefined) {
+      const message = saveEnabled ? "Could not read saved data. Progress is in this tab."
+        : "Saving paused. Could not read saved data.";
+      recordStorageFailure(message, now);
+      return;
+    }
+    const hasSessionProgress = session.profile_revision !== 0;
+    hasSavedProfile = saved !== null && session.import_profile(saved, hasSessionProgress);
+    profileLoaded = true;
+    if (!hasSessionProgress && lastSavedRevision === null) lastSavedRevision = session.profile_revision;
+  }
+  const revision = session.profile_revision;
+  if (saveEnabled && revision !== lastSavedRevision) {
+    if (!browserStorage.saveProfile(session.export_profile())) {
+      recordStorageFailure("Changes are unsaved. Retry storage to save progress.", now);
+      return;
+    }
+    lastSavedRevision = revision;
+    hasSavedProfile = true;
+  }
+  storageFailure = "";
+  storageRetryIndex = 0;
+  storageRetryAt = 0;
+}
+
+function retryBrowserPersistence() {
+  storageRetryAt = 0;
+  storageRetryIndex = 0;
+  renderSnapshot();
 }
 
 function formatUtcTimestamp(ts) {
@@ -2432,14 +2492,13 @@ function formatUtcTimestamp(ts) {
 
 function renderRecordsView(v) {
   showView("records");
-  const modeNote = v.persistence_enabled ? "Saved locally in this browser" : "Saving paused (session only)";
-  byId("rec-career").textContent = `Career cleared: ${v.career_completed}/8 · Missions unlocked: ${v.career_unlocked} · ${modeNote}`;
+  byId("rec-career").textContent = `Career cleared: ${v.career_completed}/8 · Missions unlocked: ${v.career_unlocked} · ${storageNotice()}`;
 
   const tbody = byId("rec-table-body");
   tbody.replaceChildren();
   if (!v.rows.length) {
     const tr = document.createElement("tr");
-    tr.innerHTML = `<td>No records yet. Complete a shift to save your best score.</td><td class="num">-</td>`;
+    tr.innerHTML = `<td>No records yet. Complete a shift to record your best score.</td><td class="num">-</td>`;
     tbody.append(tr);
   } else {
     v.rows.forEach(r => {
@@ -2588,10 +2647,13 @@ function trackGameStarted(frame) {
 
 function renderSnapshot() {
   if (!session) return;
+  const now = performance.now();
+  syncBrowserPersistence(now);
+  updateSaveUi();
   const prevState = latestFrame ? latestFrame.state : null;
   const frame = JSON.parse(session.frame());
   latestFrame = frame;
-  lastSyncAt = performance.now();
+  lastSyncAt = now;
 
   if (frame.run_id !== currentRunId) {
     currentRunId = frame.run_id;
@@ -2636,7 +2698,6 @@ function renderSnapshot() {
 
   applyTheme(frame.theme);
   handleEngineEvents(frame.run_id, frame.events);
-  syncBrowserPersistence(frame);
 
   if (asciiMode) {
     renderAscii(frame);
@@ -2952,15 +3013,15 @@ async function openOnline() {
       "from payment_rush.browser import BrowserSession\n" +
       "BrowserSession()"
     );
-    storageReady = browserStorage.available();
-    saveEnabled = storageReady && browserStorage.isSaveEnabled();
-    session.set_persistence(saveEnabled);
-    if (storageReady) {
-      const saved = browserStorage.loadProfile();
-      if (saved) session.import_profile(saved);
-    }
-    lastSavedRevision = session.profile_revision;
-    updateSaveUi();
+    saveEnabled = null;
+    pendingSavePreference = false;
+    profileLoaded = false;
+    lastSavedRevision = null;
+    hasSavedProfile = false;
+    storageFailure = "";
+    storageRetryIndex = 0;
+    storageRetryAt = 0;
+    clearFailed = false;
     if (requestedPanel === "online") {
       resume();
       (asciiMode ? screenEl : consoleEl).focus();
@@ -3054,20 +3115,15 @@ if (document.fonts && document.fonts.ready) {
 }
 
 saveToggleBtn.addEventListener("click", () => {
-  if (!storageReady || !session) return;
+  if (!session || saveEnabled === null || session.state === "demo") return;
   saveEnabled = !saveEnabled;
-  browserStorage.setSaveEnabled(saveEnabled);
+  pendingSavePreference = true;
   session.set_persistence(saveEnabled);
-  if (saveEnabled) {
-    browserStorage.saveProfile(session.export_profile());
-    lastSavedRevision = session.profile_revision;
-    showToast("Browser Saving Enabled", "Scores, career progress and run history will persist locally in this browser.", "good");
-  } else {
-    showToast("Browser Saving Paused", "New changes stay in memory for this tab until you resume saving.", "warn");
-  }
-  updateSaveUi();
-  renderSnapshot();
+  if (saveEnabled) lastSavedRevision = -1;
+  retryBrowserPersistence();
 });
+
+saveRetryBtn.addEventListener("click", retryBrowserPersistence);
 
 clearHistoryBtn.addEventListener("click", () => {
   if (!session) return;
@@ -3086,10 +3142,18 @@ clearHistoryBtn.addEventListener("click", () => {
   }
   clearHistoryBtn.dataset.confirm = "0";
   clearHistoryBtn.textContent = "Clear saved data";
-  if (storageReady) browserStorage.clearProfile();
+  if (!browserStorage.clearProfile()) {
+    clearFailed = true;
+    renderSnapshot();
+    showToast("Could Not Clear Saved Data", "Try clearing again when browser storage is available.", "warn");
+    return;
+  }
   session.clear_profile();
+  clearFailed = false;
+  profileLoaded = true;
+  hasSavedProfile = false;
   lastSavedRevision = session.profile_revision;
-  renderSnapshot();
+  retryBrowserPersistence();
   showToast("Saved Data Cleared", "Local browser records, career progress and run history were reset.", "warn");
 });
 

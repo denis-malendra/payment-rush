@@ -107,15 +107,95 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(list(ai.candidates(self.items, prs)), [6, 5])
 
     @patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch", DRY="true")
-    @patch.object(ai, "api", return_value=[])
+    @patch.object(ai, "api")
     @patch.object(ai, "ref", side_effect=["claimed", None])
-    @patch.object(ai, "linked", return_value=False)
-    def test_preview_skips_claim_no_writes(self, linked, ref, api):
+    @patch.object(ai, "comment")
+    def test_preview_skips_claim_no_writes(self, comment, ref, api):
+        api.side_effect = [[], [], [], {"state": "open", "title": "Play", "body": ""}]
         b = Mock(items=self.items)
         ai.plan(b, {})
-        linked.assert_called_once_with(2)
-        api.assert_called_once_with("pulls?state=open&per_page=100&page=1")
+        self.assertEqual(api.call_args.args, ("issues/2",))
+        self.assertTrue(all(len(c.args) == 1 for c in api.call_args_list))
         b.move.assert_not_called()
+        comment.assert_not_called()
+
+    @staticmethod
+    def evidence():
+        return {
+            "event": "cross-referenced",
+            "created_at": "2026-01-01",
+            "source": {"issue": {
+                "number": 45, "state": "closed", "body": "Closes #1\r\n\r\nChanges",
+                "repository_url": "https://api.github.com/repos/org/repo",
+                "pull_request": {"merged_at": "2026-01-02"},
+            }},
+        }
+
+    @patch.object(ai, "repo", "org/repo")
+    @patch.object(ai, "api")
+    def test_only_confirmed_development_merge(self, api):
+        event = self.evidence()
+        source = event["source"]["issue"]
+        api.return_value = {"base": {"ref": ai.base}, "merged_at": "2026-01-02"}
+        self.assertEqual(ai.implementation(1, [event]), 45)
+        for obj, change in [
+            (source, {"body": "See #1"}),
+            (source, {"body": "Fixes #10"}),
+            (source, {"repository_url": "https://api.github.com/repos/other/repo"}),
+            (source["pull_request"], {"merged_at": None}),
+            (event, {"created_at": "2026-01-03"}),
+            (api.return_value, {"base": {"ref": "release"}}),
+            (api.return_value, {"merged_at": None}),
+        ]:
+            with self.subTest(change=change), patch.dict(obj, change):
+                self.assertIsNone(ai.implementation(1, [event]))
+        reopened = {"event": "reopened", "created_at": "2026-01-03"}
+        self.assertIsNone(ai.implementation(1, [event, reopened]))
+
+    @patch.object(ai, "repo", "org/repo")
+    @patch.object(ai, "latest", return_value="")
+    @patch.object(ai, "comment")
+    @patch.object(ai, "api")
+    def test_completion_and_preview(self, api, comment, latest):
+        b = Mock(items={1: self.items[1]})
+        for live in (False, True):
+            api.side_effect = [[], [self.evidence()], {
+                "merged_at": "2026-01-02", "base": {"ref": ai.base}
+            }]
+            self.assertIsNone(ai.select_ready(b, live))
+            if not live:
+                comment.assert_not_called()
+                b.move.assert_not_called()
+        b.move.assert_called_once_with(1, ai.done)
+        comment.assert_called_once_with(
+            1, "AI selection — Already implemented in https://github.com/org/repo/pull/45"
+        )
+
+    @patch.object(ai, "latest", return_value="")
+    @patch.object(ai, "comment")
+    @patch.object(ai, "ref", side_effect=["claimed", None, None, None])
+    @patch.object(ai, "api")
+    def test_skip_reasons_and_one_selection(self, api, ref, comment, latest):
+        pr = {"number": 7, "head": {"ref": "feature"}, "title": "Fix #1", "body": ""}
+        event = self.evidence()
+        event["source"]["issue"]["state"] = "open"
+        issue = {"title": "Play", "state": "open", "body": ""}
+        api.side_effect = [
+            [pr], [event], [], [], dict(issue, body=".github/codex/pipeline.py"),
+            [], issue, [], issue,
+        ]
+        b = Mock(items=self.items)
+        self.assertEqual(ai.select_ready(b, True), 5)
+        notes = dict(c.args for c in comment.call_args_list)
+        for n, reason in [(1, "PR #7"), (2, "timeline"), (3, "claim branch"),
+                          (4, "protected"), (6, "Waiting")]:
+            self.assertIn(reason, notes[n])
+        self.assertNotIn(5, notes)
+        b.move.assert_not_called()
+        latest.return_value = notes[6] + "\n\n[Run evidence](url)"
+        comment.reset_mock()
+        ai.selection_note(6, notes[6].split(" — ")[1], True)
+        comment.assert_not_called()
 
     @patch.dict(os.environ, OWNER="example", NUMBER="4")
     def test_cursor(self):
