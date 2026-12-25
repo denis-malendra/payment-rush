@@ -204,17 +204,120 @@ def branch(n):
     return f"codex/ai-issue-{n}"
 
 
-def candidates(items, prs):
+def open_reference(n, prs):
+    for p in prs:
+        if p["head"]["ref"] == branch(n) or re.search(
+            rf"(?:#|/issues/){n}\b", p["title"] + " " + (p["body"] or "")
+        ):
+            return p
+
+
+def ready_items(items):
     for n, row in sorted(items.items(), key=rank):
-        if not row["open"] or row["state"] != ready:
-            continue
-        if any(
-            p["head"]["ref"] == branch(n)
-            or re.search(rf"(?:#|/issues/){n}\b", p["title"] + " " + (p["body"] or ""))
-            for p in prs
+        if row["open"] and row["state"] == ready:
+            yield n
+
+
+def candidates(items, prs):
+    for n in ready_items(items):
+        if not open_reference(n, prs):
+            yield n
+
+
+def implementation(n, events):
+    """Require a local closing reference recorded before the PR merged."""
+    reopened = max(
+        (e["created_at"] for e in events if e["event"] == "reopened"),
+        default="",
+    )
+    for event in reversed(events):
+        source = (event.get("source") or {}).get("issue") or {}
+        pull = source.get("pull_request") or {}
+        merged = pull.get("merged_at")
+        if (
+            not merged
+            or merged <= reopened
+            or event["created_at"] > merged
+            or source["repository_url"] != f"https://api.github.com/repos/{repo}"
         ):
             continue
-        yield n
+        closing = rf"(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?) +#{n}[.]?"
+        if not any(
+            re.fullmatch(closing, line.strip(), re.I)
+            for line in (source.get("body") or "").splitlines()
+        ):
+            continue
+        number = int(source["number"])
+        pr = api(f"pulls/{number}")
+        if pr["merged_at"] == merged and pr["base"]["ref"] == base:
+            return number
+
+
+def selection_note(n, reason, live):
+    print(f"#{n}: {reason}")
+    if not live:
+        return
+    text = "AI selection — " + reason
+    if latest(n, "selection").split("\n\n", 1)[0] != text:
+        comment(n, text)
+
+
+def select_ready(b, live):
+    queue = list(ready_items(b.items))
+    if not queue:
+        return
+    prs = list(pages("pulls?state=open"))
+    selected = None
+    for n in queue:
+        pr = open_reference(n, prs)
+        if pr:
+            selection_note(
+                n, f"Skipped because open PR #{pr['number']} references this issue.", live
+            )
+            continue
+        events = list(pages(f"issues/{n}/timeline"))
+        if has_open_link(events):
+            selection_note(n, "Skipped because the timeline links to an open PR.", live)
+            continue
+        number = implementation(n, events)
+        if number:
+            url = f"https://github.com/{repo}/pull/{number}"
+            selection_note(n, f"Already implemented in {url}", live)
+            if live:
+                b.move(n, done)
+            continue
+        if ref(branch(n)):
+            selection_note(
+                n,
+                f"Skipped because the claim branch `{branch(n)}` exists. "
+                "Check for an unfinished run.",
+                live,
+            )
+            continue
+        issue = api(f"issues/{n}")
+        if issue["state"] != "open" or "pull_request" in issue:
+            continue
+        labels = {label["name"] for label in issue.get("labels", [])}
+        if "manual-only" in labels or re.search(
+            r"\.github/(?:codex|workflows)/|\bAGENTS\.md\b",
+            issue["title"] + "\n" + (issue["body"] or ""), re.I,
+        ):
+            reason = (
+                "the manual-only label requires a maintainer"
+                if "manual-only" in labels
+                else "the request mentions protected automation files"
+            )
+            selection_note(n, f"Skipped because {reason}. Review manually.", live)
+            continue
+        if selected is None:
+            selected = n
+            if not live:
+                break
+        else:
+            selection_note(
+                n, "Waiting because another ticket ranked first. Each run takes one ticket.", live
+            )
+    return selected
 
 
 def ref(name):
@@ -302,15 +405,7 @@ def plan(b, event):
             b.move(n, blocked)
             return
     else:
-        prs = list(pages("pulls?state=open"))
-        n = next(
-            (
-                i
-                for i in candidates(b.items, prs)
-                if not ref(branch(i)) and not linked(i)
-            ),
-            None,
-        )
+        n = select_ready(b, env.get("DRY") == "false")
         print("Selected", n)
         if not n or env.get("DRY") != "false":
             return
@@ -339,7 +434,11 @@ def plan(b, event):
 
 
 def linked(n):
-    for e in pages(f"issues/{n}/timeline"):
+    return has_open_link(pages(f"issues/{n}/timeline"))
+
+
+def has_open_link(events):
+    for e in events:
         obj = (e.get("source") or {}).get("issue", {})
         if obj.get("pull_request") and obj.get("state") == "open":
             return True
