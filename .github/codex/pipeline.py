@@ -502,7 +502,14 @@ def patch():
 
 def publish(b, n, pr, sha):
     if env["TESTS"] != "success" or env["MODEL"] != "success":
-        raise RuntimeError("Development or checks failed")
+        # A failed prerequisite is already red. Report it without publishing.
+        b.move(n, blocked)
+        comment(
+            pr or n,
+            f"Publication blocked for {sha}. Model={env['MODEL']}, tests={env['TESTS']}. "
+            "No patch published. Inspect the failed job before retrying.",
+        )
+        return
     entries = patch()
     if not pr and not any(e["path"].startswith("tests/") for e in entries):
         raise ValueError("Missing regression test")

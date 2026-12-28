@@ -313,6 +313,7 @@ class Review(unittest.TestCase):
     @patch.object(ai, "comment")
     @patch.object(ai, "ci")
     @patch.object(ai, "merge_development")
+    @patch.dict(ai.env, AUTO="false", MAXIMUM="2")
     def test_only_confirmed_merge_completes_review(self, merge, ci, *_):
         b = Mock(items={1: {"state": ai.review}})
         for verdict, checks in [("findings", "success"), ("pass", "pending"), ("pass", "failed")]:
@@ -324,6 +325,30 @@ class Review(unittest.TestCase):
             merge.return_value = merged
             ai.decide(b, 1, 2, "abc", "pass", "evidence")
             b.move.assert_called_with(1, state)
+
+    @patch.dict(ai.env, AUTO="true", MAXIMUM="2")
+    @patch.object(ai, "current", return_value=True)
+    @patch.object(ai, "attempts", return_value=0)
+    @patch.object(ai, "comment")
+    @patch.object(ai, "api")
+    def test_automatic_rework_dispatch(self, api, *_):
+        board = Mock(items={1: {"state": ai.review}})
+        ai.decide(board, 1, 2, "abc", "findings", "evidence")
+        board.move.assert_called_once_with(1, ai.rework)
+        api.assert_called_once_with(
+            "dispatches",
+            {"event_type": "ai-rework", "client_payload": {"pr": 2, "sha": "abc"}},
+        )
+
+    @patch.dict(ai.env, MODEL="success", TESTS="failure")
+    @patch.object(ai, "patch")
+    @patch.object(ai, "comment")
+    def test_failed_checks_block_publication(self, comment, read_patch):
+        board = Mock()
+        ai.publish(board, 14, 0, "abc")
+        read_patch.assert_not_called()
+        board.move.assert_called_once_with(14, ai.blocked)
+        self.assertIn("tests=failure", comment.call_args.args[1])
 
     def test_gate(self):
         for verdict, ci, auto, count, want in [
