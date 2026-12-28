@@ -152,6 +152,14 @@ let overlayOpener = null;
 let lastDetailOpenedId = null;
 let lastOpenedOriginId = null;
 let savedQueueScrollTop = 0;
+let savedQueueOffset = null;
+
+function alignTouchDetails() {
+  const column = document.querySelector(".console:not(.demo-watching) .detail-open .ops-main-col");
+  if (column && window.matchMedia("(max-width: 999px) and (min-height: 360px)").matches) {
+    column.scrollIntoView({ block: "start", behavior: "instant" });
+  }
+}
 let lastDetailStateAnnounced = "";
 let lastDetailEventsSig = "";
 let lastAuditPaymentsSig = "";
@@ -1175,7 +1183,19 @@ function renderPaymentDetailPanel(v) {
       if (focusTarget && document.contains(focusTarget) && !focusTarget.closest("[hidden]")) {
         window.setTimeout(() => {
           if (document.contains(focusTarget) && !focusTarget.closest("[hidden]")) {
-            focusTarget.focus();
+            if (lastDetailOpenedId !== null) return;
+            if (savedQueueOffset !== null && window.innerWidth < 1000 && originEntry && queueCard) {
+              window.scrollBy({top: queueCard.getBoundingClientRect().top - savedQueueOffset, behavior: "instant"});
+              focusTarget.focus({preventScroll: true});
+              queueCard.scrollTop = savedQueueScrollTop;
+              const box = focusTarget.getBoundingClientRect();
+              const bounds = queueCard.getBoundingClientRect();
+              if (box.bottom <= Math.max(0, bounds.top) || box.top >= Math.min(innerHeight, bounds.bottom)) {
+                focusTarget.scrollIntoView({block: "center"});
+              }
+            } else {
+              focusTarget.focus();
+            }
           }
         }, 0);
       }
@@ -1185,6 +1205,9 @@ function renderPaymentDetailPanel(v) {
 
   if (lastDetailOpenedId === null && queueCard) {
     savedQueueScrollTop = queueCard.scrollTop;
+    savedQueueOffset = window.innerWidth < 1000 ? queueCard.getBoundingClientRect().top : null;
+    byId("action-dock").scrollTop = 0;
+    requestAnimationFrame(alignTouchDetails);
   }
   if (lastDetailOpenedId !== detail.id) {
     lastOpenedOriginId = detail.id;
@@ -1731,8 +1754,16 @@ function renderGameView(v, isDemo = false) {
       el.append(refSpan, srcSpan, amtSpan, flagsSpan, stateWrap, slaSpan);
 
       // Clicking or tapping a row selects and opens that ID in one action (never routes; disabled in Demo)
-      el.addEventListener("click", () => {
+      // Tap focus can move the queue before the synthesized click arrives.
+      let touchScroll = null;
+      el.addEventListener("pointerdown", e => {
+        touchScroll = e.pointerType === "touch" ? byId("queue-card").scrollTop : null;
+      });
+      el.addEventListener("pointercancel", () => { touchScroll = null; });
+      el.addEventListener("click", e => {
         if (latestFrame && latestFrame.state === "demo") return;
+        if (e.detail && touchScroll !== null) byId("queue-card").scrollTop = touchScroll;
+        touchScroll = null;
         openPaymentById(tx.id);
       });
       el.addEventListener("keydown", e => {
@@ -1829,7 +1860,7 @@ function renderGameView(v, isDemo = false) {
     selSummaryBox.classList.remove("empty");
     if (isOps) {
       selMain.textContent = `Selected ${selectedTx.display_id} · ${selectedTx.source} · ${formatCredits(selectedTx.cents)} CR · ${dlTxt}`;
-      selHintEl.textContent = "Press Enter or click row to inspect";
+      selHintEl.textContent = "Tap a row or press Enter to inspect";
       cardSelBody.textContent = `${selectedTx.display_id} · ${selectedTx.source} · ${formatCredits(selectedTx.cents)} CR · ${dlTxt}`;
       cardSelMeta.textContent = "Open payment with Enter to inspect evidence before routing.";
     } else {
@@ -3089,6 +3120,7 @@ byId("btn-more-close").addEventListener("click", () => closeMoreDrawer(true));
 
 window.addEventListener("resize", () => {
   applyNetworkCollapseState();
+  if (lastDetailOpenedId !== null) requestAnimationFrame(() => requestAnimationFrame(alignTouchDetails));
   if (window.innerWidth >= 768 && moreDrawerOpen) {
     closeMoreDrawer(false);
   }

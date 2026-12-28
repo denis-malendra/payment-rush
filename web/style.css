@@ -3180,3 +3180,63 @@ pre {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* The investigation and its controls share one viewport. Only evidence
+   scrolls inside the panel. Keep document scrolling available for the HUD. */
+@media (max-width: 999px) and (min-height: 360px) {
+  .console:not(.demo-watching) .ops-workspace.detail-open .ops-main-col {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+    height: calc(100dvh - 8px);
+    min-height: 485px;
+    align-items: stretch;
+    padding-bottom: 0;
+    gap: 6px;
+  }
+  .ops-workspace.detail-open #payment-detail-panel:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    min-width: 0;
+    overflow: auto;
+  }
+  .ops-workspace.detail-open #detail-scroll-body {
+    flex: 1 1 auto;
+    min-height: 64px;
+    max-height: none;
+    overflow-y: auto;
+  }
+  .ops-workspace.detail-open .detail-pinned-head { flex: none; }
+  .ops-workspace.detail-open #action-dock {
+    position: static;
+    min-width: 0;
+    max-height: 55dvh;
+    overflow-y: auto;
+    box-shadow: none;
+  }
+  #action-dock > * { flex-shrink: 0; }
+  #action-dock button, #queue-list .queue-item {
+    min-height: 44px;
+    min-width: 44px;
+    touch-action: manipulation;
+  }
+  #detail-action-id { overflow-wrap: anywhere; }
+  #action-dock kbd, #detail-back-btn kbd { display: none; }
+  .ops-workspace:not(.detail-open) #queue-card {
+    max-height: 46dvh;
+    overflow-anchor: none;
+    overflow-y: auto;
+  }
+}
+@media (max-width: 999px) and (min-height: 360px) and (max-height: 520px) and (orientation: landscape) {
+  .console:not(.demo-watching) .ops-workspace.detail-open .ops-main-col {
+    grid-template-columns: minmax(0, 1fr) minmax(220px, 45%);
+    grid-template-rows: minmax(0, 1fr);
+    min-height: 0;
+  }
+  .ops-workspace.detail-open #action-dock { max-height: 100%; }
+  #action-dock .recovery-bar { display: flex; flex-wrap: wrap; }
+  #action-dock .recovery-bar button { flex: 1 1 28%; }
+  #action-dock .desktop-only-btn { display: none; }
+}
