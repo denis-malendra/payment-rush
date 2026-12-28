@@ -87,5 +87,14 @@
     "Team items": "TABLE_LAYOUT",
     "My items": "TABLE_LAYOUT",
     "Roadmap": "ROADMAP_LAYOUT"
-  }
+  },
+  "Workflows": [
+    "Auto-add sub-issues to project",
+    "Auto-add to project",
+    "Auto-close issue",
+    "Item added to project",
+    "Item closed",
+    "Pull request linked to issue",
+    "Pull request merged"
+  ]
 }
