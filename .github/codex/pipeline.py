@@ -2,6 +2,7 @@
 
 import html
 import json
+from datetime import datetime, timedelta, timezone
 import os
 import re
 import subprocess
@@ -93,19 +94,13 @@ def pages(path, key=None):
 def connection(field, selection):
     cursor = None
     while True:
-        fragment = (
-            "projectV2(number:$number){id "
+        query = (
+            "query($owner:String!,$number:Int!,$cursor:String){repositoryOwner(login:$owner)"
+            "{projectV2(number:$number){id "
             + field
             + "(first:50,after:$cursor){pageInfo{hasNextPage endCursor} nodes{"
             + selection
-            + "}}}"
-        )
-        query = (
-            "query($owner:String!,$number:Int!,$cursor:String){repositoryOwner(login:$owner){... on User{"
-            + fragment
-            + "} ... on Organization{"
-            + fragment
-            + "}}}"
+            + "}}}}"
         )
         p = api(
             "",
@@ -145,6 +140,8 @@ class Board:
             "items",
             """id isArchived
             status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}
+            deadline:fieldValueByName(name:"Deadline"){... on ProjectV2ItemFieldDateValue{date}}
+            estimate:fieldValueByName(name:"Estimate"){... on ProjectV2ItemFieldNumberValue{number}}
             priority:fieldValueByName(name:"Priority"){... on ProjectV2ItemFieldSingleSelectValue{name} ... on ProjectV2ItemFieldNumberValue{number}}
             content{__typename ... on Issue{number state repository{nameWithOwner}}}""",
         ):
@@ -157,6 +154,8 @@ class Board:
                 ):
                     continue
                 row["state"] = (row["status"] or {}).get("name")
+                row["deadline"] = (row.get("deadline") or {}).get("date")
+                row["estimate"] = (row.get("estimate") or {}).get("number")
                 row["open"] = issue["state"] == "OPEN"
                 self.items[issue["number"]] = row
 
@@ -182,7 +181,44 @@ class Board:
         row["state"] = state
 
 
-def rank(pair):
+def estimate(row):
+    points = row.get("estimate")
+    if type(points) in (float, int) and 0 <= points < float("inf"):
+        return points
+    return float("inf")
+
+
+def assessment(row):
+    points = estimate(row)
+    if points == float("inf"):
+        return "Estimate missing or invalid. Assess story points before development."
+    if points > 5:
+        return "Estimate exceeds five points. Split before development."
+
+
+def queue_key(n, row, priority, now):
+    # GitHub date-only deadlines expire at the end of the UTC day.
+    raw = row.get("deadline")
+    try:
+        due = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if len(raw) == 10:
+            due += timedelta(days=1, microseconds=-1)
+        if due.tzinfo is None:
+            due = due.replace(tzinfo=timezone.utc)
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        due = None
+    tier = 0 if priority == 0 else 1 if due and due < now else (
+        2 if due and due <= now + timedelta(hours=72) else 3
+    )
+    return tier, priority, estimate(row), n
+
+
+def rank(pair, now=None):
+    priority, n = priority_key(pair)
+    return queue_key(n, pair[1], priority, now or datetime.now(timezone.utc))
+
+
+def priority_key(pair):
     n, row = pair
     p = row["priority"] or {}
     name = p.get("name", "").lower().split()
@@ -213,7 +249,8 @@ def open_reference(n, prs):
 
 
 def ready_items(items):
-    for n, row in sorted(items.items(), key=rank):
+    now = datetime.now(timezone.utc)
+    for n, row in sorted(items.items(), key=lambda pair: rank(pair, now)):
         if row["open"] and row["state"] == ready:
             yield n
 
@@ -308,6 +345,10 @@ def select_ready(b, live):
                 else "the request mentions protected automation files"
             )
             selection_note(n, f"Skipped because {reason}. Review manually.", live)
+            continue
+        reason = assessment(b.items[n])
+        if reason:
+            selection_note(n, reason, live)
             continue
         if selected is None:
             selected = n
@@ -701,7 +742,7 @@ def decide(b, n, pr, sha, verdict, evidence):
         )
 
 
-def inspect_pr(b, p, scheduled):
+def inspect_pr(b, p, scheduled, automatic_signal=False):
     n = identify(p)
     if not n or n not in b.items:
         return
@@ -732,15 +773,26 @@ def inspect_pr(b, p, scheduled):
                 "pass",
                 "Reconciled prior QA pass for this head. See earlier run for tests and review.",
             )
-        return
+        if (row["state"] != review or previous.startswith(f"AI QA {sha} ")
+                or ci(pr, sha) != "success"):
+            return
     if row["state"] == rework and previous.startswith(f"AI QA {sha} "):
         return
     if not current(pr, n, sha):
         return
     b.move(n, review)
+    if automatic_signal:
+        # Leave competing heads to scheduled selection, which checks live CI.
+        now = datetime.now(timezone.utc)
+        key = rank((n, row), now)
+        if any(other["open"] and other["state"] == review
+               and rank((number, other), now) < key
+               for number, other in b.items.items()):
+            return
     issue = api(f"issues/{n}")
     Path("task.txt").write_text(json.dumps([issue["title"], issue["body"]]))
     output(issue=n, pr=pr, sha=sha, parent=p["base"]["sha"])
+    return True
 
 
 def prepare(b, event):
@@ -758,6 +810,17 @@ def prepare(b, event):
         ):
             return
         pulls = [api("pulls/" + match[1])]
+    if scheduled:
+        now = datetime.now(timezone.utc)
+
+        def qa_key(p):
+            n = identify(p)
+            row = b.items.get(n)
+            if row and row["open"] and row["state"] == review:
+                return rank((n, row), now)
+            return (4,)
+
+        pulls = sorted(pulls, key=qa_key)
     for p in pulls:
         if (
             not scheduled
@@ -772,7 +835,8 @@ def prepare(b, event):
         if not identify(p):
             continue
         try:
-            inspect_pr(b, p, scheduled)
+            if inspect_pr(b, p, scheduled, not scheduled and run["event"] == "pull_request"):
+                return
         except Exception:
             n = identify(p)
             if (
