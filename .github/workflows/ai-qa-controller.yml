@@ -113,11 +113,15 @@ jobs:
           path: source
           fetch-depth: 0
           persist-credentials: false
-      - working-directory: source
-        run: |
-          npm install --ignore-scripts --no-save --no-package-lock playwright@1.62.1
-          npx --no-install playwright install --with-deps chromium
-          bash ../control/.github/codex/checks.sh
+      - name: Install Playwright
+        working-directory: source
+        run: npm install --ignore-scripts --no-save --no-package-lock playwright@1.62.1
+      - name: Install Chromium and system dependencies
+        working-directory: source
+        run: npx --no-install playwright install --with-deps chromium
+      - name: Run regression suite, demos, build and browser smoke test
+        working-directory: source
+        run: bash -x ../control/.github/codex/checks.sh
 
   report:
     needs: [select, model, tests]

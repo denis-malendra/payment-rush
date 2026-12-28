@@ -1,0 +1,47 @@
+name: Feature
+description: Who needs this and what should change?
+labels:
+- 'type: feature'
+body:
+- type: textarea
+  id: context
+  attributes:
+    label: Who needs this and what should change?
+  validations:
+    required: true
+- type: textarea
+  id: acceptance
+  attributes:
+    label: Acceptance criteria and examples
+  validations:
+    required: true
+- type: dropdown
+  id: priority
+  attributes:
+    label: Priority
+    options:
+    - P0
+    - P1
+    - P2
+    - P3
+    - Needs triage
+  validations:
+    required: true
+- type: dropdown
+  id: size
+  attributes:
+    label: Size
+    options:
+    - XS
+    - S
+    - M
+    - L
+    - XL
+    - Needs triage
+  validations:
+    required: true
+- type: markdown
+  attributes:
+    value: During triage, confirm Priority and Size in the project. Apply manual-only
+      for work that requires human handling. Submitting this form does not authorize
+      AI pickup.

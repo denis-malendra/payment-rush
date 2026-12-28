@@ -1,0 +1,91 @@
+{
+  "Status": [
+    "Backlog",
+    "Ready for AI",
+    "In progress",
+    "QA review",
+    "Rework",
+    "Human review",
+    "Blocked",
+    "Done"
+  ],
+  "Priority": [
+    "P0",
+    "P1",
+    "P2",
+    "P3"
+  ],
+  "Size": [
+    "XS",
+    "S",
+    "M",
+    "L",
+    "XL"
+  ],
+  "Backlog columns": [
+    "Title",
+    "Assignees",
+    "Status",
+    "Linked pull requests",
+    "Sub-issues progress",
+    "Priority",
+    "Size",
+    "Labels",
+    "Start date",
+    "Target date",
+    "Estimate"
+  ],
+  "Organization priority": [
+    "Urgent",
+    "High",
+    "Medium",
+    "Low"
+  ],
+  "Labels": [
+    "area: accessibility",
+    "area: automation",
+    "area: backend",
+    "area: database",
+    "area: documentation",
+    "area: frontend",
+    "area: infrastructure",
+    "area: ux",
+    "duplicate",
+    "good first issue",
+    "help wanted",
+    "invalid",
+    "manual-only",
+    "priority: P0",
+    "priority: P1",
+    "priority: P2",
+    "priority: P3",
+    "question",
+    "size: L",
+    "size: M",
+    "size: S",
+    "size: XL",
+    "size: XS",
+    "test: failed",
+    "test: passed",
+    "type: bug",
+    "type: ci",
+    "type: documentation",
+    "type: enhancement",
+    "type: feature",
+    "type: performance",
+    "type: refactor",
+    "type: security",
+    "type: task",
+    "type: technical debt",
+    "type: test case",
+    "type: testing",
+    "wontfix"
+  ],
+  "Views": {
+    "Backlog": "BOARD_LAYOUT",
+    "Priority board": "BOARD_LAYOUT",
+    "Team items": "TABLE_LAYOUT",
+    "My items": "TABLE_LAYOUT",
+    "Roadmap": "ROADMAP_LAYOUT"
+  }
+}
