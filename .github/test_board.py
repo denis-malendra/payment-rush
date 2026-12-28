@@ -7,6 +7,19 @@ audit = runpy.run_path(str(Path(__file__).with_name("check_backlog.py")))
 
 
 class BoardTest(unittest.TestCase):
+    def test_workflows(self):
+        nodes = [{"name": n, "enabled": True} for n in audit["standard"]["Workflows"]]
+        connection = {"nodes": nodes, "pageInfo": {"hasNextPage": False}}
+        check = audit["workflow_differences"]
+        self.assertEqual(list(check(connection)), [])
+        nodes[0]["enabled"] = False
+        self.assertIn(nodes[0]["name"], next(check(connection)))
+        nodes[0]["enabled"] = True
+        nodes.append(nodes[0])
+        self.assertIn("found 2", next(check(connection)))
+        connection["pageInfo"]["hasNextPage"] = True
+        self.assertIn("Incomplete", next(check(connection)))
+
     def test_grouping(self):
         for rows, columns, count in [
             ("Status", "Priority", 0), ("Priority", "Status", 2),

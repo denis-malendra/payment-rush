@@ -12,6 +12,7 @@ targets = {
 }
 query = """{
  OWNER(login:"LOGIN"){projectV2(number:NUMBER){
+  workflows(first:100){pageInfo{hasNextPage} nodes{name enabled}}
   fields(first:100){pageInfo{hasNextPage} nodes{
    ... on ProjectV2FieldCommon{name dataType isIssueField}
    ... on ProjectV2SingleSelectField{
@@ -28,9 +29,22 @@ query = """{
 }"""
 
 
+def workflow_differences(connection):
+    if not connection or connection["pageInfo"]["hasNextPage"]:
+        yield "Incomplete project workflow list"
+        return
+    enabled = [w["name"] for w in connection["nodes"] if w["enabled"]]
+    for name in standard["Workflows"]:
+        if enabled.count(name) != 1:
+            yield f"Expected one enabled {name} workflow, found {enabled.count(name)}"
+    for extra in sorted(set(enabled) - set(standard["Workflows"])):
+        yield "Additional enabled workflow: " + extra
+
+
 def differences(project, labels, organization):
     if not project or any(project[k]["pageInfo"]["hasNextPage"] for k in ("fields", "views")):
         raise ValueError("Missing or incomplete project data")
+    yield from workflow_differences(project.get("workflows"))
     fields = {f["name"]: f for f in project["fields"]["nodes"]}
     views = {v["name"]: v for v in project["views"]["nodes"]}
     for key in ("Status", "Size", "Priority"):
@@ -61,7 +75,8 @@ def differences(project, labels, organization):
         if view.get("filter"):
             yield "Backlog filter"
         if [f["name"] for f in view["configuration"]["visibleFields"]["nodes"]] != standard["Backlog columns"]:
-            yield "Backlog card fields or order"
+            names = [f["name"] for f in view["configuration"]["visibleFields"]["nodes"]]
+            yield "Backlog card fields or order: " + " | ".join(names)
     for label in sorted(set(standard["Labels"]) - set(labels)):
         yield "Missing label " + label
 

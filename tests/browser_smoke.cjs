@@ -467,6 +467,7 @@ const { setTimeout: delay } = require("node:timers/promises");
 
     assert.equal(await page.evaluate(() => sessionStorage.length), 0);
     assert.deepEqual(pageErrors, []);
+    await require("./touch_routing.cjs")(browser, url);
     console.log("Payment Rush 2.4 verification passed: M01, M02, C01, D01-D06, A01, T03, T06 (8 viewports), T07, T08, T10, T11, U01.");
   } finally {
     if (browser) await browser.close();
