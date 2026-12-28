@@ -1,0 +1,52 @@
+{
+  "Status": [
+    "Backlog",
+    "Ready",
+    "Ready for AI",
+    "In progress",
+    "QA review",
+    "Rework",
+    "Human review",
+    "Blocked",
+    "Done"
+  ],
+  "Priority": [
+    "P0",
+    "P1",
+    "P2",
+    "P3"
+  ],
+  "Size": [
+    "XS",
+    "S",
+    "M",
+    "L",
+    "XL"
+  ],
+  "Work type": [
+    "Bug",
+    "Feature",
+    "Task",
+    "Test Case"
+  ],
+  "QA result": [
+    "Pending",
+    "Passed",
+    "Failed",
+    "Skipped"
+  ],
+  "AI attempts": "NUMBER",
+  "Backlog columns": [
+    "Title",
+    "Status",
+    "Priority",
+    "Size",
+    "Work type",
+    "Labels",
+    "Assignees",
+    "Milestone",
+    "Iteration",
+    "Target date",
+    "Linked pull requests"
+  ]
+}
