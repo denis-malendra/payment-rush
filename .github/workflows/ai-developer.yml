@@ -61,8 +61,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
+      ROUND: '1'
       PARENT: ${{ needs.select.outputs.parent }}
-    steps:
+    steps: &generate
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ github.sha }}
@@ -80,6 +81,13 @@ jobs:
           path: .
       - if: needs.select.outputs.pr != '0'
         run: python -I control/.github/codex/pipeline.py guard
+      - if: env.ROUND != '1'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: change-${{ env.PREVIOUS }}
+          path: previous
+      - if: env.ROUND != '1'
+        run: printf '%s\n' "$FAILURE" > retry.txt
       - run: git init -q
       - uses: openai/codex-action@72a8252ca7bc8723ad872daa57b92783c378dc11
         with:
@@ -95,7 +103,7 @@ jobs:
           git -C source diff --no-ext-diff --binary HEAD > change.patch
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: change
+          name: change-${{ env.ROUND }}
           path: change.patch
           if-no-files-found: error
           retention-days: 1
@@ -105,7 +113,11 @@ jobs:
     if: needs.select.outputs.issue
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    steps:
+    env:
+      ROUND: '1'
+    outputs:
+      reason: ${{ steps.result.outputs.reason }}
+    steps: &verify
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ github.sha }}
@@ -119,24 +131,89 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: change
+          name: change-${{ env.ROUND }}
           path: input
-      - run: python -I control/.github/codex/pipeline.py validate
+      - id: validate
+        continue-on-error: true
+        env:
+          PR: ${{ needs.select.outputs.pr }}
+        run: python -I control/.github/codex/pipeline.py validate
       - name: Install Playwright
         working-directory: source
         run: npm install --ignore-scripts --no-save --no-package-lock playwright@1.62.1
       - name: Install Chromium and system dependencies
         working-directory: source
         run: npx --no-install playwright install --with-deps chromium
-      - name: Run regression suite, demos, build and browser smoke test
+      - id: suite
+        if: steps.validate.outcome == 'success'
+        continue-on-error: true
+        name: Run regression suite, demos, build and browser smoke test
         working-directory: source
         run: bash -x ../control/.github/codex/checks.sh
+      - id: result
+        env:
+          VALIDATION: ${{ steps.validate.outcome }}
+          SUITE: ${{ steps.suite.outcome }}
+        run: |
+          if [ "$VALIDATION" != success ]; then
+            echo "reason=patch validation" >> "$GITHUB_OUTPUT"
+          elif [ "$SUITE" != success ]; then
+            echo "reason=regression suite" >> "$GITHUB_OUTPUT"
+          else
+            echo "reason=passed" >> "$GITHUB_OUTPUT"
+          fi
 
+  model2:
+    needs: [select, tests]
+    if: always() && !cancelled() && needs.tests.result == 'success' && needs.tests.outputs.reason != 'passed'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      ROUND: '2'
+      PREVIOUS: '1'
+      FAILURE: ${{ needs.tests.outputs.reason }}
+      PARENT: ${{ needs.select.outputs.parent }}
+    steps: *generate
+  tests2:
+    needs: [select, model2]
+    if: always() && !cancelled() && needs.model2.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ROUND: '2'
+    outputs:
+      reason: ${{ steps.result.outputs.reason }}
+    steps: *verify
+
+  model3:
+    needs: [select, tests2]
+    if: always() && !cancelled() && needs.tests2.result == 'success' && needs.tests2.outputs.reason != 'passed'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      ROUND: '3'
+      PREVIOUS: '2'
+      FAILURE: ${{ needs.tests2.outputs.reason }}
+      PARENT: ${{ needs.select.outputs.parent }}
+    steps: *generate
+  tests3:
+    needs: [select, model3]
+    if: always() && !cancelled() && needs.model3.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ROUND: '3'
+    outputs:
+      reason: ${{ steps.result.outputs.reason }}
+    steps: *verify
   report:
-    needs: [select, model, tests]
+    needs: [select, model, tests, model2, tests2, model3, tests3]
     if: always() && needs.select.outputs.issue
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    env:
+      ROUND: ${{ needs.model3.result != 'skipped' && '3' || needs.model2.result != 'skipped' && '2' || '1' }}
+      PASSED: ${{ (needs.tests.result == 'success' && needs.tests.outputs.reason == 'passed') || (needs.tests2.result == 'success' && needs.tests2.outputs.reason == 'passed') || (needs.tests3.result == 'success' && needs.tests3.outputs.reason == 'passed') }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -150,9 +227,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        if: needs.model.result == 'success'
+        if: env.PASSED == 'true'
         with:
-          name: change
+          name: change-${{ env.ROUND }}
           path: input
       - if: always()
         run: python -I control/.github/codex/pipeline.py publish
@@ -163,5 +240,7 @@ jobs:
           ISSUE: ${{ needs.select.outputs.issue }}
           PR: ${{ needs.select.outputs.pr }}
           ATTEMPT: ${{ needs.select.outputs.attempt }}
-          MODEL: ${{ needs.model.result }}
-          TESTS: ${{ needs.tests.result }}
+          MODEL: ${{ needs.model3.result != 'skipped' && needs.model3.result || needs.model2.result != 'skipped' && needs.model2.result || needs.model.result }}
+          TESTS: ${{ env.PASSED == 'true' && 'success' || 'failure' }}
+      - if: always() && env.PASSED != 'true'
+        run: exit 1

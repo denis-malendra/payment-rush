@@ -11,6 +11,12 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+import runpy
+
+scope = runpy.run_path(str(Path(__file__).resolve().parents[1] / "app_scope.py"))
+category = scope["category"]
+PROJECT_NAME = "payment-rush"
+
 env = os.environ
 repo = env.get("GITHUB_REPOSITORY")
 base = env.get("BASE") or "main-dev"
@@ -390,14 +396,14 @@ def select_ready(b, live):
         issue = api(f"issues/{n}")
         if issue["state"] != "open" or "pull_request" in issue:
             continue
-        labels = {label["name"] for label in issue.get("labels", [])}
-        if "manual-only" in labels or re.search(
+        labels = {label["name"].casefold() for label in issue.get("labels", [])}
+        if labels.intersection({"manual-only", "ai-needs-approval"}) or re.search(
             r"\.github/(?:codex|workflows)/|\bAGENTS\.md\b",
             issue["title"] + "\n" + (issue["body"] or ""), re.I,
         ):
             reason = (
-                "the manual-only label requires a maintainer"
-                if "manual-only" in labels
+                "a manual-only or ai-needs-approval label requires maintainer review"
+                if labels.intersection({"manual-only", "ai-needs-approval"})
                 else "the request mentions protected automation files"
             )
             selection_note(n, f"Skipped because {reason}. Review manually.", live)
@@ -467,7 +473,7 @@ def automatic():
 
 
 def limit():
-    return max(0, min(10, int(env.get("MAXIMUM") or "2")))
+    return max(0, min(2, int(env.get("MAXIMUM") or "2")))
 
 
 def plan(b, event):
@@ -559,13 +565,16 @@ def validate(path, status, mode, data):
     ):
         raise ValueError("Credential access")
 
-    if re.fullmatch(r"tests/test_ai_[a-z0-9_]+\.py", path) and status == "A":
-        return
-    if status != "M" or not re.fullmatch(
-        r"payment_rush/(engine|browser|ui|demo|tutorial|payment_details)\.py|web/(app\.js|style\.css)|docs/DESIGN\.md",
-        path,
-    ):
+    if not category(PROJECT_NAME, path, {"A": "added", "M": "modified"}.get(status)):
         raise ValueError("Protected path")
+
+
+def check_budget(*args):
+    rows = []
+    for line in git("diff", "--numstat", "--no-renames", *args).decode().splitlines():
+        added, removed, path = line.split("\t")
+        rows.append(dict(filename=path, additions=int(added), deletions=int(removed)))
+    scope["budget"](rows)
 
 
 def patch():
@@ -573,6 +582,7 @@ def patch():
     if f.is_symlink() or f.stat().st_size > 250000:
         raise ValueError("Invalid patch")
     git("apply", "--cached", "--whitespace=error", "../input/change.patch")
+    check_budget("--cached")
     entries = []
     for line in (
         git("diff", "--cached", "--raw", "--no-abbrev", "--no-renames")
@@ -588,7 +598,7 @@ def patch():
         entries.append(
             {"path": path, "mode": mode, "type": "blob", "content": data.decode()}
         )
-    if not entries or len(entries) > 16:
+    if not entries or len(entries) > 15:
         raise ValueError("Unexpected patch size")
     return entries
 
@@ -604,9 +614,13 @@ def publish(b, n, pr, sha):
         )
         return
     entries = patch()
-    if not pr and not any(e["path"].startswith("tests/") for e in entries):
+    if not pr and not any(category(PROJECT_NAME, e["path"], "added") == "test" for e in entries):
         raise ValueError("Missing regression test")
-    if ref(branch(n)) != sha or api(f"issues/{n}")["state"] != "open":
+    ticket = api(f"issues/{n}")
+    if any(label["name"].casefold() in ("manual-only", "ai-needs-approval")
+           for label in ticket.get("labels", [])):
+        raise ValueError("Approval required")
+    if ref(branch(n)) != sha or ticket["state"] != "open":
         raise ValueError("Stale claim")
     if pr:
         p = api(f"pulls/{pr}")
@@ -948,10 +962,14 @@ def finish(b, n, pr, sha):
 
 def main(cmd):
     if cmd == "validate":
-        patch()
+        entries = patch()
+        if env.get("PR") == "0" and not any(
+                category(PROJECT_NAME, e["path"], "added") == "test" for e in entries):
+            raise ValueError("Missing regression test")
         git("checkout-index", "-af")
         return
     if cmd == "guard":
+        check_budget(env["PARENT"] + "...HEAD")
         for line in (
             git("diff", "--raw", "--no-renames", env["PARENT"] + "...HEAD")
             .decode()

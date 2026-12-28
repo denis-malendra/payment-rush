@@ -9,6 +9,12 @@ REPO = "denis-malendra/payment-rush"
 OWNER = "denis-malendra"
 
 
+import runpy
+from pathlib import Path
+
+scope = runpy.run_path(str(Path(__file__).with_name("app_scope.py")))
+
+
 def api(path, body=None):
     cmd = ["gh", "api", "repos/" + REPO + "/" + path]
     if body:
@@ -24,11 +30,7 @@ def require(ok, message):
 
 
 def allowed(file):
-    if file["status"] == "added":
-        return bool(re.fullmatch(r"tests/test_ai_[a-z0-9_]+[.]py", file["filename"]))
-    return file["status"] == "modified" and bool(re.fullmatch(
-        r"payment_rush/(engine|browser|ui|demo|tutorial|payment_details)[.]py|"
-        r"web/(app[.]js|style[.]css)|docs/DESIGN[.]md", file["filename"]))
+    return bool(scope["category"]("payment-rush", file["filename"], file["status"]))
 
 
 def verified(pr, comments, actor):
@@ -43,6 +45,7 @@ def verified(pr, comments, actor):
 def files_at(base, head):
     diff = api(f"compare/{base}...{head}")
     files = diff["files"]
+    scope["budget"](files)
     require(diff["ahead_by"] and 0 < len(files) < 300 and all(map(allowed, files)),
             "No change, incomplete comparison or unsafe file")
     return (diff["merge_base_commit"]["sha"],
@@ -66,7 +69,7 @@ def propose(n):
         return
     ticket = api(f"issues/{issue}")
     if ticket["state"] != "open" or "pull_request" in ticket or any(
-            x["name"].lower() == "manual-only" for x in ticket["labels"]):
+            x["name"].lower() in {"manual-only", "ai-needs-approval"} for x in ticket["labels"]):
         return
     ref = f"promotion/ai-{n}"
     prior = api("pulls?" + urlencode({"state": "all", "head": OWNER + ":" + ref}))
