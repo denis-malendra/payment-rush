@@ -59,7 +59,7 @@ jobs:
     needs: select
     if: needs.select.outputs.issue
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 9
     env:
       ROUND: '1'
       PARENT: ${{ needs.select.outputs.parent }}
@@ -112,7 +112,7 @@ jobs:
     needs: [select, model]
     if: needs.select.outputs.issue
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 6
     env:
       ROUND: '1'
     outputs:
@@ -133,7 +133,11 @@ jobs:
         with:
           name: change-${{ env.ROUND }}
           path: input
+      - id: proposal
+        run: |
+          if [ ! -s input/change.patch ]; then echo "empty=true" >> "$GITHUB_OUTPUT"; fi
       - id: validate
+        if: steps.proposal.outputs.empty != 'true'
         continue-on-error: true
         env:
           PR: ${{ needs.select.outputs.pr }}
@@ -145,29 +149,42 @@ jobs:
         working-directory: source
         run: npx --no-install playwright install --with-deps chromium
       - id: suite
+        shell: bash
         if: steps.validate.outcome == 'success'
         continue-on-error: true
         name: Run regression suite, demos, build and browser smoke test
         working-directory: source
-        run: bash -x ../control/.github/codex/checks.sh
+        run: bash -x ../control/.github/codex/checks.sh 2>&1 | tee "$RUNNER_TEMP/suite.log"
       - id: result
         env:
+          EMPTY: ${{ steps.proposal.outputs.empty }}
           VALIDATION: ${{ steps.validate.outcome }}
           SUITE: ${{ steps.suite.outcome }}
         run: |
-          if [ "$VALIDATION" != success ]; then
+          if [ "$EMPTY" = true ]; then
+            echo "reason=no changes" >> "$GITHUB_OUTPUT"
+          elif [ "$VALIDATION" != success ]; then
             echo "reason=patch validation" >> "$GITHUB_OUTPUT"
           elif [ "$SUITE" != success ]; then
-            echo "reason=regression suite" >> "$GITHUB_OUTPUT"
+            reason="regression suite"
+            log="$RUNNER_TEMP/suite.log"
+            if grep -Eq 'is not a function|has no attribute' "$log"; then
+              reason="API mismatch - check test doubles and method names"
+            elif grep -Eq 'AssertionError|assertion failed' "$log"; then
+              reason="assertion failure - verify behavior against existing tests"
+            elif grep -Eq 'SyntaxError|syntax error|cannot find module|undefined:' "$log"; then
+              reason="compile or import error - check source syntax and dependencies"
+            fi
+            echo "reason=$reason" >> "$GITHUB_OUTPUT"
           else
             echo "reason=passed" >> "$GITHUB_OUTPUT"
           fi
 
   model2:
     needs: [select, tests]
-    if: always() && !cancelled() && needs.tests.result == 'success' && needs.tests.outputs.reason != 'passed'
+    if: always() && !cancelled() && needs.tests.result == 'success' && needs.tests.outputs.reason != 'passed' && needs.tests.outputs.reason != 'no changes'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 9
     env:
       ROUND: '2'
       PREVIOUS: '1'
@@ -178,7 +195,7 @@ jobs:
     needs: [select, model2]
     if: always() && !cancelled() && needs.model2.result == 'success'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 6
     env:
       ROUND: '2'
     outputs:
@@ -187,9 +204,9 @@ jobs:
 
   model3:
     needs: [select, tests2]
-    if: always() && !cancelled() && needs.tests2.result == 'success' && needs.tests2.outputs.reason != 'passed'
+    if: always() && !cancelled() && needs.tests2.result == 'success' && needs.tests2.outputs.reason != 'passed' && needs.tests2.outputs.reason != 'no changes'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 9
     env:
       ROUND: '3'
       PREVIOUS: '2'
@@ -200,7 +217,7 @@ jobs:
     needs: [select, model3]
     if: always() && !cancelled() && needs.model3.result == 'success'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 6
     env:
       ROUND: '3'
     outputs:
@@ -213,6 +230,7 @@ jobs:
     timeout-minutes: 10
     env:
       ROUND: ${{ needs.model3.result != 'skipped' && '3' || needs.model2.result != 'skipped' && '2' || '1' }}
+      FAILURE_STAGE: ${{ needs.tests3.outputs.reason || needs.tests2.outputs.reason || needs.tests.outputs.reason || 'model or infrastructure' }}
       PASSED: ${{ (needs.tests.result == 'success' && needs.tests.outputs.reason == 'passed') || (needs.tests2.result == 'success' && needs.tests2.outputs.reason == 'passed') || (needs.tests3.result == 'success' && needs.tests3.outputs.reason == 'passed') }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683

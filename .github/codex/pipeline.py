@@ -352,6 +352,16 @@ def implementation(n, events):
             return number
 
 
+def failure_stage():
+    value = env.get("FAILURE_STAGE", "")
+    return value if value in {
+        "no changes", "patch validation", "regression suite", "passed",
+        "API mismatch - check test doubles and method names",
+        "assertion failure - verify behavior against existing tests",
+        "compile or import error - check source syntax and dependencies",
+    } else "model or infrastructure"
+
+
 def selection_note(n, reason, live):
     print(f"#{n}: {reason}")
     if not live:
@@ -610,7 +620,7 @@ def publish(b, n, pr, sha):
         comment(
             pr or n,
             f"Publication blocked for {sha}. Model={env['MODEL']}, tests={env['TESTS']}. "
-            "No patch published. Inspect the failed job before retrying.",
+            f"Last check: {failure_stage()}. No patch published. Inspect the failed job before retrying.",
         )
         return
     entries = patch()
