@@ -96,11 +96,11 @@ def connection(field, selection):
     while True:
         query = (
             "query($owner:String!,$number:Int!,$cursor:String){repositoryOwner(login:$owner)"
-            "{projectV2(number:$number){id "
+            "{... on ProjectV2Owner {projectV2(number:$number){id "
             + field
             + "(first:50,after:$cursor){pageInfo{hasNextPage endCursor} nodes{"
             + selection
-            + "}}}}"
+            + "}}}}}}"
         )
         p = api(
             "",

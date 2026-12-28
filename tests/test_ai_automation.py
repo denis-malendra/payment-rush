@@ -59,6 +59,13 @@ class ProjectsAPI(unittest.TestCase):
         fields, items, move = [
             json.loads(call.args[0].data)["query"] for call in urlopen.call_args_list
         ]
+        for query in (fields, items):
+            self.assertIn("... on ProjectV2Owner {projectV2(", query)
+            depth = 0
+            for char in query:
+                depth += (char == "{") - (char == "}")
+                self.assertGreaterEqual(depth, 0)
+            self.assertEqual(depth, 0)
         self.assertIn("ProjectV2SingleSelectField", fields)
         self.assertEqual(items.count("ProjectV2ItemFieldNumberValue{number}"), 2)
         self.assertNotIn("ProjectV2ItemFieldNumber{", items)
