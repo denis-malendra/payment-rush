@@ -19,3 +19,8 @@ Opt in with a positive PROMOTION_FIRST_PR for fresh AI PRs only. Run the
 workflow manually with a PR number or wait for the next 15-minute scan.
 Require owner reviews on main where supported. The workflow never grants
 branch protection. Test offline with python3 -I .github/test_promote.py.
+
+For enrolled PRs the QA controller leaves development open in Human review.
+Older PRs keep their existing behavior. To pause proposals disable the
+promotion workflow while keeping the threshold in place. Removing the
+threshold restores the old development auto-merge behavior.
