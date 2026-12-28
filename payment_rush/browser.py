@@ -865,13 +865,12 @@ class BrowserSession:
             else None
         )
 
-        # Shortest other active SLA (for compact/mobile detail sheet pinned header)
-        other_active = [
-            q["remaining_seconds"]
-            for q in queue
-            if q["id"] != opened_id and q["remaining_seconds"] is not None
-        ]
-        shortest_other_sla = min(other_active) if other_active else None
+        # Carry the held state of the same queue row used for the detail-sheet SLA.
+        other_deadline = min(
+            (q for q in queue if q["id"] != opened_id),
+            key=lambda q: q["remaining_ticks"],
+            default=None,
+        )
 
         flights = [
             {
@@ -913,17 +912,8 @@ class BrowserSession:
                 "cost": cost,
                 "can_afford": cost is not None and g.budget >= cost,
             })
-        can_failover = bool(g.down_lane and g.failover_until <= g.tick and g.budget >= g.failover_cost)
-        breaker_cd_sec = max(0, (g.breaker_cooldown_until - g.tick + TICKS - 1) // TICKS) if g.breaker_cooldown_until > g.tick else 0
-        can_breaker = bool(
-            not (g.breaker_lane and g.breaker_until > g.tick)
-            and g.breaker_cooldown_until <= g.tick
-            and (
-                (g.down_lane and g._lane_down_active(g.down_lane) and g.failover_until <= g.tick)
-                or g.has_event("lag")
-                or g.has_event("timeout")
-            )
-        )
+        recovery_options = g.recovery_options()
+        breaker_cd_sec = max(0, (g.breaker_cooldown_until - g.tick + TICKS - 1) // TICKS)
         if is_ops:
             if selected is None:
                 sel_hint, sel_perm = "Waiting for payments", "None"
@@ -932,38 +922,6 @@ class BrowserSession:
                 sel_perm = "Enter" if opened_id is None else (", ".join(a.upper() for a in detail["actions"]) or "Read-only")
         else:
             sel_hint, sel_perm = selected_hint(selected)
-
-        if not (g.down_lane and g._lane_down_active(g.down_lane)):
-            failover_reason = "No failed gateway needs backup."
-        elif g.failover_until > g.tick:
-            failover_reason = f"Backup already active for {g.down_lane.value}."
-        elif g.budget < g.failover_cost:
-            failover_reason = f"Needs {g.failover_cost} CR ({g.failover_cost - g.budget} more)."
-        else:
-            failover_reason = f"Activate {'free ' if g.failover_cost == 0 else f'{g.failover_cost} CR '}backup for {g.down_lane.value}."
-
-        if g.breaker_lane and g.breaker_until > g.tick:
-            breaker_reason = f"Breaker isolating {g.breaker_lane.value}."
-        elif breaker_cd_sec > 0:
-            breaker_reason = f"Breaker cooling down ({breaker_cd_sec}s)."
-        elif can_breaker:
-            breaker_reason = "Free isolation for degraded lane; holds queued SLAs."
-        else:
-            breaker_reason = "No degraded lane needs a circuit breaker."
-
-        if not g.dlq:
-            dlq_reason = "Dead-letter queue is empty."
-        elif len(g.queue) >= g.queue_limit:
-            dlq_reason = "Queue full: clear a payment first."
-        else:
-            dlq_reason = f"Recover oldest of {len(g.dlq)} DLQ item(s)."
-
-        if g.liquidity >= 90:
-            rebalance_reason = "Settlement liquidity is healthy."
-        elif g.budget < g.liquidity_rebalance_cost:
-            rebalance_reason = f"Needs {g.liquidity_rebalance_cost} CR ({g.liquidity_rebalance_cost - g.budget} more)."
-        else:
-            rebalance_reason = f"Restore liquidity to 100% ({g.liquidity_rebalance_cost} CR)."
 
         if detail is not None:
             can_route = "1" in detail["actions"]
@@ -1033,7 +991,8 @@ class BrowserSession:
             "selected_id": selected.id if selected else None,
             "opened_id": opened_id,
             "detail": detail,
-            "shortest_other_sla": shortest_other_sla,
+            "shortest_other_sla": other_deadline["remaining_seconds"] if other_deadline else None,
+            "shortest_other_sla_held": bool(other_deadline and other_deadline["deadline_held"]),
             "selected_hint": sel_hint,
             "selected_action": sel_perm,
             "breaker_cooldown_seconds": breaker_cd_sec,
@@ -1076,6 +1035,8 @@ class BrowserSession:
             },
             "lanes": lanes,
             "incidents": g.active_incidents(),
+            "boss_active": g.boss_active,
+            "recovery_options": recovery_options,
             "queue": queue,
             "flights": flights,
             "objectives": g.objectives_status(),
@@ -1093,19 +1054,19 @@ class BrowserSession:
                 "can_route": can_route,
                 "can_check": can_check,
                 "can_retry": can_retry,
-                "can_failover": can_failover,
-                "can_breaker": can_breaker,
-                "can_dlq": bool(g.dlq and len(g.queue) < g.queue_limit),
-                "can_rebalance": bool(g.liquidity < 90 and g.budget >= g.liquidity_rebalance_cost),
+                "can_failover": recovery_options["failover"]["enabled"],
+                "can_breaker": recovery_options["breaker"]["enabled"],
+                "can_dlq": recovery_options["dlq"]["enabled"],
+                "can_rebalance": recovery_options["rebalance"]["enabled"],
             },
             "control_reasons": {
                 "route": route_reason,
                 "check": check_reason,
                 "retry": retry_reason,
-                "failover": failover_reason,
-                "breaker": breaker_reason,
-                "dlq": dlq_reason,
-                "rebalance": rebalance_reason,
+                "failover": recovery_options["failover"]["reason"],
+                "breaker": recovery_options["breaker"]["reason"],
+                "dlq": recovery_options["dlq"]["reason"],
+                "rebalance": recovery_options["rebalance"]["reason"],
             },
         }
 
