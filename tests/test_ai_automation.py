@@ -111,6 +111,45 @@ class Dispatch(unittest.TestCase):
             for i in range(1, 7)
         }
 
+    def test_write_sizing(self):
+        board = object.__new__(ai.Board)
+        board.id, board.sizing, board.sizes = "p", {"Estimate": "e", "Size": "s"}, {"M": "m"}
+        board.items = {1: {"id": "i", "size": "M"}, 2: {"id": "j", "estimate": 3}}
+        responses = [{"data": {"updateProjectV2ItemFieldValue": {"projectV2Item": {"id": i}}}}
+                     for i in ("i", "j")]
+        with patch.object(ai, "Board", return_value=board), patch.object(
+            ai, "api", side_effect=responses
+        ) as send:
+            board.fill(1, "estimate", 3)
+            board.fill(2, "size", "M")
+            self.assertEqual([c.args[1]["variables"]["v"] for c in send.call_args_list],
+                             [{"number": 3}, {"singleSelectOptionId": "m"}])
+            with self.assertRaises(ValueError):
+                board.fill(1, "estimate", 5)
+
+    def test_ready_sizing(self):
+        with patch.object(ai, "selection_note") as note:
+            for size, points in [("XS", 1), ("S", 2), ("M", 3), ("L", 5), ("XL", 8)]:
+                for key, value in [("size", size), ("estimate", points)]:
+                    row = dict(size=size, estimate=points)
+                    row[key] = None
+                    board = Mock(items={1: row})
+                    self.assertEqual(ai.prepare_size(board, 1, False), points <= 5)
+                    board.fill.assert_not_called()
+                    board.move.assert_not_called()
+                    self.assertEqual(ai.prepare_size(board, 1, True), points <= 5)
+                    board.fill.assert_called_once_with(1, key, value)
+                    if points == 8:
+                        note.assert_called_with(1, ai.SPLIT, True)
+                        board.move.assert_called_once_with(1, "Blocked")
+                    else:
+                        board.move.assert_not_called()
+            for row in [{}, dict(size="S", estimate=3), dict(estimate=4), dict(estimate=True)]:
+                board = Mock(items={1: row})
+                self.assertFalse(ai.prepare_size(board, 1, True))
+                board.fill.assert_not_called()
+                board.move.assert_not_called()
+
     def test_priority_and_eligibility(self):
         self.items[1]["open"] = False
         self.items[2]["state"] = ai.active
@@ -124,8 +163,9 @@ class Dispatch(unittest.TestCase):
     @patch.object(ai, "comment")
     def test_preview_skips_claim_no_writes(self, comment, ref, api):
         api.side_effect = [[], [], [], {"state": "open", "title": "Play", "body": ""}]
-        b = Mock(items=self.items)
+        b = Mock(items={1: self.items[1], 2: dict(self.items[2], size="M", estimate=None)})
         ai.plan(b, {})
+        b.fill.assert_not_called()
         self.assertEqual(api.call_args.args, ("issues/2",))
         self.assertTrue(all(len(c.args) == 1 for c in api.call_args_list))
         b.move.assert_not_called()
