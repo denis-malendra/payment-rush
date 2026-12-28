@@ -95,7 +95,12 @@ class ProjectsAPI(unittest.TestCase):
 class Dispatch(unittest.TestCase):
     def setUp(self):
         self.items = {
-            i: {"state": ai.ready, "open": True, "priority": {"name": f"P{i}"}}
+            i: {
+                "state": ai.ready,
+                "open": True,
+                "priority": {"name": f"P{i}"},
+                "estimate": 1,
+            }
             for i in range(1, 7)
         }
 

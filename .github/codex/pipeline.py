@@ -94,19 +94,13 @@ def pages(path, key=None):
 def connection(field, selection):
     cursor = None
     while True:
-        fragment = (
-            "projectV2(number:$number){id "
+        query = (
+            "query($owner:String!,$number:Int!,$cursor:String){repositoryOwner(login:$owner)"
+            "{projectV2(number:$number){id "
             + field
             + "(first:50,after:$cursor){pageInfo{hasNextPage endCursor} nodes{"
             + selection
-            + "}}}"
-        )
-        query = (
-            "query($owner:String!,$number:Int!,$cursor:String){repositoryOwner(login:$owner){... on User{"
-            + fragment
-            + "} ... on Organization{"
-            + fragment
-            + "}}}"
+            + "}}}}"
         )
         p = api(
             "",
