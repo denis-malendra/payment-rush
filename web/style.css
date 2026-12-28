@@ -1903,12 +1903,6 @@ section#terminal-panel {
   background: rgba(54, 41, 18, 0.94);
 }
 
-.incident-banner.mitigated {
-  border-color: var(--cyan);
-  border-left-color: var(--cyan);
-  background: rgba(16, 52, 71, 0.94);
-}
-
 .incident-lead-row {
   display: flex;
   flex-wrap: wrap;
@@ -1918,8 +1912,22 @@ section#terminal-panel {
 }
 
 .incident-lead-text {
-  font: 700 14px/1.35 var(--mono);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  font: 700 13px/1.35 var(--mono);
   color: var(--text);
+}
+
+.incident-chip {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.09);
+}
+
+.incident-heading {
+  text-transform: uppercase;
 }
 
 .incident-lead-actions {
@@ -1947,9 +1955,7 @@ section#terminal-panel {
 }
 
 .incident-sub-item {
-  display: flex;
-  justify-content: space-between;
-  gap: var(--sp-2);
+  overflow-wrap: anywhere;
   font-family: var(--mono);
   color: var(--text);
 }
@@ -3012,6 +3018,11 @@ pre {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: var(--sp-2);
+  }
+
+  .incident-lead-actions button {
+    min-height: 44px;
+    min-width: 44px;
   }
 
   .recovery-bar button {

@@ -144,13 +144,18 @@ EVENTS = ("gateway", "timeout", "surge", "lag", "database", "liquidity", "audit"
 SOURCES = ("MOB", "WEB", "ATM", "API")
 EVENT_DESCRIPTIONS = {
     "gateway": "Gateway unavailable. F activates backup; B isolates lane.",
-    "timeout": "API acknowledgement lost. C checks UNKNOWN; R retries safely.",
+    "timeout": "API acknowledgements lost. Check UNKNOWN with C before retrying.",
     "surge": "Peak traffic! More arrivals than usual.",
     "lag": "Consumer lag: broker backlog slows standard processing.",
     "database": "Review datastore unavailable. F activates backup; B isolates lane.",
     "liquidity": "Settlement liquidity constrained; V rebalances capacity.",
     "audit": "Audit wave: keep the routing log clean.",
-    "reconcile": "Ledger sync drift: use C to reconcile MISMATCH payments.",
+    "reconcile": "Ledger sync drift. Reconcile MISMATCH with C before retrying.",
+}
+INCIDENT_LABELS = {
+    "gateway": "Gateway outage", "database": "Datastore outage",
+    "timeout": "API timeout", "surge": "Traffic surge", "lag": "Broker lag",
+    "liquidity": "Liquidity", "audit": "Audit", "reconcile": "Ledger drift",
 }
 
 @dataclass
@@ -242,6 +247,7 @@ class Game:
         self.active_events: dict[str, int] = {}
         self.event_started: dict[str, int] = {}
         self.event_causes: dict[str, str] = {}
+        self.event_lanes: dict[str, Route] = {}
         self.cascaded_from: set[str] = set()
         self.boss_triggered = False
         self.boss_active = False
@@ -418,19 +424,88 @@ class Game:
                 ordered.append(name)
         for name in ordered:
             until = self.active_events[name]
-            lane = self.down_lane.value if name in ("gateway", "database") and self.down_lane else None
+            lane = self.event_lanes.get(name)
+            if lane is None and name in ("gateway", "database"):
+                lane = self.down_lane
+            state = self.lane_state(lane) if lane else None
+            label = INCIDENT_LABELS.get(name, name.title())
+            short_label = "Surge" if name == "surge" else label
+            message = self._event_text(name)
+            if lane:
+                label = f"{lane.value.title()} {label.lower()}"
+                short_lane = "Std" if lane == Route.STANDARD else lane.value.title()
+                service = f"{short_lane} DB" if name == "database" else short_lane
+                short_label = f"{service} {state.lower()}" if self._lane_down_active(lane) else label
+                if not self._lane_down_active(lane):
+                    message = f"Outage reported earlier. Current lane status: {state.lower()}."
+                if state == "BACKUP":
+                    message = "Backup active. Traffic can use the backup lane."
+                elif state == "ISOLATED":
+                    message = "Breaker open. Buffered payment deadlines are held."
             items.append({
                 "event": name,
+                "label": label,
+                "short_label": short_label,
                 "remaining_ticks": max(0, until - self.tick),
                 "remaining_seconds": max(0, (until - self.tick + TICKS - 1) // TICKS),
-                "down_lane": lane,
+                "down_lane": lane.value if lane else None,
                 "cause": self.event_causes.get(name),
-                "mitigated": bool(
-                    lane and (self.failover_until > self.tick or (self.breaker_lane and self.breaker_until > self.tick))
-                ),
-                "message": self._event_text(name),
+                "mitigated": state in ("BACKUP", "ISOLATED"),
+                "unmitigated_outage": state == "DOWN",
+                "message": message,
             })
         return items
+
+    def recovery_options(self):
+        """Read-only infrastructure controls shared by both editions."""
+        def option(key, label, cost, show, status, reason):
+            return {
+                "key": key, "label": label, "cost": cost, "show": bool(show),
+                "enabled": not self.over and not status, "status": status, "reason": reason,
+            }
+
+        outage = bool(self.down_lane and self._lane_down_active(self.down_lane))
+        cost = self.failover_cost
+        if not outage:
+            status, reason = "idle", "No failed gateway needs backup."
+        elif self.failover_until > self.tick:
+            status, reason = "active", f"Backup already active for {self.down_lane.value}."
+        elif self.budget < cost:
+            status, reason = "low CR", f"Needs {cost} CR ({cost - self.budget} more)."
+        else:
+            price = "free" if cost == 0 else f"{cost} CR"
+            status, reason = "", f"Activate {price} backup for {self.down_lane.value}."
+        backup = option("F", "Backup", cost, outage, status, reason)
+
+        target = self._breaker_target()
+        cooldown = (self.breaker_cooldown_until - self.tick + TICKS - 1) // TICKS
+        if self.breaker_lane and self.breaker_until > self.tick:
+            status, reason = "SLA held", f"Breaker isolating {self.breaker_lane.value}; buffered deadlines held."
+        elif cooldown > 0:
+            status, reason = f"wait {cooldown}s", f"Breaker cooling down ({cooldown}s)."
+        elif target:
+            status, reason = "", f"Isolate {target.value}; holds buffered deadlines."
+        else:
+            status, reason = "idle", "No degraded lane needs a circuit breaker."
+        breaker = option("B", "Breaker", 0, status != "idle", status, reason)
+
+        if not self.dlq:
+            status, reason = "empty", "Dead-letter queue is empty."
+        elif len(self.queue) >= self.queue_limit:
+            status, reason = "queue full", "Queue full: clear a payment first."
+        else:
+            status, reason = "", f"Recover the oldest of {len(self.dlq)} failed payments."
+        dlq = option("E", "DLQ", 0, self.dlq, status, reason)
+
+        cost = self.liquidity_rebalance_cost
+        if self.liquidity >= 90:
+            status, reason = "healthy", "Settlement liquidity is healthy."
+        elif self.budget < cost:
+            status, reason = "low CR", f"Needs {cost} CR ({cost - self.budget} more)."
+        else:
+            status, reason = "", f"Restore liquidity to 100% ({cost} CR)."
+        liquidity = option("V", "Liquidity", cost, self.has_event("liquidity") or self.liquidity < 55, status, reason)
+        return {"failover": backup, "breaker": breaker, "dlq": dlq, "rebalance": liquidity}
 
     def _event_text(self, name):
         if name == "gateway":
@@ -940,6 +1015,15 @@ class Game:
         self._emit("failover_activated", lane=self.down_lane.value, cost=self.failover_cost, until_tick=down_until)
         return True
 
+    def _breaker_target(self):
+        if self.down_lane and self._lane_down_active(self.down_lane) and self.failover_until <= self.tick:
+            return self.down_lane
+        if self.has_event("lag"):
+            return Route.STANDARD
+        if self.has_event("timeout"):
+            return Route.INSTANT
+        return None
+
     def trip_breaker(self):
         """Temporarily isolate a degraded lane for 0 credits, pausing SLA for buffered items."""
         if self.over:
@@ -951,13 +1035,7 @@ class Game:
             wait = (self.breaker_cooldown_until - self.tick + TICKS - 1) // TICKS
             self.notify(f"Circuit breaker cooling down ({wait}s).", "warn")
             return False
-        target = None
-        if self.down_lane and self._lane_down_active(self.down_lane) and self.failover_until <= self.tick:
-            target = self.down_lane
-        elif self.has_event("lag"):
-            target = Route.STANDARD
-        elif self.has_event("timeout"):
-            target = Route.INSTANT
+        target = self._breaker_target()
         if target is None:
             self.notify("No degraded service requires a circuit breaker.", "info")
             return False
@@ -1105,6 +1183,8 @@ class Game:
         elif name == "database":
             self.down_lane = Route.REVIEW
             self.failover_until = 0
+        if name in ("gateway", "database"):
+            self.event_lanes[name] = self.down_lane
         if name == "audit":
             self.audit_baseline = self.wrong + self.missed
         self.incidents += 1
@@ -1206,7 +1286,7 @@ class Game:
         if self.breaker_lane and self.tick >= self.breaker_until:
             released = self.breaker_lane.value
             self.breaker_lane, self.breaker_until = None, 0
-            self.notify(f"Circuit breaker closed on {released}. Normal dispatch resumed.", "info")
+            self.notify(f"Breaker closed on {released}. Buffered deadlines resumed.", "info")
             self._emit("breaker_reset", lane=released)
         elif self.breaker_lane and self.breaker_until > self.tick:
             for p in self.queue:
@@ -1230,23 +1310,29 @@ class Game:
 
         # Resolve expired active incidents.
         expired_events = [name for name, until in list(self.active_events.items()) if self.tick >= until]
+        clean_audit = "audit" in expired_events and self.wrong + self.missed == self.audit_baseline
+        resolved = []
         for name in expired_events:
             del self.active_events[name]
             self.event_started.pop(name, None)
             self.event_causes.pop(name, None)
+            self.event_lanes.pop(name, None)
             self.cascaded_from.discard(name)
             self.recovered += 1
-            clean_audit = name == "audit" and self.wrong + self.missed == self.audit_baseline
-            if clean_audit:
+            awarded = name == "audit" and clean_audit
+            label = INCIDENT_LABELS.get(name, name)
+            if awarded:
                 self.score += 200
                 self.budget += 50
-                self.notify("Clean audit! +200 points and 50 credits.", "good")
+            else:
+                resolved.append(label)
             self._emit(
                 "incident_resolved",
                 event=name,
-                clean_audit=clean_audit,
-                points=200 if clean_audit else 0,
-                credits=50 if clean_audit else 0,
+                label=label,
+                clean_audit=awarded,
+                points=200 if awarded else 0,
+                credits=50 if awarded else 0,
             )
         if expired_events:
             if not (self.has_event("gateway") or self.has_event("database")):
@@ -1255,8 +1341,13 @@ class Game:
                 self.event, self.event_until = "", 0
             if not self.active_events:
                 self.boss_active = False
-                if self.message != "Clean audit! +200 points and 50 credits.":
-                    self.notify("Incident resolved. Normal operations resumed.", "good")
+            if clean_audit and not resolved:
+                message = "Clean audit! +200 points and 50 credits."
+            else:
+                message = f"Resolved: {', '.join(resolved)}."
+                if clean_audit:
+                    message = f"Clean audit! +200 pts, +50 CR. {message}"
+            self.notify(message, "good")
 
         # CTO Stage 8 Boss Wave trigger.
         if self.mode == "career" and self.stage == 8 and not self.boss_triggered and self.tick == 240:
