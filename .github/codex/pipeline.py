@@ -126,11 +126,13 @@ class Board:
         fields = {
             f["name"]: f
             for self.id, rows in connection(
-                "fields", "... on ProjectV2SingleSelectField{id name options{id name}}"
+                "fields", "... on ProjectV2Field{id name} ... on ProjectV2SingleSelectField{id name options{id name}}"
             )
             for f in rows
             if f
         }
+        self.sizing = {k: fields.get(k, {}).get("id") for k in ("Size", "Estimate")}
+        self.sizes = {o["name"]: o["id"] for o in fields.get("Size", {}).get("options", [])}
         self.field = fields["Status"]["id"]
         self.options = {o["name"]: o["id"] for o in fields["Status"]["options"]}
         if not set(states) <= self.options.keys():
@@ -139,6 +141,7 @@ class Board:
         for _, rows in connection(
             "items",
             """id isArchived
+            size:fieldValueByName(name:"Size"){... on ProjectV2ItemFieldSingleSelectValue{name}}
             status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}
             deadline:fieldValueByName(name:"Deadline"){... on ProjectV2ItemFieldDateValue{date}}
             estimate:fieldValueByName(name:"Estimate"){... on ProjectV2ItemFieldNumberValue{number}}
@@ -155,9 +158,30 @@ class Board:
                     continue
                 row["state"] = (row["status"] or {}).get("name")
                 row["deadline"] = (row.get("deadline") or {}).get("date")
+                row["size"] = (row.get("size") or {}).get("name")
                 row["estimate"] = (row.get("estimate") or {}).get("number")
                 row["open"] = issue["state"] == "OPEN"
                 self.items[issue["number"]] = row
+
+    def fill(self, n, key, value):
+        row = self.items[n]
+        fresh = Board()
+        if (row.get(key) is not None or fresh.id != self.id or fresh.items.get(n) != row
+                or self.sizing != fresh.sizing or self.sizes != fresh.sizes):
+            raise ValueError("Board changed")
+        field = self.sizing[key.title()]
+        if not field:
+            raise ValueError("Missing sizing field")
+        payload = {"number": value} if key == "estimate" else {"singleSelectOptionId": self.sizes[value]}
+        result = api("", {
+            "query": """mutation($p:ID!,$i:ID!,$f:ID!,$v:ProjectV2FieldValue!){
+                updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,fieldId:$f,value:$v}){
+                projectV2Item{id}}}""",
+            "variables": {"p": self.id, "i": row["id"], "f": field, "v": payload},
+        }, project="sizing")
+        if result["data"]["updateProjectV2ItemFieldValue"]["projectV2Item"]["id"] != row["id"]:
+            raise ValueError("Sizing update failed")
+        row[key] = value
 
     def move(self, n, state):
         row = self.items[n]
@@ -181,19 +205,51 @@ class Board:
         row["state"] = state
 
 
+POINTS = {"XS": 1, "S": 2, "M": 3, "L": 5, "XL": 8}
+SIZES = {points: size for size, points in POINTS.items()}
+SPLIT = ("Decomposition required. Size XL or Estimate above 5. "
+         "Split into smaller tickets of at most 5 points each before returning to Ready for AI.")
+
+
 def estimate(row):
     points = row.get("estimate")
+    if points is None:
+        return POINTS.get(row.get("size"), float("inf"))
     if type(points) in (float, int) and 0 <= points < float("inf"):
         return points
     return float("inf")
 
 
 def assessment(row):
-    points = estimate(row)
-    if points == float("inf"):
-        return "Estimate missing or invalid. Assess story points before development."
-    if points > 5:
-        return "Estimate exceeds five points. Split before development."
+    size, points = row.get("size"), estimate(row)
+    if size == "XL" or 5 < points < float("inf"):
+        return SPLIT
+    if size is None and row.get("estimate") is None:
+        return "Set Size or Estimate before pickup. The other field will be filled automatically."
+    if points not in SIZES or (size is not None and SIZES[points] != size):
+        return "Check Size and Estimate. Expected XS=1, S=2, M=3, L=5 or XL=8."
+
+
+def prepare_size(board, n, live):
+    row = board.items[n]
+    reason = assessment(row)
+    if row.get("estimate") is None and row.get("size") in POINTS:
+        change = ("estimate", POINTS[row["size"]])
+    elif row.get("size") is None and estimate(row) in SIZES:
+        change = ("size", SIZES[estimate(row)])
+    else:
+        change = None
+    if change:
+        key, value = change
+        print(f"#{n}: {'Fill' if live else 'Would fill'} {key.title()} = {value}")
+        if live:
+            board.fill(n, key, value)
+    if reason:
+        selection_note(n, reason, live)
+        if live and reason == SPLIT:
+            board.move(n, "Blocked")
+        return False
+    return True
 
 
 def queue_key(n, row, priority, now):
@@ -346,14 +402,10 @@ def select_ready(b, live):
             )
             selection_note(n, f"Skipped because {reason}. Review manually.", live)
             continue
-        reason = assessment(b.items[n])
-        if reason:
-            selection_note(n, reason, live)
+        if not prepare_size(b, n, live):
             continue
         if selected is None:
             selected = n
-            if not live:
-                break
         else:
             selection_note(
                 n, "Waiting because another ticket ranked first. Each run takes one ticket.", live
