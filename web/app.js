@@ -514,6 +514,8 @@ function handleEngineEvents(runId, events) {
   const packetLayer = byId("packet-layer");
   const now = performance.now();
   const resolved = [];
+  let auditAward = "";
+  let resolutionMessage = "";
 
   for (const ev of events) {
     const evKey = `${runId}:${ev.seq}:${ev.kind}`;
@@ -614,13 +616,13 @@ function handleEngineEvents(runId, events) {
 
       case "incident_resolved":
         if (ev.clean_audit && ev.points > 0) {
-          const msg = `Clean audit! +${ev.points} pts, +${ev.credits} CR.`;
-          lastEventFeedback = { text: msg, kind: "good" };
-          announce(msg);
+          auditAward = `Clean audit! +${ev.points} pts, +${ev.credits} CR.`;
         } else {
           resolved.push(ev.label);
-          lastEventFeedback = { text: `Resolved: ${resolved.join(", ")}.`, kind: "good" };
         }
+        resolutionMessage = [auditAward, resolved.length ? `Resolved: ${resolved.join(", ")}.` : ""]
+          .filter(Boolean).join(" ");
+        lastEventFeedback = { text: resolutionMessage, kind: "good" };
         break;
 
       case "failover_activated":
@@ -685,7 +687,7 @@ function handleEngineEvents(runId, events) {
         break;
     }
   }
-  if (resolved.length) announce(`Resolved: ${resolved.join(", ")}.`);
+  if (resolutionMessage) announce(resolutionMessage);
 }
 
 /* ================= Classic ASCII Renderer (Independent Web Toggle) ================= */
@@ -1369,7 +1371,7 @@ function renderPaymentDetailPanel(v) {
 function recoveryPrice(option) {
   const price = option.cost ? `${option.cost} CR` : "Free";
   if (option.status === "low CR") return `${price} · low CR`;
-  return option.show && option.status ? option.status : price;
+  return option.status || price;
 }
 
 function renderIncidentBanner(v) {
@@ -1387,10 +1389,15 @@ function renderIncidentBanner(v) {
   if (sig === lastIncidentSig) return;
   lastIncidentSig = sig;
 
+  const focused = document.activeElement;
+  const focusWasInBanner = actions.contains(focused);
   banner.hidden = !show;
   byId("incident-calm").hidden = show;
   if (!active) incidentExpanded = false;
-  if (!show) return;
+  if (!show) {
+    if (focusWasInBanner) byId("btn-hud-pause").focus();
+    return;
+  }
 
   const outage = v.incidents.some(inc => inc.unmitigated_outage);
   banner.className = "incident-banner" + (outage ? "" : " warn-kind");
@@ -1438,6 +1445,11 @@ function renderIncidentBanner(v) {
   toggle.hidden = !active;
   toggle.setAttribute("aria-expanded", String(incidentExpanded));
   toggle.textContent = incidentExpanded ? "Hide details" : "Incident details";
+
+  if (focusWasInBanner && (focused.hidden || focused.disabled)) {
+    const nextFocus = active ? toggle : actions.querySelector("button:not([hidden]):not(:disabled)");
+    (nextFocus || byId("btn-hud-pause")).focus();
+  }
 
   expanded.hidden = !active || !incidentExpanded;
   expanded.replaceChildren();

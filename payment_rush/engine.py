@@ -1310,6 +1310,8 @@ class Game:
 
         # Resolve expired active incidents.
         expired_events = [name for name, until in list(self.active_events.items()) if self.tick >= until]
+        clean_audit = "audit" in expired_events and self.wrong + self.missed == self.audit_baseline
+        resolved = []
         for name in expired_events:
             del self.active_events[name]
             self.event_started.pop(name, None)
@@ -1317,18 +1319,20 @@ class Game:
             self.event_lanes.pop(name, None)
             self.cascaded_from.discard(name)
             self.recovered += 1
-            clean_audit = name == "audit" and self.wrong + self.missed == self.audit_baseline
-            if clean_audit:
+            awarded = name == "audit" and clean_audit
+            label = INCIDENT_LABELS.get(name, name)
+            if awarded:
                 self.score += 200
                 self.budget += 50
-                self.notify("Clean audit! +200 points and 50 credits.", "good")
+            else:
+                resolved.append(label)
             self._emit(
                 "incident_resolved",
                 event=name,
-                label=INCIDENT_LABELS.get(name, name),
-                clean_audit=clean_audit,
-                points=200 if clean_audit else 0,
-                credits=50 if clean_audit else 0,
+                label=label,
+                clean_audit=awarded,
+                points=200 if awarded else 0,
+                credits=50 if awarded else 0,
             )
         if expired_events:
             if not (self.has_event("gateway") or self.has_event("database")):
@@ -1337,9 +1341,13 @@ class Game:
                 self.event, self.event_until = "", 0
             if not self.active_events:
                 self.boss_active = False
-            if "audit" not in expired_events or self.wrong + self.missed != self.audit_baseline:
-                resolved = ", ".join(INCIDENT_LABELS.get(name, name) for name in expired_events)
-                self.notify(f"Resolved: {resolved}.", "good")
+            if clean_audit and not resolved:
+                message = "Clean audit! +200 points and 50 credits."
+            else:
+                message = f"Resolved: {', '.join(resolved)}."
+                if clean_audit:
+                    message = f"Clean audit! +200 pts, +50 CR. {message}"
+            self.notify(message, "good")
 
         # CTO Stage 8 Boss Wave trigger.
         if self.mode == "career" and self.stage == 8 and not self.boss_triggered and self.tick == 240:

@@ -887,8 +887,14 @@ def _compose_header_line1(
     st_short = _short_status(st_full)
     st_role = _detail_status_role(detail["state"])
     sla_txt, sla_role = _detail_sla_parts(detail)
-    q_full = f"Queue {len(g.queue)}/{g.queue_limit}" if include_queue else ("Outside queue" if not detail["in_queue"] else "")
-    q_short = f"Q {len(g.queue)}/{g.queue_limit}" if include_queue else ("Outside" if not detail["in_queue"] else "")
+    if not detail["in_queue"]:
+        q_short = "Outside queue"
+        q_full = f"{q_short} | Queue {len(g.queue)}/{g.queue_limit}" if include_queue else q_short
+    elif include_queue:
+        q_full = f"Queue {len(g.queue)}/{g.queue_limit}"
+        q_short = f"Q {len(g.queue)}/{g.queue_limit}"
+    else:
+        q_full = q_short = ""
 
     for st_cand in (st_full, st_short):
         for q_cand in ((q_full, q_short) if q_full else ("",)):
@@ -897,7 +903,7 @@ def _compose_header_line1(
                 sep = "  "
                 styled = [p(disp_id, "accent"), p(st_cand, st_role), p(sla_txt, sla_role)]
                 if q_cand:
-                    styled.append(p(q_cand, "warn" if (not include_queue and not detail["in_queue"]) else "info"))
+                    styled.append(p(q_cand, "warn" if not detail["in_queue"] else "info"))
                 line = sep.join(styled)
                 pad = max(0, width - cell_width(line))
                 return line + (" " * pad)
@@ -905,7 +911,7 @@ def _compose_header_line1(
                 sep = " "
                 styled = [p(disp_id, "accent"), p(st_cand, st_role), p(sla_txt, sla_role)]
                 if q_cand:
-                    styled.append(p(q_cand, "warn" if (not include_queue and not detail["in_queue"]) else "info"))
+                    styled.append(p(q_cand, "warn" if not detail["in_queue"] else "info"))
                 line = sep.join(styled)
                 pad = max(0, width - cell_width(line))
                 return line + (" " * pad)
@@ -969,10 +975,8 @@ def _compose_incident_line2(
         other_role = "muted"
 
     # Fit the incident names and the other deadline before adding any optional detail.
-    prefix = "Outside queue | " if detail is not None and not detail["in_queue"] else ""
-    avail = max(0, width - len(prefix) - len(other_short) - 2)
+    avail = width - len(other_short) - 2
     inc_txt, inc_role = _incident_summary(g, paused, avail)
-    inc_txt = prefix + inc_txt
     other = other_txt if len(inc_txt) + len(other_txt) + 2 <= width else other_short
     gap = max(1, width - len(inc_txt) - len(other))
     return p(inc_txt[:width - gap - len(other)], inc_role) + (" " * gap) + p(other, other_role)
@@ -1724,12 +1728,18 @@ def _incident_summary(g, paused, width):
         return ("PAUSED - press P to resume", "warn") if paused else ("INFRASTRUCTURE: NORMAL", "good")
     parts = [inc["short_label"] for inc in incidents]
     timed = [f"{part} {inc['remaining_seconds']}s" for part, inc in zip(parts, incidents)]
+    brief = {
+        "gateway": "Gateway", "database": "DB", "timeout": "API",
+        "surge": "Surge", "lag": "Broker", "liquidity": "Liquidity",
+        "audit": "Audit", "reconcile": "Ledger",
+    }
     heading = ("PAUSED | " if paused else "") + ("BOSS WAVE: " if g.boss_active else "")
     candidates = (
         heading + " | ".join(timed),
         heading + " | ".join(parts),
         " | ".join(parts),
         "/".join(parts),
+        "/".join(brief[inc["event"]] for inc in incidents),
     )
     summary = next((line for line in candidates if len(line) <= width), candidates[-1])
     unmitigated = any(inc["unmitigated_outage"] for inc in incidents)
@@ -1748,7 +1758,7 @@ def _recovery_control(option, compact=False):
         status = {"queue full": "full", "SLA held": "held", "low CR": f"{price} low"}.get(status, status)
     elif status == "low CR":
         status = f"{price} (low CR)"
-    if status == "idle" or not status:
+    if not status:
         status = price
     return f"[{key}] {label} {status}"
 

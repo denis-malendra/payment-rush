@@ -3020,6 +3020,11 @@ pre {
     gap: var(--sp-2);
   }
 
+  .incident-lead-actions button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+
   .recovery-bar button {
     min-height: 44px;
     min-width: 44px;

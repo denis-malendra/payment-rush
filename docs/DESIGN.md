@@ -58,7 +58,7 @@ Routing lanes have cooldowns and asynchronous transit time. A dropped acknowledg
 
 ### Incident and recovery displays
 
-The terminal status line and browser incident chips identify concurrent incidents individually. The browser offers additional service-impact details and uses the same engine-supplied recovery costs and availability as the terminal. A breaker holds buffered deadlines while it isolates a lane, and backup can still be activated during the hold. Both editions direct players to check UNKNOWN or reconcile MISMATCH before retrying, and Operations keeps its payment inspection requirement.
+The terminal status line and browser incident chips identify concurrent incidents individually. Compact payment details place the opened record's queue status next to its ID, leaving room for incident labels and the other queue deadline. The browser offers additional service-impact details and uses the same engine-supplied recovery costs and availability as the terminal. Idle backup has a separate label from available free and paid backup. When a focused recovery button becomes unavailable, browser focus moves to Incident details, another available recovery action, or the shift pause button. A breaker holds buffered deadlines while it isolates a lane, and backup can still be activated during the hold. Both editions show the audit award alongside other incident resolutions when they occur together. Both direct players to check UNKNOWN or reconcile MISMATCH before retrying, and Operations keeps its payment inspection requirement.
 
 ### Deterministic simulation & smooth rendering
 
