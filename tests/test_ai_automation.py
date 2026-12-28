@@ -319,6 +319,7 @@ class Review(unittest.TestCase):
     @patch.object(ai, "ci")
     @patch.object(ai, "merge_development")
     @patch.dict(ai.env, AUTO="false", MAXIMUM="2")
+    @patch.dict(ai.env, PROMOTION_FIRST_PR="")
     def test_only_confirmed_merge_completes_review(self, merge, ci, *_):
         b = Mock(items={1: {"state": ai.review}})
         for verdict, checks in [("findings", "success"), ("pass", "pending"), ("pass", "failed")]:
@@ -330,6 +331,19 @@ class Review(unittest.TestCase):
             merge.return_value = merged
             ai.decide(b, 1, 2, "abc", "pass", "evidence")
             b.move.assert_called_with(1, state)
+
+    @patch.dict(ai.env, PROMOTION_FIRST_PR="20", AUTO="false", MAXIMUM="2")
+    @patch.object(ai, "current", return_value=True)
+    @patch.object(ai, "attempts", return_value=0)
+    @patch.object(ai, "comment")
+    @patch.object(ai, "ci", return_value="success")
+    @patch.object(ai, "merge_development")
+    def test_direct_review_keeps_development_open(self, merge, *_):
+        self.assertFalse(ai.direct_review(19))
+        board = Mock(items={1: {"state": ai.review}})
+        ai.decide(board, 1, 20, "abc", "pass", "evidence")
+        merge.assert_not_called()
+        board.move.assert_called_once_with(1, ai.human)
 
     @patch.dict(ai.env, AUTO="true", MAXIMUM="2")
     @patch.object(ai, "current", return_value=True)

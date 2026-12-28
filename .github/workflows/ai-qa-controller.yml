@@ -11,6 +11,7 @@ concurrency:
 permissions:
   contents: read
 env:
+  PROMOTION_FIRST_PR: ${{ vars.PROMOTION_FIRST_PR }}
   BASE: ${{ vars.AI_BASE_BRANCH }}
   OWNER: ${{ vars.AI_PROJECT_OWNER }}
   NUMBER: ${{ vars.AI_PROJECT_NUMBER }}

@@ -721,12 +721,21 @@ def merge_development(n, pr, sha):
     )["merged"]
 
 
+def direct_review(pr):
+    floor = env.get("PROMOTION_FIRST_PR", "")
+    if not floor:
+        return False
+    if not re.fullmatch(r"[1-9][0-9]*", floor):
+        raise ValueError("Invalid promotion threshold")
+    return int(pr) >= int(floor)
+
+
 def decide(b, n, pr, sha, verdict, evidence):
     checks = ci(pr, sha) if verdict == "pass" else "not evaluated"
     state = transition(verdict, checks, automatic(), attempts(pr), limit())
     if not current(pr, n, sha) or b.items[n]["state"] != review:
         return
-    if state == human and merge_development(n, pr, sha):
+    if state == human and not direct_review(pr) and merge_development(n, pr, sha):
         state = done
     comment(
         pr,
@@ -750,7 +759,8 @@ def inspect_pr(b, p, scheduled, automatic_signal=False):
     sha = p["head"]["sha"]
     row = b.items[n]
     if p.get("merged_at"):
-        b.move(n, done)
+        if not direct_review(pr):
+            b.move(n, done)
         return
     if (
         p["state"] != "open"
