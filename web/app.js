@@ -509,7 +509,7 @@ function closeMoreDrawer(restoreFocus = true) {
 
 /* ================= Confirmed Engine Event Processor (Run-Scoped Deduplication) ================= */
 
-function handleEngineEvents(runId, events) {
+function handleEngineEvents(runId, events, view) {
   if (!Array.isArray(events) || !events.length) return;
   const packetLayer = byId("packet-layer");
   const now = performance.now();
@@ -563,17 +563,17 @@ function handleEngineEvents(runId, events) {
         break;
       }
 
-      case "unknown": {
-        audio.play("warn");
-        const msg = `#${ev.reference} status UNKNOWN — select and press C to check before retrying.`;
-        lastEventFeedback = { text: msg, kind: "warn" };
-        announce(msg);
-        break;
-      }
-
+      case "unknown":
       case "mismatch": {
         audio.play("warn");
-        const msg = `#${ev.reference} ledger MISMATCH — select and press C to reconcile before retrying.`;
+        const isOps = view?.ruleset === "operations";
+        const payment = isOps
+          ? (view.queue?.find(tx => tx.id === ev.payment_id)?.display_id || "Payment")
+          : `#${ev.reference}`;
+        const instruction = isOps ? "open the payment and press C" : "select the payment and press C";
+        const status = ev.kind === "unknown" ? "status UNKNOWN" : "ledger MISMATCH";
+        const action = ev.kind === "unknown" ? "check" : "reconcile";
+        const msg = `${payment} ${status} — ${instruction} to ${action} before retrying.`;
         lastEventFeedback = { text: msg, kind: "warn" };
         announce(msg);
         break;
@@ -2707,7 +2707,7 @@ function renderSnapshot() {
   }
 
   applyTheme(frame.theme);
-  handleEngineEvents(frame.run_id, frame.events);
+  handleEngineEvents(frame.run_id, frame.events, frame.view);
 
   if (asciiMode) {
     renderAscii(frame);
@@ -3309,7 +3309,7 @@ consoleEl.addEventListener("click", event => {
     return;
   }
   const btn = event.target.closest("button[data-key]");
-  if (!btn || btn.disabled) return;
+  if (!btn || btn.disabled || btn.getAttribute("aria-disabled") === "true") return;
   if (moreDrawerOpen && btn.closest("#ops-more-drawer")) {
     closeMoreDrawer(false);
   }

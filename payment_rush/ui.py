@@ -1038,12 +1038,13 @@ def _compose_controls_footer(
         row1 = row1 + (" " * max(0, width - cell_width(row1)))
 
     # Row 2: Navigation
+    audit_label = "[A] Impacts" if not read_only and g.active_incidents() else "[A] Audit"
     if read_only:
         nav_plain = "[Left/Right] History  [Esc] Payments list  [A/Q] Return to shift"
     elif detail is None:
-        nav_plain = "[Esc] Queue  [A] Audit"
+        nav_plain = f"[Esc] Queue  {audit_label}"
     else:
-        nav_plain = "[Up/Down] Payment  [Left/Right] History  [Esc] Queue  [A] Audit"
+        nav_plain = f"[Up/Down] Payment  [Left/Right] History  [Esc] Queue  {audit_label}"
     row2 = p(nav_plain[:width].ljust(width), "info")
 
     # Row 3: Global controls
@@ -1056,7 +1057,7 @@ def _compose_controls_footer(
         parts = [_recovery_control(option, compact=True) for option in options.values()]
         controls = (pause_lbl, "[Q] End")
         if len(" ".join(parts + list(controls))) > width:
-            nav = "[Up/Down] Pay [Left/Right] History [Esc] Queue [A] Audit" if detail else "[Esc] Queue [A] Audit"
+            nav = f"[Up/Down] Pay [Left/Right] History [Esc] Queue {audit_label}" if detail else f"[Esc] Queue {audit_label}"
             row2 = p(" ".join((nav, *controls))[:width].ljust(width), "info")
         else:
             parts.extend(controls)
@@ -1781,7 +1782,7 @@ def _game_controls(g, paused, demo, p):
         "[R] Retry confirmed unsettled",
         _recovery_control(recovery["failover"]),
         "[U] Infrastructure shop",
-        "[A] Audit log",
+        "[A] Audit / incidents" if g.active_incidents() else "[A] Audit log",
         "[P] Resume" if paused else "[P] Pause",
         "[?] Help",
         "[Q] End shift / results",
@@ -1999,7 +2000,7 @@ def _enhanced_game_screen(g, paused, theme, color, demo, rows, cols, unicode_bor
     col2 = [
         *(_recovery_control(option) for option in recovery.values()),
         "[U] Infrastructure shop",
-        "[A] Audit log & KPIs",
+        "[A] Audit / incidents" if g.active_incidents() else "[A] Audit log & KPIs",
         "[P] Resume" if paused else "[P] Pause",
     ]
     col3 = [
@@ -2154,11 +2155,29 @@ def audit(g, theme, color, tab="log", payments=None, selection=0, rows=MIN_ROWS,
         tab_bar,
         "-" * 76,
         p(summary[:75], "info"),
-        *[p(f" {t/10:6.1f}s {kind.upper():<5} {msg[:60]}", kind) for t, kind, msg in g.log[:14]],
+    ]
+    incidents = g.active_incidents()
+    recovery = [option for option in g.recovery_options().values() if option["show"]]
+    if incidents:
+        lines.append(p(" ACTIVE INCIDENTS", "accent"))
+        if g.ruleset == "operations" and any(inc["event"] in ("timeout", "reconcile") for inc in incidents):
+            lines.append(" Open the payment before using C to check or reconcile.")
+        for inc in incidents:
+            kind = "bad" if inc["unmitigated_outage"] else "warn"
+            impact = f"{inc['label']} ({inc['remaining_seconds']}s) - {inc['message']}"
+            lines.extend(p(" " + line, kind) for line in wrap(impact, cols - 2, subsequent_indent="  "))
+    if recovery:
+        lines.append(p(" RECOVERY ON RETURN TO SHIFT", "accent"))
+        for option in recovery:
+            action = f"{_recovery_control(option)} - {option['reason']}"
+            lines.extend(p(" " + line, "text") for line in wrap(action, cols - 2, subsequent_indent="  "))
+    footer = [
         "",
         " [TAB] Payments tab    [ENTER / A / Q] Return to shift",
     ]
-    return [clip_ansi(ln, cols - 1) for ln in lines[:rows]]
+    log_rows = max(0, min(14, rows - len(lines) - len(footer)))
+    lines.extend(p(f" {t/10:6.1f}s {kind.upper():<5} {msg[:60]}", kind) for t, kind, msg in g.log[:log_rows])
+    return [clip_ansi(ln, cols - 1) for ln in lines + footer]
 
 
 def achievements(profile, theme, color):
