@@ -2,6 +2,7 @@
 
 ## Unreleased — Payment Rush 2.4 (Game Modes, Watch Demo & Single-Screen Details)
 
+- Isolate automatic rework tests, report blocked publication and audit backlog configuration weekly.
 > Choose Arcade, Career or Sandbox, or watch a 90-second automated shift. Your Career progress and previous records carry over. Earned Survivor and Daily Operator badges appear under Legacy achievements.
 
 ### Game Modes, Career Navigation & Legacy Compatibility
