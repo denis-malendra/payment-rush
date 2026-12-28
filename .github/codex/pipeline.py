@@ -748,7 +748,7 @@ def decide(b, n, pr, sha, verdict, evidence):
         )
 
 
-def inspect_pr(b, p, scheduled):
+def inspect_pr(b, p, scheduled, automatic_signal=False):
     n = identify(p)
     if not n or n not in b.items:
         return
@@ -787,6 +787,14 @@ def inspect_pr(b, p, scheduled):
     if not current(pr, n, sha):
         return
     b.move(n, review)
+    if automatic_signal:
+        # Leave competing heads to scheduled selection, which checks live CI.
+        now = datetime.now(timezone.utc)
+        key = rank((n, row), now)
+        if any(other["open"] and other["state"] == review
+               and rank((number, other), now) < key
+               for number, other in b.items.items()):
+            return
     issue = api(f"issues/{n}")
     Path("task.txt").write_text(json.dumps([issue["title"], issue["body"]]))
     output(issue=n, pr=pr, sha=sha, parent=p["base"]["sha"])
@@ -833,7 +841,7 @@ def prepare(b, event):
         if not identify(p):
             continue
         try:
-            if inspect_pr(b, p, scheduled):
+            if inspect_pr(b, p, scheduled, not scheduled and run["event"] == "pull_request"):
                 return
         except Exception:
             n = identify(p)
