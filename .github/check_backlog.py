@@ -18,7 +18,10 @@ query = """{
     options{name} issueField{... on IssueFieldSingleSelect{options{name}}}
    }
   }}
-  views(first:100){pageInfo{hasNextPage} nodes{name layout filter configuration{
+  views(first:100){pageInfo{hasNextPage} nodes{name layout filter
+   groupByFields(first:20){nodes{... on ProjectV2FieldCommon{name}}}
+   verticalGroupByFields(first:20){nodes{... on ProjectV2FieldCommon{name}}}
+   configuration{
    visibleFields(first:100){nodes{... on ProjectV2FieldCommon{name}}}
   }}}
  }}
@@ -43,6 +46,14 @@ def differences(project, labels, organization):
     for name, layout in standard["Views"].items():
         if views.get(name, {}).get("layout") != layout:
             yield name + " missing or different layout"
+    board = views.get("Priority board", {})
+    for key, axis, expected in (
+        ("groupByFields", "rows", "Status"),
+        ("verticalGroupByFields", "columns", "Priority"),
+    ):
+        actual = [f.get("name") for f in board.get(key, {}).get("nodes", [])]
+        if actual != [expected]:
+            yield f"Priority board {axis}: expected {expected}, found {actual}"
     if views.get("My items", {}).get("filter") != "assignee:@me":
         yield "My items filter"
     if "Backlog" in views:
@@ -53,6 +64,23 @@ def differences(project, labels, organization):
             yield "Backlog card fields or order"
     for label in sorted(set(standard["Labels"]) - set(labels)):
         yield "Missing label " + label
+
+
+def read_project(document, env):
+    # gh exits nonzero on GraphQL permission errors but keeps paths in stdout.
+    run = subprocess.run(
+        ["gh", "api", "graphql", "-f", "query=" + document], env=env, capture_output=True
+    )
+    try:
+        result = json.loads(run.stdout)
+    except ValueError:
+        raise SystemExit("Project query failed without a JSON response") from None
+    if run.returncode or result.get("errors"):
+        for error in result.get("errors", []):
+            path = ".".join(str(k) for k in error.get("path") or [])
+            print(f"Project query {error.get('type', 'error')} at {path or 'unknown path'}")
+        raise SystemExit("Project read failed. Verify project credential access and approval.")
+    return result
 
 
 def main():
@@ -70,11 +98,9 @@ def main():
     if token:
         env["GH_TOKEN"] = token
     elif env.get("GITHUB_ACTIONS"):
-        raise ValueError("Missing project read credential")
+        raise ValueError("Missing project credential secret")
     document = query.replace("OWNER", owner).replace("LOGIN", login).replace("NUMBER", str(number))
-    result = json.loads(subprocess.check_output(["gh", "api", "graphql", "-f", "query=" + document], env=env))
-    if result.get("errors"):
-        raise ValueError("Project read failed")
+    result = read_project(document, env)
     errors = list(differences(result["data"][owner]["projectV2"], labels, owner == "organization"))
     if errors:
         raise SystemExit("Backlog differences\n" + "\n".join(errors))

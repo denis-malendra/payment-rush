@@ -2,6 +2,7 @@
 
 ## Unreleased — Payment Rush 2.4 (Game Modes, Watch Demo & Single-Screen Details)
 
+- Check Status rows and Priority columns in the weekly backlog audit. Separate AI test setup, regression and browser failures in Actions.
 - Isolate automatic rework tests, report blocked publication and audit backlog configuration weekly.
 > Choose Arcade, Career or Sandbox, or watch a 90-second automated shift. Your Career progress and previous records carry over. Earned Survivor and Daily Operator badges appear under Legacy achievements.
 
