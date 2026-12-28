@@ -2,6 +2,7 @@
 
 ## Unreleased — Payment Rush 2.4 (Game Modes, Watch Demo & Single-Screen Details)
 
+- Repair GitHub Projects queries for AI selection and QA on the personal board.
 - Propose a separate production PR for owner review after automatic AI QA and CI pass.
 - Check enabled project workflows weekly and show the actual card order on mismatch.
 - Keep payment evidence clear of routing controls on small screens and restore the queue on return (#14).
