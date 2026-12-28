@@ -965,31 +965,17 @@ def _compose_incident_line2(
             other_role = "info"
     else:
         other_txt = "No other queued"
-        other_short = "No other queued"
+        other_short = "Queue clear"
         other_role = "muted"
 
-    inc_raw, inc_role = _incident_summary(g, paused, False, sep="|")
-    inc_txt = sanitize_detail_text(inc_raw, ascii_only=ascii_only)
-    if detail is not None and not detail["in_queue"]:
-        prefix = "Outside queue | "
-        inc_txt = prefix + inc_txt
-        if inc_role == "good":
-            inc_role = "warn"
-
-    sep = " | "
-    for ot in (other_txt, other_short):
-        if len(inc_txt) + len(sep) + len(ot) <= width:
-            gap = width - len(inc_txt) - len(ot)
-            if gap >= 2:
-                return p(inc_txt, inc_role) + (" " * gap) + p(ot, other_role)
-            return p(inc_txt, inc_role) + p(sep, "muted") + p(ot, other_role)
-
-    # Preserve other earliest SLA unclipped on the right; trim incident description on the left.
-    ot = other_short
-    avail_inc = max(0, width - len(ot) - 2)
-    inc_trim = inc_txt[:avail_inc]
-    gap = max(1, width - len(inc_trim) - len(ot))
-    return p(inc_trim, inc_role) + (" " * gap) + p(ot, other_role)
+    # Fit the incident names and the other deadline before adding any optional detail.
+    prefix = "Outside queue | " if detail is not None and not detail["in_queue"] else ""
+    avail = max(0, width - len(prefix) - len(other_short) - 2)
+    inc_txt, inc_role = _incident_summary(g, paused, avail)
+    inc_txt = prefix + inc_txt
+    other = other_txt if len(inc_txt) + len(other_txt) + 2 <= width else other_short
+    gap = max(1, width - len(inc_txt) - len(other))
+    return p(inc_txt[:width - gap - len(other)], inc_role) + (" " * gap) + p(other, other_role)
 
 
 def _compose_controls_footer(
@@ -1021,6 +1007,9 @@ def _compose_controls_footer(
         st = sanitize_detail_text(detail["status"], ascii_only=ascii_only)
         msg = f"LOCKED | {st} (outside queue{sep_dot}Esc to return)"
         row1 = p(msg[:width].ljust(width), "warn")
+    elif detail["state"] in ("UNKNOWN", "MISMATCH"):
+        action = "Check status" if detail["state"] == "UNKNOWN" else "Reconcile ledger"
+        row1 = p(f"[C] {action} before retrying"[:width].ljust(width), "warn")
     elif detail["state"] in ("CHECK", "RECONCILE"):
         msg = f"LOCKED | Check in progress for {detail['display_id']}"
         row1 = p(msg[:width].ljust(width), "info")
@@ -1059,15 +1048,17 @@ def _compose_controls_footer(
         row3 = p(row3_plain[:width].ljust(width), "muted")
     else:
         pause_lbl = "[P] Resume" if paused else "[P] Pause"
-        parts = ["[F] Backup", "[B] Breaker", "[E] DLQ", "[V] Liquidity"]
-        if width >= 88:
-            parts.append("[U] Shop")
-        parts.append(pause_lbl)
+        options = g.recovery_options()
+        parts = [_recovery_control(option, compact=True) for option in options.values()]
+        controls = (pause_lbl, "[Q] End")
+        if len(" ".join(parts + list(controls))) > width:
+            nav = "[Up/Down] Pay [Left/Right] History [Esc] Queue [A] Audit" if detail else "[Esc] Queue [A] Audit"
+            row2 = p(" ".join((nav, *controls))[:width].ljust(width), "info")
+        else:
+            parts.extend(controls)
         if width >= 96:
-            parts.append("[?] Help")
-        parts.append("[Q] End")
-        spacer = "  " if sum(len(x) for x in parts) + 2 * (len(parts) - 1) <= width else " "
-        row3_plain = spacer.join(parts)
+            parts.extend(("[U] Shop", "[?] Help"))
+        row3_plain = " ".join(parts)
         row3 = p(row3_plain[:width].ljust(width), "text")
 
     return [row1, row2, row3]
@@ -1727,35 +1718,44 @@ def _clock(seconds):
     return f"{minutes:02d}:{seconds:02d}"
 
 
-def _incident_summary(g, paused, demo, sep="|"):
-    if paused:
-        return "PAUSED - press P to resume", "warn"
+def _incident_summary(g, paused, width):
     incidents = g.active_incidents()
-    if incidents:
-        lead = incidents[0]
-        extra = f" {sep} +{len(incidents)-1}" if len(incidents) > 1 else ""
-        prefix = "BOSS WAVE: " if g.boss_active else "INCIDENT: "
-        ev = lead["event"]
-        lane = f"{lead['down_lane']} " if lead["down_lane"] else ""
-        if ev in ("gateway", "database"):
-            if lead["mitigated"]:
-                action = "Mitigated"
-            elif g.failover_cost == 0:
-                action = "F Backup Free | B Breaker"
-            elif g.budget >= g.failover_cost:
-                action = f"F Backup {g.failover_cost} CR | B Breaker"
-            else:
-                action = f"F Backup {g.failover_cost} CR (need {g.failover_cost - g.budget}) | B Breaker"
-            return f"{prefix}{lane}down {sep} {lead['remaining_seconds']}s {sep} {action}{extra}", "bad" if not lead["mitigated"] else "info"
-        if ev == "liquidity":
-            action = f"V Rebalance {g.liquidity_rebalance_cost} CR" if g.budget >= g.liquidity_rebalance_cost else f"V Rebalance ({g.liquidity_rebalance_cost} CR, low)"
-            return f"{prefix}LIQUIDITY {sep} {lead['remaining_seconds']}s {sep} {action}{extra}", "warn"
-        return f"{prefix}{ev.upper()} {sep} {lead['remaining_seconds']}s{extra}", "warn"
-    return "INFRASTRUCTURE: NORMAL", "good"
+    if not incidents:
+        return ("PAUSED - press P to resume", "warn") if paused else ("INFRASTRUCTURE: NORMAL", "good")
+    parts = [inc["short_label"] for inc in incidents]
+    timed = [f"{part} {inc['remaining_seconds']}s" for part, inc in zip(parts, incidents)]
+    heading = ("PAUSED | " if paused else "") + ("BOSS WAVE: " if g.boss_active else "")
+    candidates = (
+        heading + " | ".join(timed),
+        heading + " | ".join(parts),
+        " | ".join(parts),
+        "/".join(parts),
+    )
+    summary = next((line for line in candidates if len(line) <= width), candidates[-1])
+    unmitigated = any(inc["unmitigated_outage"] for inc in incidents)
+    guidance = " | C before retry" if any(inc["event"] in ("timeout", "reconcile") for inc in incidents) else ""
+    if len(summary) + len(guidance) <= width:
+        summary += guidance
+    return summary, "bad" if unmitigated else "warn"
+
+
+def _recovery_control(option, compact=False):
+    key, label, cost, status = (option[field] for field in ("key", "label", "cost", "status"))
+    price = f"{cost} CR" if cost else "Free"
+    if compact:
+        label = "Liq" if key == "V" else label
+        price = f"{cost}CR" if cost else "Free"
+        status = {"queue full": "full", "SLA held": "held", "low CR": f"{price} low"}.get(status, status)
+    elif status == "low CR":
+        status = f"{price} (low CR)"
+    if status == "idle" or not status:
+        status = price
+    return f"[{key}] {label} {status}"
 
 
 def _game_controls(g, paused, demo, p):
     """Two side-by-side vertical lists, with all actions visible at 78x25."""
+    recovery = g.recovery_options()
     gameplay = [
         "[1] Instant",
         "[2] Standard",
@@ -1763,13 +1763,13 @@ def _game_controls(g, paused, demo, p):
         "[4] Reject",
         POLICY_STRIP_COMPACT,
         "[UP/DOWN] or [W/S] Select",
-        "[B] Breaker  [E] DLQ  [V] Liquidity",
-        "",
+        _recovery_control(recovery["breaker"]),
+        _recovery_control(recovery["dlq"]) + "  " + _recovery_control(recovery["rebalance"], compact=True),
     ]
     menu_col = [
-        "[C] Check status",
-        "[R] Retry payment",
-        "[F] Gateway backup",
+        "[C] Check / Reconcile first",
+        "[R] Retry confirmed unsettled",
+        _recovery_control(recovery["failover"]),
         "[U] Infrastructure shop",
         "[A] Audit log",
         "[P] Resume" if paused else "[P] Pause",
@@ -1959,7 +1959,7 @@ def _enhanced_game_screen(g, paused, theme, color, demo, rows, cols, unicode_bor
     ))
 
     # Incident line (19)
-    inc_txt, inc_kind = _incident_summary(g, paused, demo, sep=sep)
+    inc_txt, inc_kind = _incident_summary(g, paused, inner_w - 1)
     lines.append(frame_line(p(" " + inc_txt, inc_kind)))
 
     # Confirmed feedback line (20) + optional extra feedback lines on >= 120x35
@@ -1985,11 +1985,9 @@ def _enhanced_game_screen(g, paused, theme, color, demo, rows, cols, unicode_bor
         "[C] Check / Reconcile",
         "[R] Retry confirmed unsettled",
     ]
+    recovery = g.recovery_options()
     col2 = [
-        "[F] Gateway backup",
-        "[B] Circuit breaker (free)",
-        "[E] Recover DLQ",
-        "[V] Rebalance liquidity",
+        *(_recovery_control(option) for option in recovery.values()),
         "[U] Infrastructure shop",
         "[A] Audit log & KPIs",
         "[P] Resume" if paused else "[P] Pause",
@@ -2077,7 +2075,7 @@ def game_screen(g, paused, theme, color, demo=False, rows=MIN_ROWS, cols=MIN_COL
         f" Showing {start+1 if g.queue else 0}-{min(start+queue_rows, len(g.queue))} of {len(g.queue)}"
         f"   Approved {g.approved} | Review {g.reviewed} | Reject {g.rejected}"
     )
-    inc_txt, inc_kind = _incident_summary(g, paused, demo, sep="|")
+    inc_txt, inc_kind = _incident_summary(g, paused, min(75, cols - 2))
     lines.append(p(" " + inc_txt[:75], inc_kind))
     lines.append(p(" " + g.message[:75], g.message_type))
     lines += ["-" * 76] + _game_controls(g, paused, demo, p)
@@ -2410,7 +2408,7 @@ def demo_screen(
                 ln_txt = p(">", "sel_mark") + ln_txt + p(" <--", "accent")
             body.append(ln_txt)
 
-        inc_txt, inc_kind = _incident_summary(g, False, False, sep="|")
+        inc_txt, inc_kind = _incident_summary(g, False, w - 1)
         body.append(p(" " + inc_txt, inc_kind))
         is_ops = g.ruleset == "operations"
         if is_ops:

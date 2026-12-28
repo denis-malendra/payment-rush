@@ -131,6 +131,7 @@ let lastIntegrityKey = "";
 let lastIncidentSig = "";
 let lastObjectivesSig = "";
 let incidentExpanded = false;
+let latestIncidentView = null;
 let lastEventFeedback = { text: "Select a payment; press 1–4 to send it.", kind: "info" };
 let seenEventKeys = new Set();
 
@@ -451,6 +452,7 @@ function clearGameDomCaches() {
   lastIncidentSig = "";
   lastObjectivesSig = "";
   incidentExpanded = false;
+  latestIncidentView = null;
   lastEventFeedback = { text: "Select a payment; press 1–4 to send it.", kind: "info" };
   seenEventKeys.clear();
   lastDetailOpenedId = null;
@@ -511,6 +513,7 @@ function handleEngineEvents(runId, events) {
   if (!Array.isArray(events) || !events.length) return;
   const packetLayer = byId("packet-layer");
   const now = performance.now();
+  const resolved = [];
 
   for (const ev of events) {
     const evKey = `${runId}:${ev.seq}:${ev.kind}`;
@@ -560,7 +563,7 @@ function handleEngineEvents(runId, events) {
 
       case "unknown": {
         audio.play("warn");
-        const msg = `#${ev.reference} status UNKNOWN — select and press C to check.`;
+        const msg = `#${ev.reference} status UNKNOWN — select and press C to check before retrying.`;
         lastEventFeedback = { text: msg, kind: "warn" };
         announce(msg);
         break;
@@ -568,7 +571,7 @@ function handleEngineEvents(runId, events) {
 
       case "mismatch": {
         audio.play("warn");
-        const msg = `#${ev.reference} ledger MISMATCH — select and press C to reconcile.`;
+        const msg = `#${ev.reference} ledger MISMATCH — select and press C to reconcile before retrying.`;
         lastEventFeedback = { text: msg, kind: "warn" };
         announce(msg);
         break;
@@ -615,7 +618,8 @@ function handleEngineEvents(runId, events) {
           lastEventFeedback = { text: msg, kind: "good" };
           announce(msg);
         } else {
-          lastEventFeedback = { text: `${String(ev.event || "Incident").toUpperCase()} resolved.`, kind: "good" };
+          resolved.push(ev.label);
+          lastEventFeedback = { text: `Resolved: ${resolved.join(", ")}.`, kind: "good" };
         }
         break;
 
@@ -632,7 +636,7 @@ function handleEngineEvents(runId, events) {
         break;
 
       case "breaker_reset":
-        lastEventFeedback = { text: `Circuit breaker closed on ${ev.lane}.`, kind: "info" };
+        lastEventFeedback = { text: `Breaker closed on ${ev.lane}; buffered deadlines resumed.`, kind: "info" };
         break;
 
       case "liquidity_rebalanced":
@@ -681,6 +685,7 @@ function handleEngineEvents(runId, events) {
         break;
     }
   }
+  if (resolved.length) announce(`Resolved: ${resolved.join(", ")}.`);
 }
 
 /* ================= Classic ASCII Renderer (Independent Web Toggle) ================= */
@@ -1250,14 +1255,12 @@ function renderPaymentDetailPanel(v) {
   // Mobile sheet pinned context pills
   byId("detail-ctx-queue").textContent = `Queue ${v.metrics.queue_len}/${v.metrics.queue_limit}`;
   byId("detail-ctx-other-sla").textContent = v.shortest_other_sla !== null && v.shortest_other_sla !== undefined
-    ? `Next SLA: ${v.shortest_other_sla}s`
+    ? `Next SLA: ${v.shortest_other_sla_held ? "HELD " : ""}${v.shortest_other_sla}s`
     : "No other queued";
   const ctxInc = byId("detail-ctx-incident");
   if (v.incidents && v.incidents.length) {
-    const lead = v.incidents[0];
-    const laneLbl = lead.down_lane ? `${lead.down_lane} ` : "";
     ctxInc.hidden = false;
-    ctxInc.textContent = `${laneLbl}${lead.event.toUpperCase()} ${lead.remaining_seconds}s`;
+    ctxInc.textContent = v.incidents.map(inc => inc.short_label).join(" · ");
   } else {
     ctxInc.hidden = true;
   }
@@ -1266,7 +1269,9 @@ function renderPaymentDetailPanel(v) {
   byId("detail-action-id").textContent = `${detail.display_id} · ${detail.status}`;
   byId("detail-action-hint").textContent = detail.read_only
     ? "Read-only · Press Esc or click another row"
-    : detail.actions.length
+    : detail.actions.includes("c")
+      ? detail.state === "MISMATCH" ? "C Reconcile before retrying" : "C Check status before retrying"
+      : detail.actions.length
       ? `Actions: ${detail.actions.map(a => a.toUpperCase()).join(", ")}`
       : "Awaiting engine result";
 
@@ -1361,126 +1366,88 @@ function renderPaymentDetailPanel(v) {
   }
 }
 
+function recoveryPrice(option) {
+  const price = option.cost ? `${option.cost} CR` : "Free";
+  if (option.status === "low CR") return `${price} · low CR`;
+  return option.show && option.status ? option.status : price;
+}
+
 function renderIncidentBanner(v) {
-  const m = v.metrics;
+  latestIncidentView = v;
   const banner = byId("incident-banner");
-  const calm = byId("incident-calm");
-  const sig = JSON.stringify({
-    incidents: v.incidents,
-    budget: m.budget,
-    cost: m.failover_cost,
-    can_failover: v.controls.can_failover,
-    can_breaker: v.controls.can_breaker,
-    can_rebalance: v.controls.can_rebalance,
-    expanded: incidentExpanded,
-  });
+  const actions = byId("incident-lead-actions");
+  const expanded = byId("incident-expanded");
+  const options = Object.values(v.recovery_options);
+  const active = v.incidents.length > 0;
+  const show = active || options.some(option => option.show);
+  const sig = JSON.stringify([
+    v.boss_active, v.incidents.map(({ remaining_ticks, ...inc }) => inc),
+    options, v.paused, incidentExpanded,
+  ]);
   if (sig === lastIncidentSig) return;
   lastIncidentSig = sig;
 
-  if (!v.incidents.length) {
-    banner.hidden = true;
-    calm.hidden = false;
-    incidentExpanded = false;
-    return;
+  banner.hidden = !show;
+  byId("incident-calm").hidden = show;
+  if (!active) incidentExpanded = false;
+  if (!show) return;
+
+  const outage = v.incidents.some(inc => inc.unmitigated_outage);
+  banner.className = "incident-banner" + (outage ? "" : " warn-kind");
+  const summary = byId("incident-lead-text");
+  summary.replaceChildren();
+  const addChip = (text, className) => {
+    const chip = document.createElement("span");
+    chip.className = className;
+    chip.textContent = text;
+    summary.append(chip);
+  };
+  if (v.boss_active) addChip("Boss wave", "incident-heading");
+  for (const inc of v.incidents) {
+    addChip(`${inc.short_label} ${inc.remaining_seconds}s`, "incident-chip");
   }
 
-  calm.hidden = true;
-  banner.hidden = false;
-  const lead = v.incidents[0];
-  const isDown = lead.event === "gateway" || lead.event === "database";
-  banner.className = "incident-banner" + (lead.mitigated ? " mitigated" : !isDown ? " warn-kind" : "");
-
-  const laneName = lead.down_lane
-    ? lead.down_lane.charAt(0) + lead.down_lane.slice(1).toLowerCase()
-    : lead.event.charAt(0).toUpperCase() + lead.event.slice(1);
-  const parts = [];
-  if (lead.cause === "boss_wave") parts.push("BOSS WAVE");
-  parts.push(isDown ? `${laneName} down` : `${laneName} incident`);
-  parts.push(`${lead.remaining_seconds}s`);
-
-  if (isDown && !lead.mitigated) {
-    if (m.failover_cost === 0) {
-      parts.push("F Backup Free");
-    } else if (m.budget >= m.failover_cost) {
-      parts.push(`F Backup ${m.failover_cost} CR`);
-    } else {
-      parts.push(`F Backup ${m.failover_cost} CR (need ${m.failover_cost - m.budget} more)`);
+  // Keep the same buttons mounted as countdowns, credits and incidents change.
+  if (!actions.childElementCount) {
+    for (const option of options) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "incident-cta";
+      button.dataset.recoveryKey = option.key;
+      button.addEventListener("click", () => sendKey(option.key.toLowerCase()));
+      actions.append(button);
     }
-    parts.push("B Breaker");
-  } else if (lead.event === "liquidity") {
-    const lCost = v.liquidity.rebalance_cost;
-    parts.push(m.budget >= lCost ? `V Rebalance ${lCost} CR` : `V Rebalance ${lCost} CR (need ${lCost - m.budget} more)`);
-  } else if (lead.mitigated) {
-    parts.push("Mitigated");
-  } else {
-    parts.push(lead.message);
-  }
-
-  const extraCount = v.incidents.length - 1;
-  if (extraCount > 0) parts.push(`+${extraCount}`);
-
-  byId("incident-lead-text").textContent = parts.join(" · ");
-
-  const actionsWrap = byId("incident-lead-actions");
-  actionsWrap.replaceChildren();
-  if (isDown && !lead.mitigated) {
-    const fBtn = document.createElement("button");
-    fBtn.type = "button";
-    fBtn.className = "incident-cta";
-    fBtn.disabled = !v.controls.can_failover;
-    fBtn.textContent = m.failover_cost === 0 ? "F Backup (Free)" : `F Backup (${m.failover_cost} CR)`;
-    fBtn.title = v.control_reasons.failover;
-    fBtn.addEventListener("click", () => sendKey("f"));
-    actionsWrap.append(fBtn);
-
-    const bBtn = document.createElement("button");
-    bBtn.type = "button";
-    bBtn.className = "incident-cta";
-    bBtn.disabled = !v.controls.can_breaker;
-    bBtn.textContent = "B Breaker";
-    bBtn.title = v.control_reasons.breaker;
-    bBtn.addEventListener("click", () => sendKey("b"));
-    actionsWrap.append(bBtn);
-  } else if (lead.event === "liquidity") {
-    const vBtn = document.createElement("button");
-    vBtn.type = "button";
-    vBtn.className = "incident-cta";
-    vBtn.disabled = !v.controls.can_rebalance;
-    vBtn.textContent = `V Rebalance (${v.liquidity.rebalance_cost} CR)`;
-    vBtn.title = v.control_reasons.rebalance;
-    vBtn.addEventListener("click", () => sendKey("v"));
-    actionsWrap.append(vBtn);
-  }
-
-  if (extraCount > 0) {
-    const expBtn = document.createElement("button");
-    expBtn.type = "button";
-    expBtn.className = "compact-toggle";
-    expBtn.setAttribute("aria-expanded", String(incidentExpanded));
-    expBtn.textContent = incidentExpanded ? "Hide all" : `All (${v.incidents.length})`;
-    expBtn.addEventListener("click", () => {
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "compact-toggle";
+    toggle.setAttribute("aria-controls", expanded.id);
+    toggle.addEventListener("click", () => {
       incidentExpanded = !incidentExpanded;
-      lastIncidentSig = "";
-      if (latestFrame && latestFrame.state === "game") renderIncidentBanner(latestFrame.view);
+      renderIncidentBanner(latestIncidentView);
     });
-    actionsWrap.append(expBtn);
+    actions.append(toggle);
   }
+  for (const option of options) {
+    const button = actions.querySelector(`[data-recovery-key="${option.key}"]`);
+    button.hidden = !option.show;
+    button.disabled = v.paused || !option.enabled;
+    button.textContent = `${option.key} ${option.label} · ${recoveryPrice(option)}`;
+    button.title = option.reason;
+  }
+  const toggle = actions.lastElementChild;
+  toggle.hidden = !active;
+  toggle.setAttribute("aria-expanded", String(incidentExpanded));
+  toggle.textContent = incidentExpanded ? "Hide details" : "Incident details";
 
-  const expandedBox = byId("incident-expanded");
-  expandedBox.hidden = !(extraCount > 0 && incidentExpanded);
-  expandedBox.replaceChildren();
-  if (!expandedBox.hidden) {
-    v.incidents.forEach(inc => {
+  expanded.hidden = !active || !incidentExpanded;
+  expanded.replaceChildren();
+  if (!expanded.hidden) {
+    for (const inc of v.incidents) {
       const row = document.createElement("div");
       row.className = "incident-sub-item";
-      const left = document.createElement("span");
-      const laneLbl = inc.down_lane ? `${inc.down_lane} ` : "";
-      left.textContent = `${laneLbl}${inc.event.toUpperCase()} — ${inc.message}`;
-      const right = document.createElement("span");
-      right.textContent = `${inc.remaining_seconds}s`;
-      row.append(left, right);
-      expandedBox.append(row);
-    });
+      row.textContent = `${inc.label} · ${inc.message}`;
+      expanded.append(row);
+    }
   }
 }
 
@@ -1945,27 +1912,27 @@ function renderGameView(v, isDemo = false) {
   retryPayBtn.setAttribute("aria-disabled", String(!c.can_retry));
   retryPayBtn.title = r.retry || "";
 
-  const failoverBtn = byId("btn-failover");
-  failoverBtn.classList.toggle("highlight", c.can_failover);
-  failoverBtn.setAttribute("aria-disabled", String(!c.can_failover));
-  failoverBtn.title = r.failover || "";
-  byId("btn-failover-cost").textContent = m.failover_cost === 0 ? "Free" : `${m.failover_cost} CR`;
-
-  const breakerBtn = byId("btn-breaker");
-  breakerBtn.classList.toggle("highlight", c.can_breaker);
-  breakerBtn.setAttribute("aria-disabled", String(!c.can_breaker));
-  breakerBtn.title = r.breaker || "";
-
-  const dlqBtn = byId("btn-dlq");
-  dlqBtn.classList.toggle("highlight", c.can_dlq);
-  dlqBtn.setAttribute("aria-disabled", String(!c.can_dlq));
-  dlqBtn.title = r.dlq || "";
+  const recoveryButtons = {
+    failover: "btn-failover",
+    breaker: "btn-breaker",
+    dlq: "btn-dlq",
+    rebalance: "btn-liquidity",
+  };
+  for (const [name, id] of Object.entries(recoveryButtons)) {
+    const option = v.recovery_options[name];
+    const button = byId(id);
+    button.classList.toggle("highlight", !v.paused && option.enabled && option.show);
+    button.setAttribute("aria-disabled", String(v.paused || !option.enabled));
+    button.title = option.reason;
+    let price = name === "failover" ? byId("btn-failover-cost") : button.querySelector(".recovery-price");
+    if (!price) {
+      price = document.createElement("span");
+      price.className = "recovery-price";
+      button.append(" ", price);
+    }
+    price.textContent = recoveryPrice(option);
+  }
   byId("btn-dlq-badge").textContent = String(v.broker.dlq_count);
-
-  const liqBtn = byId("btn-liquidity");
-  liqBtn.classList.toggle("highlight", c.can_rebalance && v.liquidity.value < 55);
-  liqBtn.setAttribute("aria-disabled", String(!c.can_rebalance));
-  liqBtn.title = r.rebalance || "";
 
   const pauseLabel = v.paused ? '<kbd>P</kbd> Resume' : '<kbd>P</kbd> Pause';
   byId("btn-pause").innerHTML = pauseLabel;

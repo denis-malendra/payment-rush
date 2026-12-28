@@ -56,6 +56,10 @@ Routing lanes have cooldowns and asynchronous transit time. A dropped acknowledg
 - **Anchored history scrolling & overflow fallback (`ui.DetailScrollState`)**: `Left`/`Right` scrolls reverse-chronological events (including same-tick ties) in place while pinning the top visible event across live arrivals and viewport resizes. Unusually long descriptive values mark trailing `~` only after padding/label compression and expose full wrapped text inside the history area via `.` (`[.] Full text`).
 - **Dynamic browser ASCII sizing (`BrowserSession.set_ascii_viewport` + `web/app.js`)**: measures the visible `.screen` container from computed monospace cell width and line height via `ResizeObserver`, `visualViewport`, and font-load completion coalesced per animation frame, clamping small viewports to a scrollable `78×25` grid without pausing simulation or altering graphical Command Center controls.
 
+### Incident and recovery displays
+
+The terminal status line and browser incident chips identify concurrent incidents individually. The browser offers additional service-impact details and uses the same engine-supplied recovery costs and availability as the terminal. A breaker holds buffered deadlines while it isolates a lane, and backup can still be activated during the hold. Both editions direct players to check UNKNOWN or reconcile MISMATCH before retrying, and Operations keeps its payment inspection requirement.
+
 ### Deterministic simulation & smooth rendering
 
 The game uses a 10 Hz deterministic, single-threaded engine (`TICKS = 10`). Arrival RNG, event RNG, and per-payment outcome RNG remain separate so deterministic daily sequences stay independent of routing decisions. In the browser, visual motion (packet transit along SVG paths and SLA bars) is smoothly interpolated via `requestAnimationFrame` between 10 Hz engine ticks without altering simulation decisions, simulating expiry between frames, or leaking hidden `outcome_settled` / `unknown` flags. Virtual time pauses for shops, help, audit, resizing, player pause, and hidden browser tabs.
