@@ -15,6 +15,20 @@ class Policy(unittest.TestCase):
                        base=dict(ref="main-dev",sha="base"),comments=1,changed_files=1,html_url="example")
         self.good = dict(user=dict(login="qa"),body="AI QA new Human review\nVerdict pass. CI success.\n")
 
+    def test_application_scope(self):
+        check = p.scope["category"]
+        for project, path in (("news-app", "backend-go/internal/app/source_jobs.go"),
+                              ("bankplanner", "backend/application/bank_profiles.py"),
+                              ("payment-rush", "payment_rush/browser.py")):
+            self.assertEqual(check(project, path, "modified"), "app")
+            for bad in ("web/../app.js", ".github/actions/run.py", "docs/AGENTS.md",
+                        "backend/api/auth.py", "backend/domain/interest_rates.py",
+                        "backend-go/internal/app/auth_routes.go", "payment_rush/storage.py"):
+                self.assertIsNone(check(project, bad, "added"))
+            self.assertIsNone(check(project, path, "removed"))
+        with self.assertRaises(ValueError):
+            p.scope["budget"]([dict(filename="x", additions=1000, deletions=1)])
+
     def test_qa(self):
         self.assertTrue(p.verified(self.pr,[self.good],"qa"))
         self.assertFalse(p.verified(self.pr,[self.good],"other"))

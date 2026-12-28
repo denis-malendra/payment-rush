@@ -2,6 +2,7 @@
 
 ## Unreleased — Payment Rush 2.4 (Game Modes, Watch Demo & Single-Screen Details)
 
+- Expand reviewed AI application edits, require test coverage and retry failed development checks on fresh runners.
 - Derive missing AI ticket sizing and explain skipped or oversized work before pickup.
 - Repair GitHub Projects queries for AI selection and QA on the personal board.
 - Propose a separate production PR for owner review after automatic AI QA and CI pass.
