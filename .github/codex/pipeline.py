@@ -357,8 +357,17 @@ def selection_note(n, reason, live):
 
 def timeline_pr(events):
     for event in events:
-        issue = (event.get("source") or {}).get("issue") or {}
+        if not isinstance(event, dict):
+            continue
+        source = event.get("source")
+        if not isinstance(source, dict):
+            continue
+        issue = source.get("issue") or {}
+        if not isinstance(issue, dict):
+            continue
         pull = issue.get("pull_request") or {}
+        if not isinstance(pull, dict):
+            continue
         url = pull.get("html_url") or issue.get("html_url", "")
         if pull and re.fullmatch(r"https://github.com/[\w.-]+/[\w.-]+/pull/[1-9]\d*", url):
             return url
@@ -386,6 +395,9 @@ def select_ready(b, live):
             block_pickup(b, n, f"The claim branch `{branch(n)}` exists. Check for an unfinished run.", live)
             continue
         issue = api(f"issues/{n}")
+        if not isinstance(issue, dict):
+            block_pickup(b, n, "The issue response was invalid.", live)
+            continue
         if issue["state"] != "open" or "pull_request" in issue:
             block_pickup(b, n, "Only open issues can be selected.", live)
             continue
@@ -405,6 +417,10 @@ def select_ready(b, live):
             continue
         if selected is None:
             selected = n
+        else:
+            selection_note(
+                n, "Waiting because another ticket ranked first. Each run takes one ticket.", live
+            )
     return selected
 
 
