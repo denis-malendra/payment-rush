@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-python -m unittest discover -s tests -v
+bash "$(dirname "$0")/redis-ci.sh" python -m unittest discover -s tests -v
 python -m payment_rush --headless-demo --seed 42
 python -m payment_rush --headless-demo --mode career --stage 8 --seed 42
 python -m payment_rush --headless-demo --mode sandbox --scenario scenarios/incident-drill.json

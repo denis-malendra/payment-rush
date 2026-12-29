@@ -400,6 +400,12 @@ class Review(unittest.TestCase):
 
 
 class Boundary(unittest.TestCase):
+    def test_existing_game_tests(self):
+        ai.validate("tests/test_game.py", "M", "100644", b"assert True")
+        for path in ("tests/test_ai_automation.py", "tests/test_profile_validation.py", "backend/main.py"):
+            with self.assertRaises(ValueError):
+                ai.validate(path, "M", "100644", b"data")
+
     def test_protected(self):
         for path in [
             "AGENTS.md",
