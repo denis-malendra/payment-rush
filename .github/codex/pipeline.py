@@ -483,6 +483,10 @@ def validate(path, status, mode, data):
 
     if re.fullmatch(r"tests/test_ai_[a-z0-9_]+\.py", path) and status == "A":
         return
+    if status == "M" and re.fullmatch(
+        r"tests/test_(?:game|browser|v21|v22_v23|v24_details|v24_modes_demo|ai_incident_(?:followup|inspection|recovery)|ai_keyboard_motion)\.py", path
+    ):
+        return
     if status != "M" or not re.fullmatch(
         r"payment_rush/(engine|browser|ui|demo|tutorial|payment_details)\.py|web/(app\.js|style\.css)|docs/DESIGN\.md",
         path,

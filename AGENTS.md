@@ -106,3 +106,11 @@ Check the current branch, working tree, and relevant tests first. Do not overwri
 3. Browser and terminal share consistent game rules. No regression to keyboard, touch, responsiveness, determinism, score accuracy or privacy.
 4. Update affected README/design documentation and CHANGELOG for player-visible or architectural changes.
 5. Explain what changed, key files, behavior before/after, testing results, design assumptions, limitations, and remaining work. Provide reproducible PowerShell commands when the owner must apply or run changes.
+
+## Backend regression work
+Test-only PRs are allowed. Preserve existing assertions and add meaningful coverage.
+Read relevant application code for context. Never edit backend/main.py, security
+controls, credentials, deployment or infrastructure. Only automated Linux CI tests
+may use the disposable REDIS_TEST_SOCKET Unix socket (from ci_redis import socket_path in CI tests). Never connect to a Redis
+host, production service or credentials. Model and QA steps have no Redis access.
+Use existing game, browser, incident and tutorial tests under tests/ or new tests/test_ai_<slug>.py. No changes to automation, packaging, security or storage tests.
