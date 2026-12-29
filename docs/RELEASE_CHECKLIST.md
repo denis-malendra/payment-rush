@@ -8,6 +8,7 @@
 - [ ] Verify source launch and manual interactive controls on Windows Terminal, PowerShell and CMD.
 - [ ] Verify source launch and packaged control behavior on macOS Terminal (Intel / Apple Silicon as applicable).
 - [ ] Verify Linux terminal on x64 and ARM64 where available.
+- [ ] On physical iOS and Android devices, start a shift, open a queued payment with a tap, and route it with the on-screen controls. Switch apps mid-shift, return after several seconds, and verify the shift and payment clocks resume without catching up.
 - [ ] At 78×25, 99×30, 100×29, 100×30, and 120×35 (T01/T02): verify compact/enhanced layout switching, Display Auto/Classic/Enhanced, UTF-8 vs ASCII fallback, `--no-color` / `NO_COLOR`, resize shrink/restore preserving pause state, and clean cursor/console teardown.
 - [ ] Guided first shift (T08): complete all 5 tutorial steps in terminal and browser, trigger wrong-action guidance on each step, test Step 5 `B` note and `F` (`65 CR`) -> `2`, test Skip and Replay, verify disabled saving and Clear Data reset `tutorial_v1_seen`, and confirm seeded runs and daily seeds are unaffected.
 - [ ] Selection, deadlines & states (T03/T04/T05): verify duplicate-reference selection stability, press-to-release selection race cancellation (`"Selection changed. Choose a payment."`), exact deadline thresholds (61/60/31/30/1/0 ticks), breaker hold freeze/resume with zero fill drift, and hints for `NEW`, `UNKNOWN`, `CHECK`, `RETRY`, `MISMATCH`, `RECONCILE`, and empty queue.
@@ -19,6 +20,26 @@
 - [ ] Complete Career mission 1, reopen process, verify next mission, local best, theme and achievements persist; verify Sandbox and Watch Demo never record scores.
 - [ ] Review docs/README and confirm archive names/permissions.
 - [ ] Confirm package unsigned/not notarized status is understood. No security bypass required.
+
+### Cross-platform gameplay regression
+
+Run each applicable check twice. Record the OS and architecture, browser engine and version, elapsed times, skip reasons, and failure screenshots with the release checks.
+
+- `python -m unittest discover -s tests -p test_ai_terminal_resize_clock.py -v` checks the shared terminal game loop with a controlled clock and simulated terminal sizes. Source-test discovery runs it on every host. It checks the shift and the queued payment at tick resolution after six seconds below the minimum size, both during live play and with `P` already active. The native checks below cover OS-specific console behavior.
+- `python -m unittest discover -s tests -p test_ai_cross_platform_gameplay.py -v` runs the Linux/macOS PTY check and the browser adapter smoke tests for installed Playwright engines. The PTY check covers startup, resizing during a paused shift, and cursor, screen, and terminal-mode restoration.
+- `python -m unittest discover -s tests -p test_ai_windows_console_gameplay.py -v` runs the Windows source game in a disposable console and checks startup, pause across resize, resume, and cursor and console-mode restoration after quitting from the undersized warning. The release native jobs discover this check and the POSIX check where supported. Runners without a usable Windows console report a skip. Keep the manual native executable and physical-device checks above.
+- The Pages smoke job provisions Chromium after Python discovery and checks startup and touch routing with the built archive. The offline check below adds controlled visibility and frame timing assertions for the shift and payment clocks. Use an existing Playwright installation and the pinned Pyodide 0.27.7 runtime assets to run it in Chromium, Firefox, and WebKit. Missing assets and browsers are reported as skips. `--artifacts` saves a failure screenshot when the browser page is available, and the diagnostic output includes the engine, failing phase and asset errors.
+
+```sh
+python tests/test_ai_portable_browser_gameplay.py -v --pyodide-dir path/to/pyodide --artifacts path/to/browser-failures
+```
+
+Repeat with `--headed` on a runner with a display to also test a real browser tab switch. The test reports when the browser fails to emit a native hidden event. Record Firefox and WebKit runs separately from the existing Chromium Pages job.
+
+- [ ] Record two provisioned offline browser runs per engine and retain the logs and any failure screenshots. Trusted CI wiring for the offline browser check and its failure artifacts is pending.
+- [ ] Record macOS PTY and Windows console results from the native jobs, including any console skips.
+
+Development verification on Linux x86_64 passed twice for the PTY and adapter suite (2.53 s and 2.62 s, including three browser skips per run) and the terminal clock regression (0.013 s and 0.012 s). Playwright browser executables and a provisioned Pyodide runtime were unavailable for local browser verification.
 
 ## Public release
 
