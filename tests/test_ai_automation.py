@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, patch, call
 
 spec = importlib.util.spec_from_file_location(
     "controller", Path(__file__).resolve().parents[1] / ".github/codex/pipeline.py"
@@ -92,6 +92,7 @@ class ProjectsAPI(unittest.TestCase):
             list(ai.connection("fields", "id"))
 
 
+@patch.object(ai, "repo", "org/repo")
 class Dispatch(unittest.TestCase):
     def setUp(self):
         self.items = {
@@ -132,30 +133,17 @@ class Dispatch(unittest.TestCase):
             "source": {"issue": {
                 "number": 45, "state": "closed", "body": "Closes #1\r\n\r\nChanges",
                 "repository_url": "https://api.github.com/repos/org/repo",
-                "pull_request": {"merged_at": "2026-01-02"},
+                "pull_request": {"merged_at": "2026-01-02", "html_url": "https://github.com/org/repo/pull/45"},
             }},
         }
 
-    @patch.object(ai, "repo", "org/repo")
-    @patch.object(ai, "api")
-    def test_only_confirmed_development_merge(self, api):
+    def test_timeline_requires_pr_and_accepts_closed_unmerged(self):
         event = self.evidence()
         source = event["source"]["issue"]
-        api.return_value = {"base": {"ref": ai.base}, "merged_at": "2026-01-02"}
-        self.assertEqual(ai.implementation(1, [event]), 45)
-        for obj, change in [
-            (source, {"body": "See #1"}),
-            (source, {"body": "Fixes #10"}),
-            (source, {"repository_url": "https://api.github.com/repos/other/repo"}),
-            (source["pull_request"], {"merged_at": None}),
-            (event, {"created_at": "2026-01-03"}),
-            (api.return_value, {"base": {"ref": "release"}}),
-            (api.return_value, {"merged_at": None}),
-        ]:
-            with self.subTest(change=change), patch.dict(obj, change):
-                self.assertIsNone(ai.implementation(1, [event]))
-        reopened = {"event": "reopened", "created_at": "2026-01-03"}
-        self.assertIsNone(ai.implementation(1, [event, reopened]))
+        source["pull_request"]["merged_at"] = None
+        self.assertEqual(ai.timeline_pr([event]), "https://github.com/org/repo/pull/45")
+        del source["pull_request"]
+        self.assertIsNone(ai.timeline_pr([event]))
 
     @patch.object(ai, "repo", "org/repo")
     @patch.object(ai, "latest", return_value="")
@@ -173,7 +161,7 @@ class Dispatch(unittest.TestCase):
                 b.move.assert_not_called()
         b.move.assert_called_once_with(1, ai.done)
         comment.assert_called_once_with(
-            1, "AI selection — Already implemented in https://github.com/org/repo/pull/45"
+            1, "The issue was treated in https://github.com/org/repo/pull/45."
         )
 
     @patch.object(ai, "latest", return_value="")
@@ -192,11 +180,11 @@ class Dispatch(unittest.TestCase):
         b = Mock(items=self.items)
         self.assertEqual(ai.select_ready(b, True), 5)
         notes = dict(c.args for c in comment.call_args_list)
-        for n, reason in [(1, "PR #7"), (2, "timeline"), (3, "claim branch"),
+        for n, reason in [(1, "/pull/7."), (2, "/pull/45."), (3, "claim branch"),
                           (4, "protected"), (6, "Waiting")]:
             self.assertIn(reason, notes[n])
         self.assertNotIn(5, notes)
-        b.move.assert_not_called()
+        self.assertEqual(b.move.call_args_list, [call(1, ai.done), call(2, ai.done)])
         latest.return_value = notes[6] + "\n\n[Run evidence](url)"
         comment.reset_mock()
         ai.selection_note(6, notes[6].split(" — ")[1], True)
