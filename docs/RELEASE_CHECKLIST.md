@@ -23,11 +23,17 @@
 
 ### Cross-platform gameplay regression
 
-Run `python -m unittest discover -s tests -p test_ai_cross_platform_gameplay.py -v` in an environment with the target platforms or browser engines already available. Record the platform, browser engine and version, elapsed time, and any skip reason with the release checks.
+Run each applicable check twice. Record the OS and architecture, browser engine and version, elapsed times, skip reasons, and failure screenshots with the release checks.
 
-- Chromium, Firefox, and WebKit each have a separate offline check for startup, touch routing, and the clock when page visibility changes. The checks use emulated touch and visibility and forward game actions to the Python browser adapter. Missing Playwright browser installations are reported as skips.
-- The Linux and macOS PTY check exercises native startup, shrink and restore during a paused shift, and restoration of the cursor, screen, and terminal mode on exit. Windows console startup, resize, and teardown are covered by the manual checks above. Confirm on Windows that exiting from the undersized warning restores the cursor and returns control to the shell.
-- The Pages smoke job checks the portable archive in Chromium. Its Python test discovery runs before Playwright installation. Record the optional engine checks separately when run with Playwright already installed.
+- `python -m unittest discover -s tests -p test_ai_cross_platform_gameplay.py -v` runs the Linux/macOS PTY check and the browser adapter smoke tests for installed Playwright engines. The PTY check covers startup, resizing during a paused shift, and cursor, screen, and terminal-mode restoration.
+- `python -m unittest discover -s tests -p test_ai_windows_console_gameplay.py -v` runs the Windows source game in a disposable console and checks startup, pause across resize, resume, and cursor and console-mode restoration after quitting from the undersized warning. The release native jobs discover this check and the POSIX check where supported. Runners without a usable Windows console report a skip. Keep the manual native executable and physical-device checks above.
+- The Pages smoke job provisions Chromium after Python discovery and checks the built archive. For the offline Chromium, Firefox, and WebKit runs below, use an existing Playwright installation and the pinned Pyodide 0.27.7 runtime assets. The test builds a fresh site and archive, loads both locally through Playwright, taps to open and route a seeded payment, and checks the shift and payment clocks with controlled visibility and frame timing. Missing assets and browsers are reported as skips. `--artifacts` saves a failure screenshot when the browser page is available, and the diagnostic output includes the engine, failing phase and asset errors.
+
+```sh
+python tests/test_ai_portable_browser_gameplay.py -v --pyodide-dir path/to/pyodide --artifacts path/to/browser-failures
+```
+
+Repeat with `--headed` on a runner with a display to also test a real browser tab switch. The test reports when the browser fails to emit a native hidden event. Record Firefox and WebKit runs separately from the existing Chromium Pages job.
 
 ## Public release
 
