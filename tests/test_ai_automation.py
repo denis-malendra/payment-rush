@@ -129,7 +129,9 @@ class Dispatch(unittest.TestCase):
                 board.fill(1, "estimate", 5)
 
     def test_ready_sizing(self):
-        with patch.object(ai, "selection_note") as note:
+        with patch.object(ai, "selection_note") as note, patch.object(
+            ai, "api", return_value=[{"name": "ai-blocked"}]
+        ):
             for size, points in [("XS", 1), ("S", 2), ("M", 3), ("L", 5), ("XL", 8)]:
                 for key, value in [("size", size), ("estimate", points)]:
                     row = dict(size=size, estimate=points)
@@ -141,7 +143,7 @@ class Dispatch(unittest.TestCase):
                     self.assertEqual(ai.prepare_size(board, 1, True), points <= 5)
                     board.fill.assert_called_once_with(1, key, value)
                     if points == 8:
-                        note.assert_called_with(1, ai.SPLIT, True)
+                        note.assert_called_with(1, "Pickup blocked. " + ai.SPLIT, True)
                         board.move.assert_called_once_with(1, "Blocked")
                     else:
                         board.move.assert_not_called()
@@ -149,7 +151,7 @@ class Dispatch(unittest.TestCase):
                 board = Mock(items={1: row})
                 self.assertFalse(ai.prepare_size(board, 1, True))
                 board.fill.assert_not_called()
-                board.move.assert_not_called()
+                board.move.assert_called_once_with(1, "Blocked")
 
     def test_priority_and_eligibility(self):
         self.items[1]["open"] = False
@@ -189,6 +191,7 @@ class Dispatch(unittest.TestCase):
         source = event["source"]["issue"]
         source["pull_request"]["merged_at"] = None
         self.assertEqual(ai.timeline_pr([event]), "https://github.com/org/repo/pull/45")
+        self.assertIsNone(ai.timeline_pr(["unexpected timeline data"]))
         del source["pull_request"]
         self.assertIsNone(ai.timeline_pr([event]))
 
@@ -215,15 +218,26 @@ class Dispatch(unittest.TestCase):
     @patch.object(ai, "comment")
     @patch.object(ai, "ref", side_effect=["claimed", None, None, None])
     @patch.object(ai, "api")
-    def test_skip_reasons_and_one_selection(self, api, ref, comment, latest):
+    @patch.object(ai, "pages")
+    def test_skip_reasons_and_one_selection(self, pages, api, ref, comment, latest):
         pr = {"number": 7, "head": {"ref": "feature"}, "title": "Fix #1", "body": ""}
         event = self.evidence()
         event["source"]["issue"]["state"] = "open"
         issue = {"title": "Play", "state": "open", "body": ""}
-        api.side_effect = [
-            [pr], [event], [], [], dict(issue, body=".github/codex/pipeline.py"),
-            [], issue, [], issue,
-        ]
+        def page_response(path):
+            if path == "pulls?state=all":
+                return iter([pr])
+            if path == "issues/2/timeline":
+                return iter([event])
+            return iter([])
+        pages.side_effect = page_response
+        def api_response(path, data=None, method=None, project=None):
+            if path.endswith("/labels"):
+                return [{"name": "ai-blocked"}]
+            if path == "issues/4":
+                return dict(issue, body=".github/codex/pipeline.py")
+            return issue
+        api.side_effect = api_response
         b = Mock(items=self.items)
         self.assertEqual(ai.select_ready(b, True), 5)
         notes = dict(c.args for c in comment.call_args_list)
@@ -231,7 +245,15 @@ class Dispatch(unittest.TestCase):
                           (4, "protected"), (6, "Waiting")]:
             self.assertIn(reason, notes[n])
         self.assertNotIn(5, notes)
-        self.assertEqual(b.move.call_args_list, [call(1, ai.done), call(2, ai.done)])
+        self.assertEqual(
+            b.move.call_args_list,
+            [
+                call(1, ai.done),
+                call(2, ai.done),
+                call(3, "Blocked"),
+                call(4, "Blocked"),
+            ],
+        )
         latest.return_value = notes[6] + "\n\n[Run evidence](url)"
         comment.reset_mock()
         ai.selection_note(6, notes[6].split(" — ")[1], True)
