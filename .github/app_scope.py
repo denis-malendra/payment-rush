@@ -25,6 +25,13 @@ def category(project, path, status):
                        for p in path.split("/"))):
         return None
     app, test = RULES[project]
+    if project == "payment-rush":
+        if path in {"tests/test_profile_validation.py", "tests/test_packaging.py", "tests/test_terminal_pty.py"}:
+            return None
+        if status == "modified" and re.fullmatch(
+            r"tests/test_ai_(?:incident_(?:followup|inspection|recovery)|keyboard_motion)\.py", path
+        ):
+            return "test"
     if re.fullmatch(r"tests/test_ai_[a-z0-9_]+\.py", path):
         return "test" if status == "added" and project != "news-app" else None
     if re.fullmatch(test, path):

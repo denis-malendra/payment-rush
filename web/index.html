@@ -89,7 +89,7 @@
         <!-- Loading & Error Recovery View -->
         <div id="view-loading" class="view-pane loading-pane">
           <div id="loading-spinner" class="loading-spinner" aria-hidden="true"></div>
-          <p id="loading-text" class="loading-phase">Loading Python</p>
+          <p id="loading-text" class="loading-phase" tabindex="-1">Loading Python</p>
           <p id="loading-detail" class="loading-detail">Preparing the Python simulation runtime in your browser.</p>
           <div id="loading-error-actions" class="loading-error-actions" hidden>
             <button id="loading-retry-btn" type="button" class="btn-start">Retry loading</button>
@@ -339,16 +339,16 @@
           <div class="hud-top">
             <div class="hud-brand">
               <span class="hud-logo">PAYMENT RUSH</span>
-              <span id="hud-mode" class="badge-mode">ARCADE</span>
+              <span id="hud-mode" class="badge-mode" tabindex="-1">ARCADE</span>
               <span id="hud-ruleset" class="badge-ruleset" hidden>OPERATIONS</span>
               <span id="hud-stage" class="badge-stage">Stage 1/8</span>
               <span id="hud-boss" class="badge-boss" hidden>BOSS WAVE</span>
               <span id="hud-paused" class="badge-paused" hidden>PAUSED</span>
             </div>
             <div class="hud-top-actions">
-              <span id="mobile-clock-chip" class="mobile-hud-chip mono-strong" aria-label="Shift time">01:30</span>
+              <span id="mobile-clock-chip" class="mobile-hud-chip mono-strong" role="timer" aria-label="Shift time">01:30</span>
               <span id="mobile-integrity-chip" class="mobile-hud-chip mono-strong" aria-label="Integrity">Integrity 5/5</span>
-              <button type="button" id="btn-hud-pause" data-key="p" aria-label="Pause shift (P)"><kbd>P</kbd> Pause</button>
+              <button type="button" id="btn-hud-pause" data-key="p"><kbd>P</kbd> Pause</button>
               <button type="button" id="btn-metrics-toggle" class="mobile-only-btn" aria-expanded="false" aria-controls="kpi-collapsible">Stats</button>
             </div>
           </div>
@@ -480,7 +480,7 @@
                 </g>
 
                 <!-- Dynamic Animated Packets Layer -->
-                <g id="packet-layer"></g>
+                <g id="packet-layer" aria-hidden="true"></g>
               </svg>
             </div>
           </div>
@@ -539,7 +539,7 @@
                   </div>
                 </div>
 
-                <div id="detail-scroll-body" class="detail-scroll-body">
+                <div id="detail-scroll-body" class="detail-scroll-body" tabindex="0" role="region" aria-label="Payment evidence and history">
                   <div class="detail-top-meta">
                     <span id="detail-ref" class="mono-strong">Ref 000000</span>
                     <span id="detail-source" class="src-tag">Mobile</span>
@@ -713,13 +713,13 @@
             <span id="audit-kpi-pill" class="pill">Availability: 100%</span>
           </div>
           <div class="audit-tabs" role="tablist" aria-label="Audit views">
-            <button type="button" id="audit-tab-log" role="tab" aria-selected="true" class="chip-btn">Audit Log</button>
-            <button type="button" id="audit-tab-payments" role="tab" aria-selected="false" class="chip-btn">Payments <span id="audit-payments-count">(0)</span></button>
+            <button type="button" id="audit-tab-log" role="tab" aria-selected="true" aria-controls="audit-log-panel" class="chip-btn">Audit Log</button>
+            <button type="button" id="audit-tab-payments" role="tab" aria-selected="false" aria-controls="audit-payments-panel" tabindex="-1" class="chip-btn">Payments <span id="audit-payments-count">(0)</span></button>
           </div>
-          <div id="audit-log-panel">
-            <div id="audit-list" class="audit-list"></div>
+          <div id="audit-log-panel" role="tabpanel" aria-labelledby="audit-tab-log">
+            <div id="audit-list" class="audit-list" tabindex="0" role="region" aria-label="Recent audit events"></div>
           </div>
-          <div id="audit-payments-panel" hidden>
+          <div id="audit-payments-panel" role="tabpanel" aria-labelledby="audit-tab-payments" hidden>
             <div id="audit-payments-list" class="audit-payments-list" role="listbox" aria-label="Current shift payments"></div>
             <section id="audit-detail-panel" class="payment-detail-panel audit-detail-panel" role="region" aria-label="Read-only payment record" hidden>
               <div class="detail-head-row">
@@ -975,7 +975,7 @@
           </div>
           <div class="records-section">
             <h3 id="rec-history-heading">Recent Shift History</h3>
-            <div class="history-table-wrap">
+            <div class="history-table-wrap" tabindex="0" role="region" aria-labelledby="rec-history-heading">
               <table class="data-table" id="rec-history-table" aria-label="Recent shift history">
                 <thead>
                   <tr>
@@ -1007,7 +1007,7 @@
     </section>
 
     <section id="terminal-panel" hidden aria-label="Play in Terminal">
-      <h2>Play in Terminal</h2>
+      <h2 tabindex="-1">Play in Terminal</h2>
       <p>Requires <strong>Python 3.10+</strong>. Paste this PowerShell command to download the portable package into a temporary folder, verify its <strong>SHA-256 checksum</strong> against the published digest, launch Payment Rush, and automatically remove the temporary download when you exit.</p>
       <pre id="powershell" class="command" tabindex="0" aria-label="PowerShell launch command"></pre>
       <div class="copy-row">

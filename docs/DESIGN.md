@@ -64,6 +64,10 @@ The terminal status line and browser incident chips identify concurrent incident
 
 The game uses a 10 Hz deterministic, single-threaded engine (`TICKS = 10`). Arrival RNG, event RNG, and per-payment outcome RNG remain separate so deterministic daily sequences stay independent of routing decisions. In the browser, visual motion (packet transit along SVG paths and SLA bars) is smoothly interpolated via `requestAnimationFrame` between 10 Hz engine ticks without altering simulation decisions, simulating expiry between frames, or leaking hidden `outcome_settled` / `unknown` flags. Virtual time pauses for shops, help, audit, resizing, player pause, and hidden browser tabs.
 
+In the browser, Tab moves between controls and into the selected queue row. Up and Down move through payments, Enter or Space opens details, and Escape returns to the row. Screen changes move focus to the new screen and returning from an overlay restores its opener when available. On short viewports, including those at high browser zoom, the action dock scrolls with the page.
+
+Changing the system's reduced-motion preference takes effect during a shift. Reduced motion hides moving packets, stops decorative effects, and updates SLA bars at engine ticks. Text still identifies payments in transit, operational states, held deadlines, and critical deadlines marked with `!`. Live announcements cover confirmed events and state changes, while countdowns update silently.
+
 ## Modules
 
 - `engine.py`: authoritative simulation, `PLAYABLE_MODES`/`HISTORICAL_MODES`/`MENU_ENTRIES`, payments, queues, flights, multi-incident/cascade engine, circuit breaker, DLQ, liquidity, reconciliation, deadline/hold metrics, actionable error tips, objectives, shift report, Operations ruleset pacing/recovery safeguards, and confirmed event stream.
