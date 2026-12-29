@@ -403,11 +403,8 @@ class Game:
             summary = f"Circuit breaker isolated {data['lane']}."
         elif kind == "breaker_reset":
             summary = f"Circuit breaker released {data['lane']}."
-        elif kind in ("incident_started", "incident_cascaded", "incident_resolved"):
-            name = data["event"]
-            label = INCIDENT_LABELS.get(name, name)
-            status = "ended" if kind == "incident_resolved" else "started"
-            summary = f"{label} {status}."
+        elif kind == "incident_resolved":
+            summary = f"{data['label']} ended."
         if summary is not None:
             self._add_debrief(summary, data.get("payment_id"))
 
@@ -1234,7 +1231,8 @@ class Game:
         until = self.tick + duration
         if name in ("gateway", "database") and self.upgrades[2]:
             until -= 15
-        self.active_events[name] = max(self.active_events.get(name, 0), until)
+        previous_until = self.active_events.get(name, 0)
+        self.active_events[name] = max(previous_until, until)
         self.event_started.setdefault(name, self.tick)
         if cause:
             self.event_causes[name] = cause
@@ -1259,6 +1257,10 @@ class Game:
             until_tick=until,
             cause=cause,
         )
+        if until > max(previous_until, self.tick):
+            label = INCIDENT_LABELS.get(name, name)
+            status = "extended" if previous_until > self.tick else "started"
+            self._add_debrief(f"{label} {status}.")
 
     def start_event(self, event=None, duration=None, down_lane=None):
         if self.mode == "sandbox" and not self.sandbox_incidents: return

@@ -15,6 +15,7 @@ class Terminal:
         self.original = None
         self._reviewable_results = None
         self._debrief_page = None
+        self._undersized = False
 
     def __enter__(self):
         if not (sys.stdin.isatty() and sys.stdout.isatty()):
@@ -55,9 +56,12 @@ class Terminal:
                 import termios
                 termios.tcsetattr(self.fd, termios.TCSADRAIN, self.original)
 
-    @staticmethod
-    def size():
-        return shutil.get_terminal_size((80, 24))
+    def size(self):
+        from . import ui
+        size = shutil.get_terminal_size((80, 24))
+        # The CLI samples size before reading input and drawing the resize warning.
+        self._undersized = size.columns < ui.MIN_COLS or size.lines < ui.MIN_ROWS
+        return size
 
     @staticmethod
     def supports_unicode():
@@ -72,7 +76,8 @@ class Terminal:
             if self._debrief_page is not None:
                 view = ui.debrief_view(lines.debrief, self._debrief_page)
                 lines = ui.debrief_lines(view, lines.theme, lines.color)
-        else:
+        elif not self._undersized:
+            # The resize warning temporarily replaces the review screen.
             self._reviewable_results = None
             self._debrief_page = None
         size = self.size()
@@ -89,7 +94,7 @@ class Terminal:
 
     def keys(self):
         keys = self._read_keys()
-        if self._reviewable_results is None:
+        if self._undersized or self._reviewable_results is None:
             return keys
         if "\x03" in keys:
             return ["\x03"]

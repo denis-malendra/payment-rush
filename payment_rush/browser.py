@@ -1417,12 +1417,8 @@ class BrowserSession:
                 actions.insert(0, ("d", "Shift debrief", False))
         elif state == "debrief":
             lines = ui.debrief_lines(view, theme, True)
-            actions = []
-            if view["page"] > 1:
-                actions.append(("up", "Previous page", False))
-            if view["page"] < view["pages"]:
-                actions.append(("down", "Next page", False))
-            actions.append(("escape", "Return to results", False))
+            actions = [("up", "Previous page", False), ("down", "Next page", False),
+                       ("escape", "Return to results", False)]
         else:
             if state == "audit":
                 audit_detail = view.get("audit_detail") if isinstance(view, dict) else None

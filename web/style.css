@@ -784,6 +784,7 @@ section#terminal-panel {
 @media (max-width: 767px) {
   .menu-footer-actions button,
   .menu-config-row button,
+  .debrief-actions button,
   .overlay-footer button {
     min-height: 44px;
   }

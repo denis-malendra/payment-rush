@@ -835,6 +835,7 @@ function renderAscii(frame, previousState) {
   if (signature !== previousAsciiActions) {
     previousAsciiActions = signature;
     const focusedKey = actionsEl.contains(document.activeElement) ? document.activeElement.dataset.asciiKey : null;
+    actionsEl.classList.toggle("debrief-actions", frame.state === "debrief");
     actionsEl.replaceChildren();
     frame.actions.forEach(([key, label, selected]) => {
       const btn = document.createElement("button");
@@ -845,6 +846,7 @@ function renderAscii(frame, previousState) {
         btn.setAttribute("aria-pressed", String(selected));
       }
       btn.addEventListener("click", () => {
+        if (btn.getAttribute("aria-disabled") === "true") return;
         if (latestFrame && latestFrame.state === "menu" && key === "4") {
           startDemoNow();
           return;
@@ -859,11 +861,15 @@ function renderAscii(frame, previousState) {
       });
       actionsEl.append(btn);
     });
-    if (focusedKey !== null) {
-      const key = previousState === "debrief" && frame.state === "results" ? "d" : focusedKey;
+    const key = previousState === "debrief" && frame.state === "results" ? "d" : focusedKey;
+    if (key !== null) {
       const replacement = Array.from(actionsEl.children).find(btn => btn.dataset.asciiKey === key);
       (replacement || screenEl).focus();
     }
+  }
+  if (frame.state === "debrief") {
+    actionsEl.querySelector('[data-ascii-key="up"]').setAttribute("aria-disabled", String(frame.view.page === 1));
+    actionsEl.querySelector('[data-ascii-key="down"]').setAttribute("aria-disabled", String(frame.view.page === frame.view.pages));
   }
 }
 
