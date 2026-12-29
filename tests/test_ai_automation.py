@@ -59,6 +59,13 @@ class ProjectsAPI(unittest.TestCase):
         fields, items, move = [
             json.loads(call.args[0].data)["query"] for call in urlopen.call_args_list
         ]
+        for query in (fields, items):
+            self.assertIn("... on ProjectV2Owner {projectV2(", query)
+            depth = 0
+            for char in query:
+                depth += (char == "{") - (char == "}")
+                self.assertGreaterEqual(depth, 0)
+            self.assertEqual(depth, 0)
         self.assertIn("ProjectV2SingleSelectField", fields)
         self.assertEqual(items.count("ProjectV2ItemFieldNumberValue{number}"), 2)
         self.assertNotIn("ProjectV2ItemFieldNumber{", items)
@@ -105,6 +112,45 @@ class Dispatch(unittest.TestCase):
             for i in range(1, 7)
         }
 
+    def test_write_sizing(self):
+        board = object.__new__(ai.Board)
+        board.id, board.sizing, board.sizes = "p", {"Estimate": "e", "Size": "s"}, {"M": "m"}
+        board.items = {1: {"id": "i", "size": "M"}, 2: {"id": "j", "estimate": 3}}
+        responses = [{"data": {"updateProjectV2ItemFieldValue": {"projectV2Item": {"id": i}}}}
+                     for i in ("i", "j")]
+        with patch.object(ai, "Board", return_value=board), patch.object(
+            ai, "api", side_effect=responses
+        ) as send:
+            board.fill(1, "estimate", 3)
+            board.fill(2, "size", "M")
+            self.assertEqual([c.args[1]["variables"]["v"] for c in send.call_args_list],
+                             [{"number": 3}, {"singleSelectOptionId": "m"}])
+            with self.assertRaises(ValueError):
+                board.fill(1, "estimate", 5)
+
+    def test_ready_sizing(self):
+        with patch.object(ai, "selection_note") as note:
+            for size, points in [("XS", 1), ("S", 2), ("M", 3), ("L", 5), ("XL", 8)]:
+                for key, value in [("size", size), ("estimate", points)]:
+                    row = dict(size=size, estimate=points)
+                    row[key] = None
+                    board = Mock(items={1: row})
+                    self.assertEqual(ai.prepare_size(board, 1, False), points <= 5)
+                    board.fill.assert_not_called()
+                    board.move.assert_not_called()
+                    self.assertEqual(ai.prepare_size(board, 1, True), points <= 5)
+                    board.fill.assert_called_once_with(1, key, value)
+                    if points == 8:
+                        note.assert_called_with(1, ai.SPLIT, True)
+                        board.move.assert_called_once_with(1, "Blocked")
+                    else:
+                        board.move.assert_not_called()
+            for row in [{}, dict(size="S", estimate=3), dict(estimate=4), dict(estimate=True)]:
+                board = Mock(items={1: row})
+                self.assertFalse(ai.prepare_size(board, 1, True))
+                board.fill.assert_not_called()
+                board.move.assert_not_called()
+
     def test_priority_and_eligibility(self):
         self.items[1]["open"] = False
         self.items[2]["state"] = ai.active
@@ -118,8 +164,9 @@ class Dispatch(unittest.TestCase):
     @patch.object(ai, "comment")
     def test_preview_skips_claim_no_writes(self, comment, ref, api):
         api.side_effect = [[], [], [], {"state": "open", "title": "Play", "body": ""}]
-        b = Mock(items=self.items)
+        b = Mock(items={1: self.items[1], 2: dict(self.items[2], size="M", estimate=None)})
         ai.plan(b, {})
+        b.fill.assert_not_called()
         self.assertEqual(api.call_args.args, ("issues/2",))
         self.assertTrue(all(len(c.args) == 1 for c in api.call_args_list))
         b.move.assert_not_called()
@@ -307,6 +354,7 @@ class Review(unittest.TestCase):
     @patch.object(ai, "ci")
     @patch.object(ai, "merge_development")
     @patch.dict(ai.env, AUTO="false", MAXIMUM="2")
+    @patch.dict(ai.env, PROMOTION_FIRST_PR="")
     def test_only_confirmed_merge_completes_review(self, merge, ci, *_):
         b = Mock(items={1: {"state": ai.review}})
         for verdict, checks in [("findings", "success"), ("pass", "pending"), ("pass", "failed")]:
@@ -318,6 +366,19 @@ class Review(unittest.TestCase):
             merge.return_value = merged
             ai.decide(b, 1, 2, "abc", "pass", "evidence")
             b.move.assert_called_with(1, state)
+
+    @patch.dict(ai.env, PROMOTION_FIRST_PR="20", AUTO="false", MAXIMUM="2")
+    @patch.object(ai, "current", return_value=True)
+    @patch.object(ai, "attempts", return_value=0)
+    @patch.object(ai, "comment")
+    @patch.object(ai, "ci", return_value="success")
+    @patch.object(ai, "merge_development")
+    def test_direct_review_keeps_development_open(self, merge, *_):
+        self.assertFalse(ai.direct_review(19))
+        board = Mock(items={1: {"state": ai.review}})
+        ai.decide(board, 1, 20, "abc", "pass", "evidence")
+        merge.assert_not_called()
+        board.move.assert_called_once_with(1, ai.human)
 
     @patch.dict(ai.env, AUTO="true", MAXIMUM="2")
     @patch.object(ai, "current", return_value=True)
@@ -401,6 +462,7 @@ class Review(unittest.TestCase):
 
 class Boundary(unittest.TestCase):
     def test_existing_game_tests(self):
+        ai.validate("tests/test_ai_keyboard_motion.py", "M", "100644", b"assert True")
         ai.validate("tests/test_game.py", "M", "100644", b"assert True")
         for path in ("tests/test_ai_automation.py", "tests/test_profile_validation.py", "backend/main.py"):
             with self.assertRaises(ValueError):

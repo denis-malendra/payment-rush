@@ -11,6 +11,12 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+import runpy
+
+scope = runpy.run_path(str(Path(__file__).resolve().parents[1] / "app_scope.py"))
+category = scope["category"]
+PROJECT_NAME = "payment-rush"
+
 env = os.environ
 repo = env.get("GITHUB_REPOSITORY")
 base = env.get("BASE") or "main-dev"
@@ -96,11 +102,11 @@ def connection(field, selection):
     while True:
         query = (
             "query($owner:String!,$number:Int!,$cursor:String){repositoryOwner(login:$owner)"
-            "{projectV2(number:$number){id "
+            "{... on ProjectV2Owner {projectV2(number:$number){id "
             + field
             + "(first:50,after:$cursor){pageInfo{hasNextPage endCursor} nodes{"
             + selection
-            + "}}}}"
+            + "}}}}}}"
         )
         p = api(
             "",
@@ -126,11 +132,13 @@ class Board:
         fields = {
             f["name"]: f
             for self.id, rows in connection(
-                "fields", "... on ProjectV2SingleSelectField{id name options{id name}}"
+                "fields", "... on ProjectV2Field{id name} ... on ProjectV2SingleSelectField{id name options{id name}}"
             )
             for f in rows
             if f
         }
+        self.sizing = {k: fields.get(k, {}).get("id") for k in ("Size", "Estimate")}
+        self.sizes = {o["name"]: o["id"] for o in fields.get("Size", {}).get("options", [])}
         self.field = fields["Status"]["id"]
         self.options = {o["name"]: o["id"] for o in fields["Status"]["options"]}
         if not set(states) <= self.options.keys():
@@ -139,6 +147,7 @@ class Board:
         for _, rows in connection(
             "items",
             """id isArchived
+            size:fieldValueByName(name:"Size"){... on ProjectV2ItemFieldSingleSelectValue{name}}
             status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}
             deadline:fieldValueByName(name:"Deadline"){... on ProjectV2ItemFieldDateValue{date}}
             estimate:fieldValueByName(name:"Estimate"){... on ProjectV2ItemFieldNumberValue{number}}
@@ -155,9 +164,30 @@ class Board:
                     continue
                 row["state"] = (row["status"] or {}).get("name")
                 row["deadline"] = (row.get("deadline") or {}).get("date")
+                row["size"] = (row.get("size") or {}).get("name")
                 row["estimate"] = (row.get("estimate") or {}).get("number")
                 row["open"] = issue["state"] == "OPEN"
                 self.items[issue["number"]] = row
+
+    def fill(self, n, key, value):
+        row = self.items[n]
+        fresh = Board()
+        if (row.get(key) is not None or fresh.id != self.id or fresh.items.get(n) != row
+                or self.sizing != fresh.sizing or self.sizes != fresh.sizes):
+            raise ValueError("Board changed")
+        field = self.sizing[key.title()]
+        if not field:
+            raise ValueError("Missing sizing field")
+        payload = {"number": value} if key == "estimate" else {"singleSelectOptionId": self.sizes[value]}
+        result = api("", {
+            "query": """mutation($p:ID!,$i:ID!,$f:ID!,$v:ProjectV2FieldValue!){
+                updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,fieldId:$f,value:$v}){
+                projectV2Item{id}}}""",
+            "variables": {"p": self.id, "i": row["id"], "f": field, "v": payload},
+        }, project="sizing")
+        if result["data"]["updateProjectV2ItemFieldValue"]["projectV2Item"]["id"] != row["id"]:
+            raise ValueError("Sizing update failed")
+        row[key] = value
 
     def move(self, n, state):
         row = self.items[n]
@@ -181,19 +211,51 @@ class Board:
         row["state"] = state
 
 
+POINTS = {"XS": 1, "S": 2, "M": 3, "L": 5, "XL": 8}
+SIZES = {points: size for size, points in POINTS.items()}
+SPLIT = ("Decomposition required. Size XL or Estimate above 5. "
+         "Split into smaller tickets of at most 5 points each before returning to Ready for AI.")
+
+
 def estimate(row):
     points = row.get("estimate")
+    if points is None:
+        return POINTS.get(row.get("size"), float("inf"))
     if type(points) in (float, int) and 0 <= points < float("inf"):
         return points
     return float("inf")
 
 
 def assessment(row):
-    points = estimate(row)
-    if points == float("inf"):
-        return "Estimate missing or invalid. Assess story points before development."
-    if points > 5:
-        return "Estimate exceeds five points. Split before development."
+    size, points = row.get("size"), estimate(row)
+    if size == "XL" or 5 < points < float("inf"):
+        return SPLIT
+    if size is None and row.get("estimate") is None:
+        return "Set Size or Estimate before pickup. The other field will be filled automatically."
+    if points not in SIZES or (size is not None and SIZES[points] != size):
+        return "Check Size and Estimate. Expected XS=1, S=2, M=3, L=5 or XL=8."
+
+
+def prepare_size(board, n, live):
+    row = board.items[n]
+    reason = assessment(row)
+    if row.get("estimate") is None and row.get("size") in POINTS:
+        change = ("estimate", POINTS[row["size"]])
+    elif row.get("size") is None and estimate(row) in SIZES:
+        change = ("size", SIZES[estimate(row)])
+    else:
+        change = None
+    if change:
+        key, value = change
+        print(f"#{n}: {'Fill' if live else 'Would fill'} {key.title()} = {value}")
+        if live:
+            board.fill(n, key, value)
+    if reason:
+        selection_note(n, reason, live)
+        if live and reason == SPLIT:
+            board.move(n, "Blocked")
+        return False
+    return True
 
 
 def queue_key(n, row, priority, now):
@@ -261,6 +323,16 @@ def candidates(items, prs):
             yield n
 
 
+def failure_stage():
+    value = env.get("FAILURE_STAGE", "")
+    return value if value in {
+        "no changes", "patch validation", "regression suite", "passed",
+        "API mismatch - check test doubles and method names",
+        "assertion failure - verify behavior against existing tests",
+        "compile or import error - check source syntax and dependencies",
+    } else "model or infrastructure"
+
+
 def selection_note(n, reason, live):
     print(f"#{n}: {reason}")
     if not live:
@@ -308,26 +380,22 @@ def select_ready(b, live):
         issue = api(f"issues/{n}")
         if issue["state"] != "open" or "pull_request" in issue:
             continue
-        labels = {label["name"] for label in issue.get("labels", [])}
-        if "manual-only" in labels or re.search(
+        labels = {label["name"].casefold() for label in issue.get("labels", [])}
+        if labels.intersection({"manual-only", "ai-needs-approval"}) or re.search(
             r"\.github/(?:codex|workflows)/|\bAGENTS\.md\b",
             issue["title"] + "\n" + (issue["body"] or ""), re.I,
         ):
             reason = (
-                "the manual-only label requires a maintainer"
-                if "manual-only" in labels
+                "a manual-only or ai-needs-approval label requires maintainer review"
+                if labels.intersection({"manual-only", "ai-needs-approval"})
                 else "the request mentions protected automation files"
             )
             selection_note(n, f"Skipped because {reason}. Review manually.", live)
             continue
-        reason = assessment(b.items[n])
-        if reason:
-            selection_note(n, reason, live)
+        if not prepare_size(b, n, live):
             continue
         if selected is None:
             selected = n
-            if not live:
-                break
         else:
             selection_note(
                 n, "Waiting because another ticket ranked first. Each run takes one ticket.", live
@@ -389,7 +457,7 @@ def automatic():
 
 
 def limit():
-    return max(0, min(10, int(env.get("MAXIMUM") or "2")))
+    return max(0, min(2, int(env.get("MAXIMUM") or "2")))
 
 
 def plan(b, event):
@@ -481,17 +549,16 @@ def validate(path, status, mode, data):
     ):
         raise ValueError("Credential access")
 
-    if re.fullmatch(r"tests/test_ai_[a-z0-9_]+\.py", path) and status == "A":
-        return
-    if status == "M" and re.fullmatch(
-        r"tests/test_(?:game|browser|v21|v22_v23|v24_details|v24_modes_demo|ai_incident_(?:followup|inspection|recovery)|ai_keyboard_motion)\.py", path
-    ):
-        return
-    if status != "M" or not re.fullmatch(
-        r"payment_rush/(engine|browser|ui|demo|tutorial|payment_details)\.py|web/(app\.js|style\.css)|docs/DESIGN\.md",
-        path,
-    ):
+    if not category(PROJECT_NAME, path, {"A": "added", "M": "modified"}.get(status)):
         raise ValueError("Protected path")
+
+
+def check_budget(*args):
+    rows = []
+    for line in git("diff", "--numstat", "--no-renames", *args).decode().splitlines():
+        added, removed, path = line.split("\t")
+        rows.append(dict(filename=path, additions=int(added), deletions=int(removed)))
+    scope["budget"](rows)
 
 
 def patch():
@@ -499,6 +566,7 @@ def patch():
     if f.is_symlink() or f.stat().st_size > 250000:
         raise ValueError("Invalid patch")
     git("apply", "--cached", "--whitespace=error", "../input/change.patch")
+    check_budget("--cached")
     entries = []
     for line in (
         git("diff", "--cached", "--raw", "--no-abbrev", "--no-renames")
@@ -514,7 +582,7 @@ def patch():
         entries.append(
             {"path": path, "mode": mode, "type": "blob", "content": data.decode()}
         )
-    if not entries or len(entries) > 16:
+    if not entries or len(entries) > 15:
         raise ValueError("Unexpected patch size")
     return entries
 
@@ -526,13 +594,17 @@ def publish(b, n, pr, sha):
         comment(
             pr or n,
             f"Publication blocked for {sha}. Model={env['MODEL']}, tests={env['TESTS']}. "
-            "No patch published. Inspect the failed job before retrying.",
+            f"Last check: {failure_stage()}. No patch published. Inspect the failed job before retrying.",
         )
         return
     entries = patch()
-    if not pr and not any(e["path"].startswith("tests/") for e in entries):
+    if not pr and not any(category(PROJECT_NAME, e["path"], "added") == "test" for e in entries):
         raise ValueError("Missing regression test")
-    if ref(branch(n)) != sha or api(f"issues/{n}")["state"] != "open":
+    ticket = api(f"issues/{n}")
+    if any(label["name"].casefold() in ("manual-only", "ai-needs-approval")
+           for label in ticket.get("labels", [])):
+        raise ValueError("Approval required")
+    if ref(branch(n)) != sha or ticket["state"] != "open":
         raise ValueError("Stale claim")
     if pr:
         p = api(f"pulls/{pr}")
@@ -699,12 +771,21 @@ def merge_development(n, pr, sha):
     )["merged"]
 
 
+def direct_review(pr):
+    floor = env.get("PROMOTION_FIRST_PR", "")
+    if not floor:
+        return False
+    if not re.fullmatch(r"[1-9][0-9]*", floor):
+        raise ValueError("Invalid promotion threshold")
+    return int(pr) >= int(floor)
+
+
 def decide(b, n, pr, sha, verdict, evidence):
     checks = ci(pr, sha) if verdict == "pass" else "not evaluated"
     state = transition(verdict, checks, automatic(), attempts(pr), limit())
     if not current(pr, n, sha) or b.items[n]["state"] != review:
         return
-    if state == human and merge_development(n, pr, sha):
+    if state == human and not direct_review(pr) and merge_development(n, pr, sha):
         state = done
     comment(
         pr,
@@ -728,7 +809,8 @@ def inspect_pr(b, p, scheduled, automatic_signal=False):
     sha = p["head"]["sha"]
     row = b.items[n]
     if p.get("merged_at"):
-        b.move(n, done)
+        if not direct_review(pr):
+            b.move(n, done)
         return
     if (
         p["state"] != "open"
@@ -864,10 +946,14 @@ def finish(b, n, pr, sha):
 
 def main(cmd):
     if cmd == "validate":
-        patch()
+        entries = patch()
+        if env.get("PR") == "0" and not any(
+                category(PROJECT_NAME, e["path"], "added") == "test" for e in entries):
+            raise ValueError("Missing regression test")
         git("checkout-index", "-af")
         return
     if cmd == "guard":
+        check_budget(env["PARENT"] + "...HEAD")
         for line in (
             git("diff", "--raw", "--no-renames", env["PARENT"] + "...HEAD")
             .decode()
