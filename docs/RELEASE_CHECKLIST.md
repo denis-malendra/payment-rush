@@ -8,6 +8,7 @@
 - [ ] Verify source launch and manual interactive controls on Windows Terminal, PowerShell and CMD.
 - [ ] Verify source launch and packaged control behavior on macOS Terminal (Intel / Apple Silicon as applicable).
 - [ ] Verify Linux terminal on x64 and ARM64 where available.
+- [ ] On physical iOS and Android devices, start a shift, open a queued payment with a tap, and route it with the on-screen controls. Switch apps mid-shift, return after several seconds, and verify the shift and payment clocks resume without catching up.
 - [ ] At 78×25, 99×30, 100×29, 100×30, and 120×35 (T01/T02): verify compact/enhanced layout switching, Display Auto/Classic/Enhanced, UTF-8 vs ASCII fallback, `--no-color` / `NO_COLOR`, resize shrink/restore preserving pause state, and clean cursor/console teardown.
 - [ ] Guided first shift (T08): complete all 5 tutorial steps in terminal and browser, trigger wrong-action guidance on each step, test Step 5 `B` note and `F` (`65 CR`) -> `2`, test Skip and Replay, verify disabled saving and Clear Data reset `tutorial_v1_seen`, and confirm seeded runs and daily seeds are unaffected.
 - [ ] Selection, deadlines & states (T03/T04/T05): verify duplicate-reference selection stability, press-to-release selection race cancellation (`"Selection changed. Choose a payment."`), exact deadline thresholds (61/60/31/30/1/0 ticks), breaker hold freeze/resume with zero fill drift, and hints for `NEW`, `UNKNOWN`, `CHECK`, `RETRY`, `MISMATCH`, `RECONCILE`, and empty queue.
@@ -19,6 +20,14 @@
 - [ ] Complete Career mission 1, reopen process, verify next mission, local best, theme and achievements persist; verify Sandbox and Watch Demo never record scores.
 - [ ] Review docs/README and confirm archive names/permissions.
 - [ ] Confirm package unsigned/not notarized status is understood. No security bypass required.
+
+### Cross-platform gameplay regression
+
+Run `python -m unittest discover -s tests -p test_ai_cross_platform_gameplay.py -v` in an environment with the target platforms or browser engines already available. Record the platform, browser engine and version, elapsed time, and any skip reason with the release checks.
+
+- Chromium, Firefox, and WebKit each have a separate offline check for startup, touch routing, and the clock when page visibility changes. The checks use emulated touch and visibility and forward game actions to the Python browser adapter. Missing Playwright browser installations are reported as skips.
+- The Linux and macOS PTY check exercises native startup, shrink and restore during a paused shift, and restoration of the cursor, screen, and terminal mode on exit. Windows console startup, resize, and teardown are covered by the manual checks above. Confirm on Windows that exiting from the undersized warning restores the cursor and returns control to the shell.
+- The Pages smoke job checks the portable archive in Chromium. Its Python test discovery runs before Playwright installation. Record the optional engine checks separately when run with Playwright already installed.
 
 ## Public release
 
