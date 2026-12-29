@@ -13,6 +13,8 @@ class Terminal:
         self.buffer = b""
         self.escape_since = None
         self.original = None
+        self._reviewable_results = None
+        self._debrief_page = None
 
     def __enter__(self):
         if not (sys.stdin.isatty() and sys.stdout.isatty()):
@@ -65,6 +67,14 @@ class Terminal:
     def draw(self, lines):
         # Rewrite the visible screen without clearing between frames; clear on resize.
         from . import ui
+        if isinstance(lines, ui.ReviewableResults):
+            self._reviewable_results = lines
+            if self._debrief_page is not None:
+                view = ui.debrief_view(lines.debrief, self._debrief_page)
+                lines = ui.debrief_lines(view, lines.theme, lines.color)
+        else:
+            self._reviewable_results = None
+            self._debrief_page = None
         size = self.size()
         max_cells = max(1, size.columns - 1)
         frame = [CLEAR if getattr(self, "last_size", None) != size else ESC + "[H"]
@@ -78,6 +88,30 @@ class Terminal:
         self.last_size = size
 
     def keys(self):
+        keys = self._read_keys()
+        if self._reviewable_results is None:
+            return keys
+        if "\x03" in keys:
+            return ["\x03"]
+
+        from . import ui
+        if self._debrief_page is None:
+            if keys and keys[0] == "d":
+                self._debrief_page = 1
+                return []
+            return keys
+
+        for key in keys:
+            if key == "\x1b":
+                self._debrief_page = None
+                break
+            if key in ("up", "down"):
+                delta = -1 if key == "up" else 1
+                view = ui.debrief_view(self._reviewable_results.debrief, self._debrief_page + delta)
+                self._debrief_page = view["page"]
+        return []
+
+    def _read_keys(self):
         if os.name == "nt":
             import msvcrt
             keys = []

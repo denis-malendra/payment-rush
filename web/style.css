@@ -2571,6 +2571,18 @@ details.status-card[open] > summary.status-card-label {
   background: var(--surface);
 }
 
+.debrief-table {
+  margin-top: var(--sp-3);
+}
+
+.debrief-table td {
+  vertical-align: top;
+}
+
+.debrief-table td:first-child {
+  white-space: nowrap;
+}
+
 .data-table td.num,
 .data-table th.num {
   text-align: right;

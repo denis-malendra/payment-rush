@@ -80,6 +80,7 @@ class BrowserSession:
         self.ascii_cols = ui.MIN_COLS
         self.ascii_rows = ui.MIN_ROWS
         self.last_abandoned = False
+        self.debrief_page = 1
         self.last_personal_best = None
         self.last_is_new_best = False
         self._demo_return_focus = False
@@ -94,7 +95,7 @@ class BrowserSession:
     def effective_ruleset(self):
         if self.state == "demo" and self.demo_session is not None:
             return self.demo_session.active_game.ruleset
-        if self.g is not None and self.state in ("game", "shop", "audit", "gamehelp", "results"):
+        if self.g is not None and self.state in ("game", "shop", "audit", "gamehelp", "results", "debrief"):
             return self.g.ruleset
         return self.ruleset if self.mode == "arcade" else "standard"
 
@@ -757,12 +758,21 @@ class BrowserSession:
             if enter or back or key == "?":
                 self.state = "game"
         elif self.state == "results":
-            if key == "r":
+            if key == "d" and self.g.debrief_available and not self.last_abandoned:
+                self.debrief_page = 1
+                self.state = "debrief"
+            elif key == "r":
                 self.start(replay=True)
             elif enter or back:
                 if self.g.mode == "career" and self.g.won:
                     self.stage = min(self.profile["career_unlocked"], self.g.stage+1)
                 self.state = "menu"
+        elif self.state == "debrief":
+            if back:
+                self.state = "results"
+            elif key in ("up", "down"):
+                delta = -1 if key == "up" else 1
+                self.debrief_page = ui.debrief_view(self.g.debrief(), self.debrief_page + delta)["page"]
 
     def _drain_events(self):
         out = []
@@ -1148,6 +1158,8 @@ class BrowserSession:
             return self.ops_practice.snapshot()
         if state in ("game", "shop", "audit", "gamehelp"):
             return self._game_snapshot()
+        if state == "debrief":
+            return ui.debrief_view(self.g.debrief(), self.debrief_page)
         if state == "results":
             g = self.g
             title = "SHIFT COMPLETE" if g.won else "SHIFT ENDED / INTEGRITY LOST" if g.health == 0 else "RUN ENDED"
@@ -1181,6 +1193,7 @@ class BrowserSession:
                 "incidents_resolved": g.recovered,
                 "incidents_total": g.incidents,
                 "abandoned": self.last_abandoned,
+                "debrief_available": g.debrief_available and not self.last_abandoned,
                 "personal_best": self.last_personal_best,
                 "is_new_best": self.last_is_new_best,
                 "save_status": self._result_save_status(),
@@ -1396,9 +1409,20 @@ class BrowserSession:
             actions = [(str(i+1), name, False) for i,(name,_,_) in enumerate(UPGRADES)]
             actions.append(("enter","Return to shift",False))
         elif state == "results":
-            lines = ui.results(g, self.new, self._result_save_status(), theme, True)
+            lines = ui.results(g, self.new, self._result_save_status(), theme, True,
+                               offer_debrief=view["debrief_available"])
             lines = [line.replace("[Q] Exit", "[Q] Main menu") for line in lines]
             actions = [("r","Replay seed",False),("enter","Main menu",False)]
+            if view["debrief_available"]:
+                actions.insert(0, ("d", "Shift debrief", False))
+        elif state == "debrief":
+            lines = ui.debrief_lines(view, theme, True)
+            actions = []
+            if view["page"] > 1:
+                actions.append(("up", "Previous page", False))
+            if view["page"] < view["pages"]:
+                actions.append(("down", "Next page", False))
+            actions.append(("escape", "Return to results", False))
         else:
             if state == "audit":
                 audit_detail = view.get("audit_detail") if isinstance(view, dict) else None
