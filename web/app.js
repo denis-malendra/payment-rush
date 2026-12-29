@@ -385,12 +385,13 @@ function triggerEndpointGlow(lane) {
 }
 
 function triggerComboMilestone(milestone) {
+  audio.play("milestone");
+  announce(`Combo ${milestone} reached.`);
+  if (reducedMotionQuery.matches || asciiMode) return;
   const card = byId("kpi-combo-card");
   if (!card) return;
   if (comboMilestoneTimer !== null) clearTimeout(comboMilestoneTimer);
   card.classList.add("combo-milestone");
-  audio.play("milestone");
-  announce(`Combo ${milestone} reached.`);
   comboMilestoneTimer = window.setTimeout(() => {
     card.classList.remove("combo-milestone");
     comboMilestoneTimer = null;
@@ -409,6 +410,9 @@ function clearTransientFx() {
   fxLayerEl.replaceChildren();
   inboundPackets.forEach(item => item.el.remove());
   inboundPackets.length = 0;
+  for (const source of ["MOB", "WEB", "ATM", "API"]) {
+    byId("node-src-" + source).classList.remove("pulse");
+  }
   for (const [lane, timer] of endpointGlowTimers.entries()) {
     clearTimeout(timer);
     const node = byId("node-lane-" + lane);
@@ -829,10 +833,12 @@ function renderAscii(frame) {
   const signature = JSON.stringify(frame.actions);
   if (signature !== previousAsciiActions) {
     previousAsciiActions = signature;
+    const focusedKey = actionsEl.contains(document.activeElement) ? document.activeElement.dataset.asciiKey : null;
     actionsEl.replaceChildren();
     frame.actions.forEach(([key, label, selected]) => {
       const btn = document.createElement("button");
       btn.type = "button";
+      btn.dataset.asciiKey = key;
       btn.textContent = label;
       if ((frame.state === "menu" && /^[1-4]$/.test(key)) || key === ".") {
         btn.setAttribute("aria-pressed", String(selected));
@@ -852,6 +858,10 @@ function renderAscii(frame) {
       });
       actionsEl.append(btn);
     });
+    if (focusedKey !== null) {
+      const replacement = Array.from(actionsEl.children).find(btn => btn.dataset.asciiKey === focusedKey);
+      (replacement || screenEl).focus();
+    }
   }
 }
 
@@ -1500,11 +1510,12 @@ function renderGameView(v, isDemo = false) {
   const clockUrgent = v.remaining_seconds !== null && v.remaining_seconds <= 10;
   byId("kpi-time-label").textContent = v.remaining_seconds === null ? "Elapsed" : "Time Left";
   const clockEl = byId("hud-clock");
-  clockEl.textContent = clockText;
+  const displayClock = clockUrgent ? `! ${clockText}` : clockText;
+  if (clockEl.textContent !== displayClock) clockEl.textContent = displayClock;
   clockEl.classList.toggle("urgent", clockUrgent);
 
   const mobileClock = byId("mobile-clock-chip");
-  mobileClock.textContent = clockText;
+  if (mobileClock.textContent !== displayClock) mobileClock.textContent = displayClock;
   mobileClock.classList.toggle("urgent", clockUrgent);
 
   // Score KPI
@@ -1671,6 +1682,9 @@ function renderGameView(v, isDemo = false) {
 
   // Incident Banner directly above Queue
   renderIncidentBanner(v);
+  for (const button of byId("incident-lead-actions").querySelectorAll("button")) {
+    button.tabIndex = isDemo ? -1 : 0;
+  }
 
   // Policy strip
   const policyEl = byId("policy-strip");
@@ -1692,7 +1706,6 @@ function renderGameView(v, isDemo = false) {
       el.className = "queue-item queue-row";
       el.setAttribute("role", "option");
       el.dataset.paymentId = String(tx.id);
-      el.tabIndex = 0;
 
       const refSpan = document.createElement("span");
       refSpan.className = "q-ref";
@@ -1769,6 +1782,7 @@ function renderGameView(v, isDemo = false) {
     }
 
     const isHighlighted = v.detail ? tx.opened : tx.selected;
+    entry.el.tabIndex = !isDemo && isHighlighted ? 0 : -1;
     entry.el.classList.toggle("selected", Boolean(isHighlighted));
     entry.el.classList.toggle("urgent-sla", tx.sla_urgency === "bad" && !tx.deadline_held);
     entry.el.setAttribute("aria-selected", String(Boolean(isHighlighted)));
@@ -1906,9 +1920,10 @@ function renderGameView(v, isDemo = false) {
 
   const checkBtn = byId("btn-check");
   const activeState = v.detail ? v.detail.state : (selectedTx ? selectedTx.state : null);
-  checkBtn.innerHTML = activeState === "MISMATCH"
+  const checkLabel = activeState === "MISMATCH"
     ? '<kbd>C</kbd> Reconcile'
     : '<kbd>C</kbd> Check';
+  if (checkBtn.innerHTML !== checkLabel) checkBtn.innerHTML = checkLabel;
   checkBtn.classList.toggle("highlight", c.can_check);
   checkBtn.setAttribute("aria-disabled", String(!c.can_check));
   checkBtn.title = r.check || "";
@@ -1947,8 +1962,13 @@ function renderGameView(v, isDemo = false) {
   byId("btn-dlq-badge").textContent = String(v.broker.dlq_count);
 
   const pauseLabel = v.paused ? '<kbd>P</kbd> Resume' : '<kbd>P</kbd> Pause';
-  byId("btn-pause").innerHTML = pauseLabel;
-  byId("btn-hud-pause").innerHTML = pauseLabel;
+  for (const id of ["btn-pause", "btn-hud-pause"]) {
+    const button = byId(id);
+    if (button.innerHTML !== pauseLabel) button.innerHTML = pauseLabel;
+  }
+  for (const button of byId("action-dock").querySelectorAll("button")) {
+    button.tabIndex = isDemo ? -1 : 0;
+  }
   byId("more-clock-note").textContent = v.paused
     ? "Simulation paused · Press P to resume"
     : "Shift clock running · Press P to pause";
@@ -2139,6 +2159,7 @@ function renderShopView(v) {
 
     const btn = document.createElement("button");
     btn.type = "button";
+    btn.dataset.upgradeKey = u.key;
     btn.disabled = !u.can_afford || (latestFrame && latestFrame.state === "demo");
     btn.innerHTML = u.cost === null ? "MAX TIER" : `<kbd>${u.key}</kbd> Buy · ${u.cost} CR`;
     btn.addEventListener("click", () => {
@@ -2161,8 +2182,11 @@ function renderAuditView(v) {
   const tab = v.audit_tab === "payments" ? "payments" : "log";
   const payments = Array.isArray(v.audit_payments) ? v.audit_payments : [];
   byId("audit-payments-count").textContent = `(${payments.length})`;
-  byId("audit-tab-log").setAttribute("aria-selected", String(tab === "log"));
-  byId("audit-tab-payments").setAttribute("aria-selected", String(tab === "payments"));
+  for (const name of ["log", "payments"]) {
+    const button = byId(`audit-tab-${name}`);
+    button.setAttribute("aria-selected", String(tab === name));
+    button.tabIndex = tab === name ? 0 : -1;
+  }
   byId("audit-log-panel").hidden = tab !== "log";
   byId("audit-payments-panel").hidden = tab !== "payments";
 
@@ -2261,8 +2285,10 @@ function renderAuditView(v) {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "audit-pay-row" + (idx === v.audit_selection ? " selected" : "");
+    btn.dataset.paymentId = String(item.id);
     btn.setAttribute("role", "option");
     btn.setAttribute("aria-selected", String(idx === v.audit_selection));
+    btn.tabIndex = idx === v.audit_selection ? 0 : -1;
     btn.innerHTML =
       `<span class="mono-strong">${escapeHtml(item.display_id)}</span>` +
       `<span>${escapeHtml(item.source)}</span>` +
@@ -2590,15 +2616,10 @@ function animateVisuals(now) {
     : 0;
   const smoothTick = v.tick + (v.remainder || 0) + interpTicks;
 
-  // 1. In-flight payment packets (hidden / stationary under reduced motion)
-  for (const f of v.flights) {
+  // CSS hides the packet layer immediately when the motion preference changes.
+  for (const f of reduced ? [] : v.flights) {
     const dot = flightDotMap.get(f.payment_id);
     if (!dot) continue;
-    if (reduced) {
-      dot.setAttribute("visibility", "hidden");
-      continue;
-    }
-    dot.setAttribute("visibility", "visible");
     const pathEl = f.via_backup ? SVG_PATHS["backup:" + f.lane] : SVG_PATHS["lane:" + f.lane];
     if (!pathEl || typeof pathEl.getTotalLength !== "function") continue;
     const len = pathEl.getTotalLength();
@@ -2655,12 +2676,85 @@ function trackGameStarted(frame) {
 
 /* ================= Main Sync & Single Authoritative Loop ================= */
 
+function canFocus(el) {
+  return el && !el.disabled && el.getClientRects().length > 0;
+}
+
+function focusCurrentView() {
+  const view = Object.values(VIEWS).find(el => !el.hidden);
+  if (latestFrame?.state === "demo" && !byId("demo-controls-playing").hidden) {
+    byId("demo-btn-pause").focus();
+    return;
+  }
+  const target = view === VIEWS.game ? byId("hud-mode") : view?.querySelector("h1, h2") || loadingTextEl;
+  target.tabIndex = -1;
+  target.focus();
+}
+
+function restoreViewFocus(previous, frame, focused) {
+  if (previous?.state !== frame.state) {
+    if (previous?.state === "game" || previous?.state === "menu") {
+      overlayOpener = focused;
+      if (moreDrawerOpen) {
+        if (byId("ops-more-drawer").contains(focused)) overlayOpener = byId("btn-more");
+        closeMoreDrawer(false);
+      }
+    }
+    if (frame.state === "game" || frame.state === "menu") {
+      const target = previous?.state === "demo" && frame.state === "menu"
+        ? byId("mode-card-demo") : overlayOpener;
+      overlayOpener = null;
+      if (canFocus(target) && target !== consoleEl) {
+        target.focus();
+        return;
+      }
+    }
+    focusCurrentView();
+    return;
+  }
+
+  if (frame.state === "game" && !previous.view.detail && frame.view.detail) {
+    byId("detail-back-btn").focus({preventScroll: true});
+    return;
+  }
+  if (frame.state === "audit" && !previous.view.audit_detail && frame.view.audit_detail) {
+    byId("audit-detail-back").focus();
+    return;
+  }
+  if (document.activeElement !== document.body && canFocus(document.activeElement)) return;
+
+  let target;
+  if (frame.state === "game") {
+    // Closing details restores the queue position and focus together.
+    if (previous.view.detail && !frame.view.detail) return;
+    target = queueRowMap.get(frame.view.selected_id)?.el || byId("queue-heading");
+  } else if (frame.state === "audit") {
+    const list = byId("audit-payments-list");
+    const openedId = previous.view.audit_detail?.id;
+    target = list.querySelector(`[data-payment-id="${openedId}"]`);
+    if (!canFocus(target)) target = list.querySelector('[aria-selected="true"]');
+    if (!canFocus(target)) target = byId(`audit-tab-${frame.view.audit_tab}`);
+  } else if (frame.state === "shop" && focused.dataset.upgradeKey) {
+    target = byId("shop-grid").querySelector(`[data-upgrade-key="${focused.dataset.upgradeKey}"]:not(:disabled)`)
+      || VIEWS.shop.querySelector(".overlay-footer button");
+  } else if (frame.state === "tutorial" || frame.state === "ops_practice") {
+    const prefix = frame.state === "tutorial" ? "tut" : "opsp";
+    target = frame.view.finished ? byId(prefix === "tut" ? "tut-start-arcade-btn" : "opsp-start-btn")
+      : frame.view.step_complete ? byId(`${prefix}-next-btn`) : null;
+  }
+  if (canFocus(target)) target.focus();
+  else focusCurrentView();
+}
+
 function renderSnapshot() {
   if (!session) return;
+  const focused = document.activeElement;
+  const focusWasInConsole = consoleEl.contains(focused);
+  const previous = latestFrame;
   const now = performance.now();
   syncBrowserPersistence(now);
   updateSaveUi();
-  const prevState = latestFrame ? latestFrame.state : null;
+  const prevState = previous?.state;
   const frame = JSON.parse(session.frame());
   latestFrame = frame;
   lastSyncAt = now;
@@ -2681,25 +2775,6 @@ function renderSnapshot() {
     const demoChrome = byId("demo-chrome");
     if (demoChrome) demoChrome.hidden = true;
     clearDemoHighlight();
-  }
-
-  // Restore focus to Watch Demo card when returning from Demo, or to opener when closing overlays
-  if (prevState === "demo" && frame.state === "menu") {
-    overlayOpener = null;
-    window.setTimeout(() => {
-      const target = asciiMode ? screenEl : (byId("mode-card-demo") || consoleEl);
-      if (target && document.contains(target) && !target.closest("[hidden]")) target.focus();
-    }, 0);
-  } else if (prevState && prevState !== frame.state && (frame.state === "menu" || frame.state === "game")) {
-    if (overlayOpener && document.contains(overlayOpener) && !overlayOpener.closest("[hidden]")) {
-      const target = overlayOpener;
-      overlayOpener = null;
-      window.setTimeout(() => {
-        if (document.contains(target) && !target.closest("[hidden]")) target.focus();
-      }, 0);
-    } else {
-      overlayOpener = null;
-    }
   }
 
   if (frame.paused) {
@@ -2726,6 +2801,7 @@ function renderSnapshot() {
       case "help":
       case "gamehelp": renderHelpView(frame.state); break;
     }
+    if (focusWasInConsole && !onlinePanel.hidden) restoreViewFocus(previous, frame, focused);
     animateVisuals(lastSyncAt);
   }
 }
@@ -2755,6 +2831,7 @@ function setLoadingPhase(phase, detail = "") {
 }
 
 function fail(err) {
+  const refocus = consoleEl.contains(document.activeElement) || asciiWrapper.contains(document.activeElement);
   stop();
   loadingSpinner.hidden = true;
   loadingTextEl.textContent = "Could not load Payment Rush";
@@ -2764,6 +2841,7 @@ function fail(err) {
   outputEl.textContent = "Game unavailable. Retry loading or play in your terminal.";
   showView("loading");
   retryBtn.hidden = false;
+  if (refocus) (asciiMode ? retryBtn : loadingRetryBtn).focus();
   console.error(err);
   if (session) {
     try { session.destroy(); } catch {}
@@ -2821,17 +2899,10 @@ function resume() {
   rafId = requestAnimationFrame(ts => tickLoop(myToken, ts));
 }
 
-function rememberOverlayOpener(key) {
-  if (["u", "a", "?", "h", "l", "g"].includes(key) && document.activeElement && consoleEl.contains(document.activeElement)) {
-    overlayOpener = document.activeElement;
-  }
-}
-
 function sendKey(key) {
   if (!active || !session) return;
   try {
     audio.ensureContext();
-    rememberOverlayOpener(key);
     session.key(key);
     lastEngineAt = performance.now();
     renderSnapshot();
@@ -2993,12 +3064,14 @@ async function openOnline() {
   onlinePanel.hidden = false;
   if (session) {
     resume();
-    (asciiMode ? screenEl : consoleEl).focus();
+    if (asciiMode) screenEl.focus();
+    else focusCurrentView();
     return;
   }
   if (loading) return;
   loading = true;
   showView("loading");
+  (asciiMode ? screenEl : loadingTextEl).focus();
   try {
     // Phase 1: Loading Python
     setLoadingPhase("Loading Python", "Downloading and initializing the Pyodide Python runtime.");
@@ -3034,7 +3107,6 @@ async function openOnline() {
     clearFailed = false;
     if (requestedPanel === "online") {
       resume();
-      (asciiMode ? screenEl : consoleEl).focus();
     }
   } catch (err) {
     fail(err);
@@ -3054,7 +3126,7 @@ function openTerminal() {
   closeOnline();
   requestedPanel = "terminal";
   terminalPanel.hidden = false;
-  terminalPanel.scrollIntoView({ block: "start" });
+  terminalPanel.querySelector("h2").focus();
 }
 
 /* ================= Event Wiring (Registered Once) ================= */
@@ -3070,7 +3142,15 @@ loadingTerminalLink.addEventListener("click", e => {
   openTerminal();
 });
 byId("terminal").addEventListener("click", openTerminal);
-byId("back-home").addEventListener("click", closeOnline);
+byId("back-home").addEventListener("click", () => {
+  closeOnline();
+  byId("online").focus();
+});
+
+reducedMotionQuery.addEventListener?.("change", () => {
+  if (reducedMotionQuery.matches) clearTransientFx();
+  animateVisuals(performance.now());
+});
 
 byId("network-toggle-btn").addEventListener("click", () => {
   const currentlyCollapsed = byId("topology-svg-wrap").hidden;
@@ -3201,7 +3281,8 @@ viewToggleBtn.addEventListener("click", () => {
       renderSnapshot();
     }
   }
-  (asciiMode ? screenEl : consoleEl).focus();
+  if (asciiMode) screenEl.focus();
+  else focusCurrentView();
 });
 
 // Wire Menu buttons
@@ -3311,7 +3392,7 @@ consoleEl.addEventListener("click", event => {
   const btn = event.target.closest("button[data-key]");
   if (!btn || btn.disabled || btn.getAttribute("aria-disabled") === "true") return;
   if (moreDrawerOpen && btn.closest("#ops-more-drawer")) {
-    closeMoreDrawer(false);
+    closeMoreDrawer(btn === document.activeElement);
   }
   sendKey(btn.dataset.key);
 });
@@ -3346,7 +3427,7 @@ document.addEventListener("keyup", event => {
 });
 
 document.addEventListener("keydown", event => {
-  if (!active || event.ctrlKey || event.altKey || event.metaKey ||
+  if (!active || event.key === "Tab" || event.ctrlKey || event.altKey || event.metaKey ||
       event.target.closest("input,textarea,select,[contenteditable='true']")) return;
 
   if (event.key === "Escape" && moreDrawerOpen) {
@@ -3365,7 +3446,8 @@ document.addEventListener("keydown", event => {
   }
 
   // Respect focused native buttons and links for Enter/Space
-  if (event.target.closest("button,a") && ["Enter", " "].includes(event.key)) return;
+  if ((event.target.closest("button,a") || event.target.closest("summary")) &&
+      ["Enter", " "].includes(event.key)) return;
 
   const mapped = {
     ArrowUp: "up",
@@ -3402,8 +3484,18 @@ document.addEventListener("keydown", event => {
     return;
   }
 
-  // Respect focused scrollable detail container for ArrowUp/ArrowDown if explicitly focused
-  if (event.target === byId("detail-scroll-body") && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+  // Let focused evidence and records regions scroll with the browser's keys.
+  if (event.target.matches?.('[role="region"][tabindex="0"]') &&
+      ["ArrowUp", "ArrowDown", " "].includes(event.key)) {
+    return;
+  }
+
+  if (!asciiMode && latestFrame?.state === "audit" && event.target.getAttribute("role") === "tab" &&
+      (key === "left" || key === "right")) {
+    event.preventDefault();
+    const tab = latestFrame.view.audit_tab === "log" ? "payments" : "log";
+    setAuditTab(tab);
+    byId(`audit-tab-${tab}`).focus();
     return;
   }
 
@@ -3451,7 +3543,10 @@ document.addEventListener("keydown", event => {
 
   if (/^[1-6dwstjakhlpucfrqxbvegmino? ]$/.test(key) || ["up", "down", "left", "right", "enter", "escape", "backspace"].includes(key)) {
     event.preventDefault();
+    const moving = ["up", "down", "w", "s"].includes(key);
+    const list = moving && event.target.closest('[role="listbox"]');
     sendKey(key);
+    if (list) list.querySelector('[aria-selected="true"]')?.focus();
   }
 });
 
