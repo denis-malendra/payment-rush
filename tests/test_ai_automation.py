@@ -426,9 +426,9 @@ class Boundary(unittest.TestCase):
     def test_existing_game_tests(self):
         ai.validate("tests/test_ai_keyboard_motion.py", "M", "100644", b"assert True")
         ai.validate("tests/test_game.py", "M", "100644", b"assert True")
-        ai.validate("payment_rush/storage.py", "M", "100644", b"data")
         ai.validate("tests/test_ai_browser_storage.py", "M", "100644", b"assert True")
-        for path in ("tests/test_ai_automation.py", "tests/test_profile_validation.py", "backend/main.py"):
+        for path in ("payment_rush/storage.py", "tests/test_ai_automation.py",
+                     "tests/test_profile_validation.py", "backend/main.py"):
             with self.assertRaises(ValueError):
                 ai.validate(path, "M", "100644", b"data")
 

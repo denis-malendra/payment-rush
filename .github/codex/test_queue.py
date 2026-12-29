@@ -38,14 +38,15 @@ allowed = {
                     "crawler/runtime.py", "frontend/src/app.js"],
     "news-app": ["backend-go/internal/app/auth_routes.go", "backend-go/internal/auth/jwt.go",
                  "backend-go/internal/app/sources_feed.go", "frontend/src/App.jsx"],
-    "payment-rush": ["payment_rush/storage.py", "payment_rush/engine.py", "web/app.js"],
+    "payment-rush": ["payment_rush/engine.py", "web/app.js"],
 }[project]
 for path in allowed:
     assert category(project, path, "modified") == "app", path
 for path in (".github/app_scope.py", "AGENTS.md", "backend/main.py", "crawler/safe_network.py",
              "backend/infrastructure/db/config.py", "backend-go/internal/config/config.go",
              "backend-go/internal/db/pool.go", "backend/infrastructure/db/migrations/env.py",
-             "scripts/build_web.py", "tests/test_ai_automation.py", "web/../AGENTS.md"):
+             "payment_rush/storage.py", "scripts/build_web.py", "tests/test_ai_automation.py",
+             "web/../AGENTS.md"):
     assert category(project, path, "modified") is None, path
 
 def denies(path, status, old, new, normal=200000):

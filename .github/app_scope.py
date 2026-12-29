@@ -32,9 +32,6 @@ def category(project, path, status):
         # Existing application persistence adapters only; connections, schema and migrations remain protected.
         if not re.search(r"(?i)credential|secret|config|migration|token|password", path):
             return "app"
-    if DENY.search(path) or path == "backend-go/internal/httpapi/legacy_proxy.go":
-        return None
-    app, test = RULES[project]
     if project == "payment-rush":
         if path in {"tests/test_profile_validation.py", "tests/test_packaging.py", "tests/test_terminal_pty.py"}:
             return None
@@ -42,6 +39,9 @@ def category(project, path, status):
             r"tests/test_ai_(?:incident_(?:followup|inspection|recovery)|keyboard_motion|browser_storage|profile_migration)\.py", path
         ):
             return "test"
+    if DENY.search(path) or path == "backend-go/internal/httpapi/legacy_proxy.go":
+        return None
+    app, test = RULES[project]
     if re.fullmatch(r"tests/test_ai_[a-z0-9_]+\.py", path):
         return "test" if status == "added" and project != "news-app" else None
     if re.fullmatch(test, path):
