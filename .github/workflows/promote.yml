@@ -1,0 +1,43 @@
+name: Propose reviewed promotions
+on:
+  workflow_dispatch:
+    inputs:
+      number:
+        description: AI PR number (blank checks all opted-in PRs)
+        required: false
+        type: string
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+permissions:
+  contents: read
+concurrency:
+  group: reviewed-promotions
+  cancel-in-progress: false
+jobs:
+  propose:
+    if: github.repository == 'denis-malendra/payment-rush' && github.ref == 'refs/heads/main' && vars.PROMOTION_FIRST_PR != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: promotion
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - run: python3 -I .github/test_promote.py
+      - uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
+        id: writer
+        with:
+          app-id: ${{ vars.PROMOTION_APP_ID }}
+          private-key: ${{ secrets.PROMOTION_APP_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-actions: read
+          permission-issues: read
+      - run: python3 -I .github/promote.py
+        env:
+          GH_TOKEN: ${{ steps.writer.outputs.token }}
+          BOT: ${{ steps.writer.outputs.app-slug }}[bot]
+          QA_LOGIN: ${{ vars.PROMOTION_QA_LOGIN }}
+          FIRST_PR: ${{ vars.PROMOTION_FIRST_PR }}
+          NUMBER: ${{ inputs.number }}
