@@ -236,6 +236,21 @@ def assessment(row):
         return "Check Size and Estimate. Expected XS=1, S=2, M=3, L=5 or XL=8."
 
 
+def block_pickup(board, n, reason, live):
+    reason = "Pickup blocked. " + reason
+    if not live:
+        selection_note(n, reason, live)
+        return
+    try:
+        labels = api(f"issues/{n}/labels", {"labels": ["ai-blocked"]}, "POST")
+        if not any(label["name"] == "ai-blocked" for label in labels):
+            raise RuntimeError("The ai-blocked label is missing from the repository")
+        selection_note(n, reason, live)
+        board.move(n, "Blocked")
+    except RuntimeError as error:
+        print(f"::warning::Could not block #{n} during pickup: {error}")
+
+
 def prepare_size(board, n, live):
     row = board.items[n]
     reason = assessment(row)
@@ -251,9 +266,7 @@ def prepare_size(board, n, live):
         if live:
             board.fill(n, key, value)
     if reason:
-        selection_note(n, reason, live)
-        if live and reason == SPLIT:
-            board.move(n, "Blocked")
+        block_pickup(board, n, reason, live)
         return False
     return True
 
@@ -370,15 +383,11 @@ def select_ready(b, live):
                 b.move(n, done)
             continue
         if ref(branch(n)):
-            selection_note(
-                n,
-                f"Skipped because the claim branch `{branch(n)}` exists. "
-                "Check for an unfinished run.",
-                live,
-            )
+            block_pickup(b, n, f"The claim branch `{branch(n)}` exists. Check for an unfinished run.", live)
             continue
         issue = api(f"issues/{n}")
         if issue["state"] != "open" or "pull_request" in issue:
+            block_pickup(b, n, "Only open issues can be selected.", live)
             continue
         labels = {label["name"].casefold() for label in issue.get("labels", [])}
         if labels.intersection({"manual-only", "ai-needs-approval"}) or re.search(
@@ -390,16 +399,12 @@ def select_ready(b, live):
                 if labels.intersection({"manual-only", "ai-needs-approval"})
                 else "the request mentions protected automation files"
             )
-            selection_note(n, f"Skipped because {reason}. Review manually.", live)
+            block_pickup(b, n, f"Skipped because {reason}. Review manually.", live)
             continue
         if not prepare_size(b, n, live):
             continue
         if selected is None:
             selected = n
-        else:
-            selection_note(
-                n, "Waiting because another ticket ranked first. Each run takes one ticket.", live
-            )
     return selected
 
 
