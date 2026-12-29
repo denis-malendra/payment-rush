@@ -9,9 +9,11 @@ RULES = {
     "payment-rush": (r"payment_rush/.+\.py|web/.+\.(?:js|css|html)", r"tests/(?:.+/)?test_\w+\.py"),
 }
 DENY = re.compile(
-    r"(?i)(?:^|[/_.-])(?:security|safe_network|"
+    r"(?i)(?:^|[/_.-])(?:auth\w*|oauth\w*|login|sessions?|permissions?|roles?|"
+    r"security|safe_network|"
     r"secrets?|credentials?|passwords?|config\w*|settings|env|db|database|migrations?|"
-    r"deploy\w*|infrastructure|"
+    r"deploy\w*|storage|infrastructure|billing|financial|calculat\w*|interest|eligibility|"
+    r"regulat\w*|thresholds?|rates?|polic\w*|country|countries|rules?|"
     r"conftest|"
     r"test_controller|test_ai_automation|node_modules|agents|scripts|workflows?|"
     r"dependencies|vendor|setup|service.worker|sw)(?:$|[/_.-])"
