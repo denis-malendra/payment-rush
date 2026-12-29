@@ -74,8 +74,8 @@ Check the current branch, working tree, and relevant tests first. Do not overwri
 ## 7. Workflow and testing
 
 - Start each task from the latest `main-dev` in the existing isolated checkout. Check for local changes first. Run `git fetch origin main-dev` then `git switch -c codex/issue-<number>-<short-name> FETCH_HEAD`. For unnumbered work use `codex/<short-purpose>`.
-- Push only your feature branch. Open a PR with `gh pr create --base main-dev` and include the issue, changes, tests and risks. GitHub defaults to production, so always specify and verify the base.
-- Agents have standing owner authorization to merge their in-scope work into `main-dev` after applicable tests and CI pass and review threads are resolved, without asking again, unless asked to stop at review. Complete the merge when eligible. Check the base and head SHA with `gh pr view <number> --json baseRefName,headRefOid` and use `gh pr merge <number> --merge --match-head-commit <sha>` only for a verified development PR. Never bypass protections.
+- Push only your feature branch. Open a PR with `gh pr create --draft --base main-dev` and include the issue, changes, tests and risks. GitHub defaults to production, so always specify and verify the base.
+- Open AI application changes as draft PRs against `main-dev`. The developer and QA controller never merge, even after successful CI or QA; a human must review and merge. Do not bypass protections.
 - Only the owner promotes `main-dev` to `main` manually. Never push or merge into `main`, deploy, tag or publish releases. Do not force-push or edit repository settings without explicit owner approval.
 - Do not disable tests, relax invariants, or change expected results merely to make CI green.
 - Run the baseline regression suite before/after changes when available:
@@ -113,4 +113,4 @@ Read relevant application code for context. Never edit backend/main.py, security
 controls, credentials, deployment or infrastructure. Only automated Linux CI tests
 may use the disposable REDIS_TEST_SOCKET Unix socket (from ci_redis import socket_path in CI tests). Never connect to a Redis
 host, production service or credentials. Model and QA steps have no Redis access.
-Use existing game, browser, incident and tutorial tests under tests/ or new tests/test_ai_<slug>.py. No changes to automation, packaging, security or storage tests.
+Use existing game, browser, incident and tutorial tests under tests/ or new tests/test_ai_<slug>.py. Approved application storage regression tests may be extended for explicit ticket requirements. No changes to automation, packaging, protected test harnesses or security boundaries. Never access credentials or deploy.

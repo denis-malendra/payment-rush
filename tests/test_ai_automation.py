@@ -307,46 +307,9 @@ class Review(unittest.TestCase):
     @patch.object(ai, "latest", return_value="AI implementation head abc — passed")
     @patch.object(ai, "api")
     def test_development_merge(self, api, latest):
-        threads = {"nodes": [], "pageInfo": {"hasNextPage": False}}
-        review = {"reviewThreads": threads, "reviewDecision": None}
-        repository = {"defaultBranchRef": {"name": "main"}, "pullRequest": review}
-        query = {"data": {"repository": repository}}
-        pull = {
-            "base": {"ref": "main-dev"},
-            "head": {"repo": {"full_name": "org/repo"}, "ref": ai.branch(1), "sha": "abc"},
-            "user": {"login": "bot"},
-            "body": "Closes #1\n\nAI implementation abc",
-            "state": "open",
-            "draft": False,
-            "mergeable_state": "clean",
-        }
-        for obj, change in [
-            (pull, {"base": {"ref": "main"}}),
-            (pull, {"head": dict(pull["head"], sha="changed")}),
-            (pull, {"draft": True}),
-            (pull, {"mergeable_state": "blocked"}),
-            (pull, {"state": "closed"}),
-            (repository, {"defaultBranchRef": {"name": "main-dev"}}),
-            (review, {"reviewDecision": "CHANGES_REQUESTED"}),
-            (review, {"reviewDecision": "REVIEW_REQUIRED"}),
-            (threads, {"nodes": [{"isResolved": False}]}),
-            (threads["pageInfo"], {"hasNextPage": True}),
-        ]:
-            with self.subTest(change=change), patch.dict(obj, change):
-                api.side_effect = [query, pull]
-                self.assertFalse(ai.merge_development(1, 2, "abc"))
-        api.reset_mock()
-        with patch.object(ai, "base", "main"):
-            self.assertFalse(ai.merge_development(1, 2, "abc"))
-        latest.return_value = "AI implementation head old — passed"
         self.assertFalse(ai.merge_development(1, 2, "abc"))
         api.assert_not_called()
-        latest.return_value = "AI implementation head abc — passed"
-        api.side_effect = [query, pull, {"merged": True}]
-        self.assertTrue(ai.merge_development(1, 2, "abc"))
-        api.assert_called_with(
-            "pulls/2/merge", {"sha": "abc", "merge_method": "merge"}, "PUT"
-        )
+        latest.assert_not_called()
 
     @patch.object(ai, "current", return_value=True)
     @patch.object(ai, "attempts", return_value=0)
@@ -355,17 +318,16 @@ class Review(unittest.TestCase):
     @patch.object(ai, "merge_development")
     @patch.dict(ai.env, AUTO="false", MAXIMUM="2")
     @patch.dict(ai.env, PROMOTION_FIRST_PR="")
-    def test_only_confirmed_merge_completes_review(self, merge, ci, *_):
+    def test_qa_pass_requires_human_merge(self, merge, ci, *_):
         b = Mock(items={1: {"state": ai.review}})
         for verdict, checks in [("findings", "success"), ("pass", "pending"), ("pass", "failed")]:
             ci.return_value = checks
             ai.decide(b, 1, 2, "abc", verdict, "evidence")
-        merge.assert_not_called()
         ci.return_value = "success"
-        for merged, state in [(False, ai.human), (True, ai.done)]:
-            merge.return_value = merged
-            ai.decide(b, 1, 2, "abc", "pass", "evidence")
-            b.move.assert_called_with(1, state)
+        merge.return_value = True
+        ai.decide(b, 1, 2, "abc", "pass", "evidence")
+        b.move.assert_called_with(1, ai.human)
+        merge.assert_not_called()
 
     @patch.dict(ai.env, PROMOTION_FIRST_PR="20", AUTO="false", MAXIMUM="2")
     @patch.object(ai, "current", return_value=True)
@@ -464,7 +426,9 @@ class Boundary(unittest.TestCase):
     def test_existing_game_tests(self):
         ai.validate("tests/test_ai_keyboard_motion.py", "M", "100644", b"assert True")
         ai.validate("tests/test_game.py", "M", "100644", b"assert True")
-        for path in ("tests/test_ai_automation.py", "tests/test_profile_validation.py", "backend/main.py"):
+        ai.validate("tests/test_ai_browser_storage.py", "M", "100644", b"assert True")
+        for path in ("payment_rush/storage.py", "tests/test_ai_automation.py",
+                     "tests/test_profile_validation.py", "backend/main.py"):
             with self.assertRaises(ValueError):
                 ai.validate(path, "M", "100644", b"data")
 
@@ -473,7 +437,6 @@ class Boundary(unittest.TestCase):
             "AGENTS.md",
             ".github/workflows/ci.yml",
             "tests/test_ai_existing.py",
-            "payment_rush/storage.py",
             "scripts/build_web.py",
             "web/../AGENTS.md",
         ]:
