@@ -824,18 +824,23 @@ function isAsciiDetailOpen() {
   return false;
 }
 
-function renderAscii(frame, previousState) {
+function renderAscii(frame, previous) {
+  const reviewing = frame.state === "debrief";
+  outputEl.classList.toggle("debrief-output", reviewing);
   const frag = document.createDocumentFragment();
   frame.lines.forEach((line, i) => {
     if (i) frag.append(document.createTextNode("\n"));
     frag.append(renderAnsiLine(line));
   });
   outputEl.replaceChildren(frag);
+  if (reviewing && (previous?.state !== "debrief" || previous.view.page !== frame.view.page)) {
+    screenEl.scrollTop = 0;
+  }
   const signature = JSON.stringify(frame.actions);
   if (signature !== previousAsciiActions) {
     previousAsciiActions = signature;
     const focusedKey = actionsEl.contains(document.activeElement) ? document.activeElement.dataset.asciiKey : null;
-    actionsEl.classList.toggle("debrief-actions", frame.state === "debrief");
+    actionsEl.classList.toggle("debrief-actions", reviewing);
     actionsEl.replaceChildren();
     frame.actions.forEach(([key, label, selected]) => {
       const btn = document.createElement("button");
@@ -861,13 +866,13 @@ function renderAscii(frame, previousState) {
       });
       actionsEl.append(btn);
     });
-    const key = previousState === "debrief" && frame.state === "results" ? "d" : focusedKey;
+    const key = previous?.state === "debrief" && frame.state === "results" ? "d" : focusedKey;
     if (key !== null) {
       const replacement = Array.from(actionsEl.children).find(btn => btn.dataset.asciiKey === key);
       (replacement || screenEl).focus();
     }
   }
-  if (frame.state === "debrief") {
+  if (reviewing) {
     actionsEl.querySelector('[data-ascii-key="up"]').setAttribute("aria-disabled", String(frame.view.page === 1));
     actionsEl.querySelector('[data-ascii-key="down"]').setAttribute("aria-disabled", String(frame.view.page === frame.view.pages));
   }
@@ -2825,7 +2830,7 @@ function renderSnapshot() {
   handleEngineEvents(frame.run_id, frame.events, frame.view);
 
   if (asciiMode) {
-    renderAscii(frame, prevState);
+    renderAscii(frame, previous);
   } else {
     switch (frame.state) {
       case "menu": renderMenuView(frame.view); break;

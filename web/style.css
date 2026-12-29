@@ -2721,6 +2721,12 @@ pre {
   font: 500 clamp(11px, 1.05vw, 12.5px)/1.25 var(--mono);
 }
 
+#output.debrief-output {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .actions {
   display: flex;
   flex-wrap: wrap;

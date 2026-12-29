@@ -1070,6 +1070,7 @@ class Game:
         self.failover_until = down_until
         if self.breaker_lane == self.down_lane:
             self.breaker_lane, self.breaker_until = None, 0
+            self._emit("breaker_reset", lane=self.down_lane.value)
         self.failovers += 1
         self.notify(f"Backup activated: {self.down_lane.value} accepting traffic.", "good")
         self._emit("failover_activated", lane=self.down_lane.value, cost=self.failover_cost, until_tick=down_until)

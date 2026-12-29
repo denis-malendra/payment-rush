@@ -36,6 +36,8 @@ python tests/test_ai_portable_browser_gameplay.py -v --pyodide-dir path/to/pyodi
 
 Repeat with `--headed` on a runner with a display to also test a real browser tab switch. The test reports when the browser fails to emit a native hidden event. Record Firefox and WebKit runs separately from the existing Chromium Pages job.
 
+- [ ] On a browser runner with Chromium, Playwright, and local Pyodide 0.27.7 assets, run `python tests/test_ai_portable_debrief.py -v --pyodide-dir path/to/pyodide`. A passing run verifies both browser debrief layouts at 320 px, including text contrast, the omitted count, and scrolling within the Classic ASCII panel. The explicit check fails if prerequisites are missing.
+
 - [ ] Record two provisioned offline browser runs per engine and retain the logs and any failure screenshots. Trusted CI wiring for the offline browser check and its failure artifacts is pending.
 - [ ] Record macOS PTY and Windows console results from the native jobs, including any console skips.
 
