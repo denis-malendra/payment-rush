@@ -243,7 +243,7 @@ def branch(n):
 def open_reference(n, prs):
     for p in prs:
         if p["head"]["ref"] == branch(n) or re.search(
-            rf"(?:#|/issues/){n}\b", p["title"] + " " + (p["body"] or "")
+            rf'(?:(?<![\w/.-])#|{re.escape(repo)}#|https://github.com/{re.escape(repo)}/issues/){n}\b', p["title"] + " " + (p["body"] or "")
         ):
             return p
 
@@ -261,35 +261,6 @@ def candidates(items, prs):
             yield n
 
 
-def implementation(n, events):
-    """Require a local closing reference recorded before the PR merged."""
-    reopened = max(
-        (e["created_at"] for e in events if e["event"] == "reopened"),
-        default="",
-    )
-    for event in reversed(events):
-        source = (event.get("source") or {}).get("issue") or {}
-        pull = source.get("pull_request") or {}
-        merged = pull.get("merged_at")
-        if (
-            not merged
-            or merged <= reopened
-            or event["created_at"] > merged
-            or source["repository_url"] != f"https://api.github.com/repos/{repo}"
-        ):
-            continue
-        closing = rf"(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?) +#{n}[.]?"
-        if not any(
-            re.fullmatch(closing, line.strip(), re.I)
-            for line in (source.get("body") or "").splitlines()
-        ):
-            continue
-        number = int(source["number"])
-        pr = api(f"pulls/{number}")
-        if pr["merged_at"] == merged and pr["base"]["ref"] == base:
-            return number
-
-
 def selection_note(n, reason, live):
     print(f"#{n}: {reason}")
     if not live:
@@ -299,28 +270,31 @@ def selection_note(n, reason, live):
         comment(n, text)
 
 
+def timeline_pr(events):
+    for event in events:
+        issue = (event.get("source") or {}).get("issue") or {}
+        pull = issue.get("pull_request") or {}
+        url = pull.get("html_url") or issue.get("html_url", "")
+        if pull and re.fullmatch(r"https://github.com/[\w.-]+/[\w.-]+/pull/[1-9]\d*", url):
+            return url
+
+
 def select_ready(b, live):
     queue = list(ready_items(b.items))
     if not queue:
         return
-    prs = list(pages("pulls?state=open"))
+    prs = list(pages("pulls?state=all"))
     selected = None
     for n in queue:
         pr = open_reference(n, prs)
-        if pr:
-            selection_note(
-                n, f"Skipped because open PR #{pr['number']} references this issue.", live
-            )
-            continue
-        events = list(pages(f"issues/{n}/timeline"))
-        if has_open_link(events):
-            selection_note(n, "Skipped because the timeline links to an open PR.", live)
-            continue
-        number = implementation(n, events)
-        if number:
-            url = f"https://github.com/{repo}/pull/{number}"
-            selection_note(n, f"Already implemented in {url}", live)
+        url = (f"https://github.com/{repo}/pull/{pr['number']}" if pr else
+               timeline_pr(pages(f"issues/{n}/timeline")))
+        if url:
+            message = f"The issue was treated in {url}."
+            print(f"#{n}: {message}")
             if live:
+                if latest(n, "treated").split("\n\n", 1)[0] != message:
+                    comment(n, message)
                 b.move(n, done)
             continue
         if ref(branch(n)):
@@ -399,7 +373,7 @@ def identify(p):
 
 
 def latest(pr, kind):
-    prefix = "AI " + kind + " "
+    prefix = "The issue was treated in " if kind == "treated" else "AI " + kind + " "
     return next(
         (
             c["body"]
