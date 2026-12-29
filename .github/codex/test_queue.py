@@ -25,3 +25,43 @@ assert key(1, "P1") < key(2, "P1") < key(1, "P2") < key(1, "P3")
 assert controller["assessment"]({})
 assert controller["assessment"]({"estimate": 8})
 assert not controller["assessment"]({"estimate": 5})
+
+
+# Controller scope regression: sensitive application proposals are permitted;
+# privileged paths, secret-bearing edits and oversized new files remain denied.
+project = controller["PROJECT_NAME"]
+scope = controller["scope"]
+category = scope["category"]
+allowed = {
+    "bankplanner": ["backend/application/financial_engine.py", "backend/application/google_auth.py",
+                    "backend/infrastructure/storage.py", "backend/infrastructure/db/repositories/products.py",
+                    "crawler/runtime.py", "frontend/src/app.js"],
+    "news-app": ["backend-go/internal/app/auth_routes.go", "backend-go/internal/auth/jwt.go",
+                 "backend-go/internal/app/sources_feed.go", "frontend/src/App.jsx"],
+    "payment-rush": ["payment_rush/storage.py", "payment_rush/engine.py", "web/app.js"],
+}[project]
+for path in allowed:
+    assert category(project, path, "modified") == "app", path
+for path in (".github/app_scope.py", "AGENTS.md", "backend/main.py", "crawler/safe_network.py",
+             "backend/infrastructure/db/config.py", "backend-go/internal/config/config.go",
+             "backend-go/internal/db/pool.go", "backend/infrastructure/db/migrations/env.py",
+             "scripts/build_web.py", "tests/test_ai_automation.py", "web/../AGENTS.md"):
+    assert category(project, path, "modified") is None, path
+
+def denies(path, status, old, new, normal=200000):
+    try:
+        scope["validate_content"](project, path, status, old, new, normal)
+    except ValueError:
+        return
+    raise AssertionError(f"Unexpectedly permitted {path}")
+
+target = allowed[0]
+scope["validate_content"](project, target, "modified", b"x = 1\n", b"x = 2\n")
+denies(target, "modified", b"x = 1\n", b"x = os.environ['OPENAI_API_KEY']\n")
+denies(target, "modified", b"x = os.environ['OPENAI_API_KEY']\n", b"x = 1\n")
+denies(target, "modified", b"x = 1\n", b"x = 'ghp_" + b"A" * 36 + b"'\n")
+denies(target, "added", b"", b"x" * 200001)
+for path in scope["LARGE_EXISTING"][project]:
+    original = b"# existing large file\n" * 10000
+    scope["validate_content"](project, path, "modified", original, original + b"# refactor\n")
+    denies(path, "added", b"", original)
