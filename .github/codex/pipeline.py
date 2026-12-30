@@ -336,8 +336,26 @@ def candidates(items, prs):
             yield n
 
 
+VALIDATION_HINTS = {
+    "Protected path": "scope - edit permitted application and test files only",
+    "Invalid blob": "content - use small UTF-8 text files only",
+    "Possible literal credential": "security - remove credential literals and use synthetic fixtures",
+    "Credential access": "security - avoid credential access",
+    "Expected 1-15 distinct files": "file budget - submit 1 to 15 files",
+    "Change exceeds 1000 lines": "line budget - reduce changes to 1000 lines",
+    "Invalid patch": "patch size - keep the diff within 250000 bytes",
+    "Patch application failed": "patch integrity - regenerate against clean source and fix whitespace",
+    "Invalid blob mode": "mode - use regular non-executable files only",
+    "Mode change": "mode - preserve regular file permissions",
+    "Missing regression test": "coverage - include focused regression tests",
+    "Unsupported change": "scope - use text additions or modifications only",
+}
+
+
 def failure_stage():
     value = env.get("FAILURE_STAGE", "")
+    if value in VALIDATION_HINTS.values():
+        return value
     return value if value in {
         "model output token limit", "model content filter", "model server error",
         "model rate limit", "model response did not complete",
@@ -574,6 +592,8 @@ def check_budget(*args):
     rows = []
     for line in git("diff", "--numstat", "--no-renames", *args).decode().splitlines():
         added, removed, path = line.split("\t")
+        if "-" in (added, removed):
+            raise ValueError("Unsupported change")
         rows.append(dict(filename=path, additions=int(added), deletions=int(removed)))
     scope["budget"](rows)
 
@@ -582,7 +602,10 @@ def patch():
     f = Path("input/change.patch")
     if f.is_symlink() or f.stat().st_size > 250000:
         raise ValueError("Invalid patch")
-    git("apply", "--cached", "--whitespace=error", "../input/change.patch")
+    try:
+        git("apply", "--cached", "--whitespace=error", "../input/change.patch")
+    except subprocess.CalledProcessError as error:
+        raise ValueError("Patch application failed") from error
     check_budget("--cached")
     entries = []
     for line in (
@@ -594,6 +617,8 @@ def patch():
         old, mode, old_oid, oid, status = meta.split()
         if old not in (":100644", ":000000"):
             raise ValueError("Mode change")
+        if status not in ("A", "M"):
+            raise ValueError("Unsupported change")
         data = git("cat-file", "blob", oid)
         validate(path, status, mode, data, git("cat-file", "blob", old_oid) if status == "M" else b"")
         entries.append(
@@ -974,4 +999,12 @@ def main(cmd):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    try:
+        main(sys.argv[1])
+    except ValueError as error:
+        # Only fixed messages may cross the workflow output boundary.
+        if sys.argv[1] == "validate" and env.get("GITHUB_OUTPUT"):
+            hint = VALIDATION_HINTS.get(str(error), "patch validation")
+            with open(env["GITHUB_OUTPUT"], "a") as out:
+                print(f"reason={hint}", file=out)
+        raise
