@@ -326,6 +326,8 @@ def candidates(items, prs):
 def failure_stage():
     value = env.get("FAILURE_STAGE", "")
     return value if value in {
+        "model output token limit", "model content filter", "model server error",
+        "model rate limit", "model response did not complete",
         "no changes", "patch validation", "regression suite", "passed",
         "API mismatch - check test doubles and method names",
         "assertion failure - verify behavior against existing tests",
@@ -870,7 +872,8 @@ def finish(b, n, pr, sha):
             pr,
             sha,
             "error",
-            f"Review job {env['MODEL']}, checks {env['TESTS']}. Inspect logs before retry.",
+            f"Review job {env['MODEL']}, checks {env['TESTS']}. "
+            f"Last check: {failure_stage()}. Inspect logs before retry.",
         )
     f = Path("input/result.json")
     if f.stat().st_size > 32000:
