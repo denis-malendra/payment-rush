@@ -85,10 +85,12 @@ jobs:
         id: retry
         run: |
           set -euo pipefail
-          sudo install -o root -g root -m 0644 control/.github/codex/responses_retry.py /opt/codex-responses-retry.py
+          sudo install -d -o root -g root -m 0755 /opt/codex-model-relay
+          sudo install -o root -g root -m 0644 control/.github/codex/{responses_retry.py,model_policy.py} /opt/codex-model-relay/
           sudo systemd-run --unit=codex-responses-retry \
             --property=DynamicUser=yes --property=RuntimeDirectory=codex-responses-retry \
-            /usr/bin/python3 -I /opt/codex-responses-retry.py /run/codex-responses-retry
+            --setenv=AI_MODEL_ROLE=QA \
+            /usr/bin/python3 -I /opt/codex-model-relay/responses_retry.py /run/codex-responses-retry
           for attempt in {1..50}; do
             if [[ -s /run/codex-responses-retry/endpoint ]]; then
               echo "endpoint=$(cat /run/codex-responses-retry/endpoint)" >> "$GITHUB_OUTPUT"
