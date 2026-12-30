@@ -59,7 +59,7 @@ jobs:
     needs: select
     if: needs.select.outputs.issue
     runs-on: ubuntu-24.04
-    timeout-minutes: 9
+    timeout-minutes: ${{ fromJSON(vars.AI_MODEL_JOB_TIMEOUT_MINUTES || '12') }}
     env:
       ROUND: '1'
       PARENT: ${{ needs.select.outputs.parent }}
@@ -93,12 +93,29 @@ jobs:
       - run: git init -q
       - name: Start Responses API retry relay
         id: retry
+        env:
+          AI_DEV_MAX_OUTPUT_TOKENS: ${{ vars.AI_DEV_MAX_OUTPUT_TOKENS }}
+          AI_DEV_RETRY_OUTPUT_TOKENS: ${{ vars.AI_DEV_RETRY_OUTPUT_TOKENS }}
+          AI_MODEL_TIMEOUT_SECONDS: ${{ vars.AI_MODEL_TIMEOUT_SECONDS }}
+          AI_MODEL_MAX_ATTEMPTS: ${{ vars.AI_MODEL_MAX_ATTEMPTS }}
+          AI_MODEL_JOB_TIMEOUT_MINUTES: ${{ vars.AI_MODEL_JOB_TIMEOUT_MINUTES }}
+          AI_MODEL_TOTAL_DEADLINE_SECONDS: ${{ vars.AI_MODEL_TOTAL_DEADLINE_SECONDS }}
+          AI_DEV_REASONING_EFFORT: ${{ vars.AI_DEV_REASONING_EFFORT }}
         run: |
           set -euo pipefail
-          sudo install -o root -g root -m 0644 control/.github/codex/responses_retry.py /opt/codex-responses-retry.py
+          sudo install -d -o root -g root -m 0755 /opt/codex-model-relay
+          sudo install -o root -g root -m 0644 control/.github/codex/{responses_retry.py,model_policy.py} /opt/codex-model-relay/
           sudo systemd-run --unit=codex-responses-retry \
             --property=DynamicUser=yes --property=RuntimeDirectory=codex-responses-retry \
-            /usr/bin/python3 -I /opt/codex-responses-retry.py /run/codex-responses-retry
+            --setenv=AI_MODEL_ROLE=DEV \
+            --setenv="AI_DEV_MAX_OUTPUT_TOKENS=$AI_DEV_MAX_OUTPUT_TOKENS" \
+            --setenv="AI_DEV_RETRY_OUTPUT_TOKENS=$AI_DEV_RETRY_OUTPUT_TOKENS" \
+            --setenv="AI_MODEL_TIMEOUT_SECONDS=$AI_MODEL_TIMEOUT_SECONDS" \
+            --setenv="AI_MODEL_MAX_ATTEMPTS=$AI_MODEL_MAX_ATTEMPTS" \
+            --setenv="AI_MODEL_JOB_TIMEOUT_MINUTES=$AI_MODEL_JOB_TIMEOUT_MINUTES" \
+            --setenv="AI_MODEL_TOTAL_DEADLINE_SECONDS=$AI_MODEL_TOTAL_DEADLINE_SECONDS" \
+            --setenv="AI_DEV_REASONING_EFFORT=$AI_DEV_REASONING_EFFORT" \
+            /usr/bin/python3 -I /opt/codex-model-relay/responses_retry.py /run/codex-responses-retry
           for attempt in {1..50}; do
             if [[ -s /run/codex-responses-retry/endpoint ]]; then
               echo "endpoint=$(cat /run/codex-responses-retry/endpoint)" >> "$GITHUB_OUTPUT"
@@ -111,7 +128,7 @@ jobs:
       - uses: openai/codex-action@72a8252ca7bc8723ad872daa57b92783c378dc11
         with:
           model: ${{ vars.AI_DEV_MODEL || 'gpt-6.2-sol' }}
-          effort: medium
+          effort: ${{ vars.AI_DEV_REASONING_EFFORT || 'medium' }}
           responses-api-endpoint: ${{ steps.retry.outputs.endpoint }}
           openai-api-key: ${{ secrets.OPENAI_API_KEY }}
           codex-version: '0.180.0'
@@ -173,9 +190,11 @@ jobs:
           PR: ${{ needs.select.outputs.pr }}
         run: python -I control/.github/codex/pipeline.py validate
       - name: Install Playwright
+        if: steps.validate.outcome == 'success'
         working-directory: source
         run: npm install --ignore-scripts --no-save --no-package-lock playwright@1.62.1
       - name: Install Chromium and system dependencies
+        if: steps.validate.outcome == 'success'
         working-directory: source
         run: npx --no-install playwright install --with-deps chromium
       - id: suite
@@ -188,13 +207,14 @@ jobs:
       - id: result
         env:
           EMPTY: ${{ steps.proposal.outputs.empty }}
+          HINT: ${{ steps.validate.outputs.reason }}
           VALIDATION: ${{ steps.validate.outcome }}
           SUITE: ${{ steps.suite.outcome }}
         run: |
           if [ "$EMPTY" = true ]; then
             echo "reason=no changes" >> "$GITHUB_OUTPUT"
           elif [ "$VALIDATION" != success ]; then
-            echo "reason=patch validation" >> "$GITHUB_OUTPUT"
+            echo "reason=${HINT:-patch validation}" >> "$GITHUB_OUTPUT"
           elif [ "$SUITE" != success ]; then
             reason="regression suite"
             log="$RUNNER_TEMP/suite.log"
@@ -214,7 +234,7 @@ jobs:
     needs: [select, tests]
     if: always() && !cancelled() && needs.tests.result == 'success' && needs.tests.outputs.reason != 'passed' && needs.tests.outputs.reason != 'no changes'
     runs-on: ubuntu-24.04
-    timeout-minutes: 9
+    timeout-minutes: ${{ fromJSON(vars.AI_MODEL_JOB_TIMEOUT_MINUTES || '12') }}
     env:
       ROUND: '2'
       PREVIOUS: '1'
@@ -238,7 +258,7 @@ jobs:
     needs: [select, tests2]
     if: always() && !cancelled() && needs.tests2.result == 'success' && needs.tests2.outputs.reason != 'passed' && needs.tests2.outputs.reason != 'no changes'
     runs-on: ubuntu-24.04
-    timeout-minutes: 9
+    timeout-minutes: ${{ fromJSON(vars.AI_MODEL_JOB_TIMEOUT_MINUTES || '12') }}
     env:
       ROUND: '3'
       PREVIOUS: '2'
