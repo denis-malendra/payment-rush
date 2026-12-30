@@ -1,6 +1,6 @@
 # Extended shift memory and timing
 
-Survival was retired from new play in 2.4 and is available as historical records. The extended workload uses the current Standard Sandbox mode. A fixed seed of 42 drives ordinary generated arrivals and incidents, and the built-in auto player acts once per 100 ms simulated tick. The run passes 30 minutes at tick 18,000 and two hours at tick 72,000.
+Survival was retired from new play in 2.4 and is available as historical records. The extended workload uses Standard Sandbox, the current endless mode. Survival coverage remains pending owner approval of Sandbox as a substitute or measurements from a revision that still supports Survival. A fixed seed of 42 drives generated arrivals and incidents, and the built-in auto player acts once per 100 ms simulated tick. The run passes 30 minutes at tick 18,000 and two hours at tick 72,000.
 
 ## Measurements
 
@@ -15,7 +15,19 @@ Linux, CPython 3.12.3 and Node.js 24.22.3. Memory is retained MiB after garbage 
 | JavaScript event-handler replay (µs p50 / p95) | 0.72 / 7.40 | 0.67 / 5.86 | 0.69 / 7.25 | 0.66 / 5.25 |
 | JavaScript event keys retained | 5,597 | 0 | 22,822 | 0 |
 
-Engine and adapter tick costs were broadly flat across the two checkpoints. Small timing differences are descriptive, with one run per measurement. The JavaScript numbers cover the actual event handler from `web/app.js` on identical, real `BrowserSession.frame()` output, using Node's V8 with DOM and audio effects stubbed. They exclude layout, rendering and Pyodide. Chromium failed to start in the sandbox and permission for an offline launch outside it could not be obtained. Full-browser memory and frame timing remain unmeasured.
+Engine and adapter tick costs were broadly flat across the two checkpoints. Small timing differences are descriptive, with one run per measurement. The JavaScript numbers cover the actual event handler from `web/app.js` on identical, real `BrowserSession.frame()` output, using Node's V8 with DOM and audio effects stubbed. They exclude layout, rendering and Pyodide.
+
+Chromium failed during sandbox startup and the pinned Pyodide assets were unavailable locally. Full-browser memory and frame timing at both checkpoints are pending an offline run with those assets.
+
+On the current checkout, a separate Linux CPython 3.12.3 run started allocation tracing immediately after fixture construction. Timing runs were separate from tracing and sampled the last 1,000 ticks per checkpoint.
+
+| Measurement | 30 min | 2 h |
+| --- | ---: | ---: |
+| Traced engine allocations after GC (MiB) | 0.99 | 3.42 |
+| Auto action + engine tick (µs p50 / p95) | 2.56 / 26.04 | 2.47 / 26.03 |
+| Auto action + adapter tick and JSON frame (µs p50 / p95) | 156.59 / 226.18 | 152.72 / 223.46 |
+
+Retained engine allocations rose over the shift while both measured tick costs were stable within this run.
 
 ## Retention
 
@@ -29,7 +41,20 @@ At 30 minutes there were 1,481 original references, 1,793 closed IDs, 1,174 sett
 
 From the source checkout, run the workload for each revision with `Game("sandbox", seed=42)`, using `TICKS` from `payment_rush.engine`. Call `game.auto_action()` then `game.advance(1 / TICKS)` 72,000 times with no wall-clock delay. Time each pair with `time.perf_counter_ns()`. For the memory run, enable `tracemalloc.start(8)` before the loop. At ticks 18,000 and 72,000, call `gc.collect()` and read the live bytes from `tracemalloc.get_traced_memory()[0]`.
 
-For the adapter run, attach the seeded game to a `BrowserSession` in state `"game"` with `run_id = 1`. Replace each `game.advance(...)` with `session.tick(...)` and `session.frame()`. To replay the browser workload, write the returned frames as newline-delimited JSON outside the timing interval. Feed the same frames in order to the original and updated `handleEngineEvents` functions in a Node `vm` with reduced motion enabled and DOM, announcement and audio callbacks stubbed. Time only event handling with `process.hrtime.bigint()`. Launch Node with `--expose-gc` and use `global.gc()`, `process.memoryUsage().heapUsed` and `seenEventKeys.size` at the two checkpoints. For a full-browser profile, replay the frames through the real page's `renderSnapshot()` with local assets and blocked network requests, then collect renderer heap and frame timing separately from the Python measurements.
+For the adapter run, attach the seeded game to a `BrowserSession` in state `"game"` with `run_id = 1`. Replace each `game.advance(...)` with `session.tick(...)` and `session.frame()`. For the Node replay, write the returned frames as newline-delimited JSON outside the timing interval. Feed the same frames in order to the original and updated `handleEngineEvents` functions in a Node `vm` with reduced motion enabled and DOM, announcement and audio callbacks stubbed. Time only event handling with `process.hrtime.bigint()`. Launch Node with `--expose-gc` and use `global.gc()`, `process.memoryUsage().heapUsed` and `seenEventKeys.size` at the two checkpoints.
+
+### Offline Chromium regression and profile
+
+From the source checkout on a browser runner with Playwright, Chromium and the local Pyodide 0.27.7 distribution, run the following. The test serves the built site and runtime assets from disk and blocks other page requests.
+
+```powershell
+python scripts/build_web.py dist/web
+python tests/test_ai_extended_shift_browser.py | node - dist/web path/to/pyodide
+```
+
+The test runs seed 42 in the packaged Python engine at a controlled 10 Hz virtual clock. It renders every tick through the actual graphical snapshot path in a 1440 × 900 viewport. Warm-up batches contain 100 virtual ticks. The last 1,000 ticks before each checkpoint run in batches of 10, with a browser animation frame between batches. Each output JSON row reports the post-GC V8 heap, DOM node count, and WebAssembly linear memory capacity, along with p50/p95 for the synchronous auto action, tick, and snapshot and for animation-frame intervals during sampled batches. Linear memory capacity includes unused pages. Frame intervals reflect the accelerated workload and include opportunities for layout and paint. Sound output is muted for timing.
+
+The same run checks that the browser handles all monotonically sequenced events without retaining numeric keys, requests one sound and live announcement per confirmed disposition, and publishes settlements in the polite live region. It replays one actual Demo settlement and an adapter-issued session notice to verify their feedback deduplication.
 
 The focused regression exercises the two checkpoints, tracks retry IDs and references, and checks both settlement guards after eviction. It also verifies the pinned timeline across repeated recoveries.
 
