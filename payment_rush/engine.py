@@ -1,4 +1,5 @@
 """Payment Rush: deterministic arcade simulation of fictional payment operations."""
+from collections import deque
 from dataclasses import dataclass
 from enum import Enum
 import math
@@ -15,6 +16,17 @@ from .payment_details import (
 )
 
 TICKS = 10
+DEBRIEF_EVENT_CAP = 80
+
+_DEBRIEF_SUMMARIES = {
+    "reviewed": "Sent for review.",
+    "rejected": "Rejected.",
+    "unknown": "Acknowledgement timed out. Settlement unconfirmed.",
+    "mismatch": "Ledger discrepancy reported.",
+    "retry_ready": "Check confirmed NOT SETTLED. Ready to retry.",
+    "dlq_recovered": "Returned from the recovery queue.",
+    "liquidity_rebalanced": "Liquidity rebalanced.",
+}
 
 POLICY_STRIP = "Repeat \u2192 4 Reject \u00b7 Risk \u2192 3 Review \u00b7 Urgent \u2192 1 Instant \u00b7 Otherwise \u2192 2 Standard"
 POLICY_STRIP_ASCII = "Repeat -> 4 Reject | Risk -> 3 Review | Urgent -> 1 Instant | Otherwise -> 2 Standard"
@@ -263,6 +275,8 @@ class Game:
         self.cooldowns = {r: 0 for r in LANES}
         self.events: list[dict] = []
         self.event_seq = 0
+        self._debrief_rows: deque[tuple[int, str]] = deque(maxlen=DEBRIEF_EVENT_CAP)
+        self._debrief_omitted = 0
         self.error_counts = {
             "repeat": 0,
             "risk": 0,
@@ -351,6 +365,48 @@ class Game:
         self.events.append(entry)
         if len(self.events) > 160:
             del self.events[:-120]
+        if self.mode in ("arcade", "career"):
+            self._record_debrief_event(kind, data)
+
+    @property
+    def debrief_available(self):
+        return self.mode in ("arcade", "career") and self.over and not self.ended
+
+    def debrief(self):
+        """Read the retained (tick, summary) pairs and count of earlier omissions."""
+        if not self.debrief_available:
+            return (), 0
+        return tuple(self._debrief_rows), self._debrief_omitted
+
+    def _add_debrief(self, summary, payment_id=None):
+        if self.mode not in ("arcade", "career"):
+            return
+        if len(self._debrief_rows) == DEBRIEF_EVENT_CAP:
+            self._debrief_omitted += 1
+        if payment_id is not None:
+            summary = f"{format_payment_id(payment_id)} {summary}"
+        self._debrief_rows.append((self.tick, summary))
+
+    def _record_debrief_event(self, kind, data):
+        summary = _DEBRIEF_SUMMARIES.get(kind)
+        if kind == "dispatched":
+            action = "Retry sent" if data["retry"] else "Routed"
+            backup = " (backup)" if data["via_backup"] else ""
+            summary = f"{action} via {data['lane']}{backup}."
+        elif kind == "settled":
+            summary = f"Settled via {data['lane']}."
+        elif kind == "check_started":
+            summary = "Ledger reconciliation started." if data["reconcile"] else "Status check started."
+        elif kind == "failover_activated":
+            summary = f"Backup activated for {data['lane']}."
+        elif kind == "breaker_tripped":
+            summary = f"Circuit breaker isolated {data['lane']}."
+        elif kind == "breaker_reset":
+            summary = f"Circuit breaker released {data['lane']}."
+        elif kind == "incident_resolved":
+            summary = f"{data['label']} ended."
+        if summary is not None:
+            self._add_debrief(summary, data.get("payment_id"))
 
     @property
     def time(self): return self.tick / TICKS
@@ -635,6 +691,7 @@ class Game:
             self._park_dlq(p, "Queue overflow")
             self.error_counts["overflow"] += 1
             self.penalty("Queue overflow: a payment was lost.", True, payment=p)
+            self._add_debrief("Queue overflow.", p.id)
             return
         self.queue.append(p)
         self.peak_queue = max(self.peak_queue, len(self.queue))
@@ -722,6 +779,7 @@ class Game:
             self._park_dlq(p, "Queue overflow")
             self.error_counts["overflow"] += 1
             self.penalty("Queue overflow: a payment was lost.", True, payment=p)
+            self._add_debrief("Queue overflow.", p.id)
             return p
         self.queue.append(p)
         self.peak_queue = max(self.peak_queue, len(self.queue))
@@ -784,6 +842,7 @@ class Game:
                 rec.bump_revision()
                 self.record_store.mark_closed(p.id, self._live_record_ids())
                 self.penalty(f"{p.reference} already settled; duplicate prevented.", payment=p)
+                self._add_debrief("Duplicate settlement prevented.", p.id)
                 return
             self.settled_refs.add(p.reference)
             self.record_store.mark_original_settled(p.reference)
@@ -867,6 +926,7 @@ class Game:
             }[p.route]
             self.error_counts[cat] += 1
             self.penalty(f"#{p.reference}: expected {p.route.value}.", payment=p)
+            self._add_debrief(f"Incorrect route: chose {lane.value}, expected {p.route.value}.", p.id)
             return False
         if not self.available(lane):
             self.notify(f"{lane.value} unavailable. Select another payment, F backup, or B breaker.", "warn")
@@ -1010,6 +1070,7 @@ class Game:
         self.failover_until = down_until
         if self.breaker_lane == self.down_lane:
             self.breaker_lane, self.breaker_until = None, 0
+            self._emit("breaker_reset", lane=self.down_lane.value)
         self.failovers += 1
         self.notify(f"Backup activated: {self.down_lane.value} accepting traffic.", "good")
         self._emit("failover_activated", lane=self.down_lane.value, cost=self.failover_cost, until_tick=down_until)
@@ -1068,6 +1129,7 @@ class Game:
             rec.bump_revision()
             self.record_store.mark_closed(p.id, self._live_record_ids())
             self.notify(f"DLQ #{p.reference} already settled; discarded safely.", "info")
+            self._add_debrief("Recovery skipped. Reference already settled.", p.id)
             return False
 
         self.closed_ids.discard(p.id)
@@ -1170,7 +1232,8 @@ class Game:
         until = self.tick + duration
         if name in ("gateway", "database") and self.upgrades[2]:
             until -= 15
-        self.active_events[name] = max(self.active_events.get(name, 0), until)
+        previous_until = self.active_events.get(name, 0)
+        self.active_events[name] = max(previous_until, until)
         self.event_started.setdefault(name, self.tick)
         if cause:
             self.event_causes[name] = cause
@@ -1195,6 +1258,10 @@ class Game:
             until_tick=until,
             cause=cause,
         )
+        if until > max(previous_until, self.tick):
+            label = INCIDENT_LABELS.get(name, name)
+            status = "extended" if previous_until > self.tick else "started"
+            self._add_debrief(f"{label} {status}.")
 
     def start_event(self, event=None, duration=None, down_lane=None):
         if self.mode == "sandbox" and not self.sandbox_incidents: return
@@ -1392,6 +1459,7 @@ class Game:
                         rec.bump_revision()
                         self._park_dlq(p, "Status response overflow")
                         self.penalty(f"#{p.reference}: status response queue overflow.", True, payment=p)
+                        self._add_debrief("Acknowledgement timed out. Response queue full.", p.id)
                     else:
                         p.state = "UNKNOWN"
                         rec.last_result = "Settlement unconfirmed"
@@ -1447,6 +1515,7 @@ class Game:
                 self._park_dlq(p, "In-flight SLA missed")
                 self.error_counts["expired_flight"] += 1
                 self.penalty(f"#{p.reference}: processing SLA missed.", True, payment=p)
+                self._add_debrief("SLA expired in transit.", p.id)
         for p in self.queue[:]:
             if p.state in ("CHECK", "RECONCILE") and self.tick >= p.check_until:
                 was_reconcile = p.state == "RECONCILE"
@@ -1469,6 +1538,7 @@ class Game:
                     rec.bump_revision()
                     self.record_store.mark_closed(p.id, self._live_record_ids())
                     self.notify(f"#{p.reference} confirmed already settled.", "info")
+                    self._add_debrief("Check confirmed reference already settled.", p.id)
                     continue
                 if p.has_outcome_data and p.outcome_settled:
                     rec.add_event(
@@ -1477,6 +1547,7 @@ class Game:
                         lane=p.route_used.value if p.route_used else None,
                         detail="Confirmed settled",
                     )
+                    self._add_debrief("Check confirmed settlement.", p.id)
                     self.queue.remove(p)
                     self.finish(p, p.route_used)
                     continue
@@ -1521,6 +1592,7 @@ class Game:
                 else:
                     self.error_counts["expired_queue"] += 1
                 self.penalty(f"#{p.reference} expired (SLA missed).", True, payment=p)
+                self._add_debrief("SLA expired in queue.", p.id)
         self.clamp()
         if selected is not None and selected in self.queue:
             self.selection = self.queue.index(selected)

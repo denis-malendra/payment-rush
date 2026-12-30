@@ -116,31 +116,23 @@ their own controls. The model job requires a selected issue.
 5. Read the PR evidence and linked logs. Pending CI stays in QA review.
    At minutes 13 and 43 UTC a metadata-only pass checks cached passes on
    open PRs without model calls, including in manual mode. Successful checks
-   allow the controller to attempt a development merge. Findings request Rework. Automatic fixes require
+   move the ticket to Human review; all application proposals are drafts. Findings request Rework. Automatic fixes require
    a matching bot verdict, same head and remaining budget. They append to
    the same PR via repository_dispatch. Exhaustion, failed CI or infrastructure
    errors block the issue. Inspect failures before resetting it.
 6. After QA and CI pass, including during scheduled reconciliation, the
-   controller merges only a verified AI Developer PR targeting `main-dev`.
-   It checks the bot publication comment for the reviewed SHA, review
-   decisions, resolved threads (up to 100), and clean merge status. It uses
-   the existing repository token and pins the merge to that SHA. Keep this
-   token free of branch protection bypass privileges. Drafts, pending reviews
-   and other ineligible PRs go to Human review. Resolve blockers and rerun
-   AI QA. API failures require investigation. Only a confirmed merge or a
-   closed event with merged_at moves the ticket to Done. Closing unmerged never marks Done. For merges into main-dev,
-   verify issue closure separately since GitHub closing keywords normally
-   apply to the default branch. Only the owner manually promotes main-dev to main.
+   controller moves a verified AI proposal to Human review. It never merges.
+   A human reviews the exact passing SHA, resolves feedback, marks the draft
+   ready, and merges to main-dev manually. Only a verified human merge event
+   may reconcile completion under the existing board rules. Closing unmerged
+   never marks Done. Only the owner manually promotes main-dev to main.
 
 ## Trust boundaries and recovery
 
 Controllers use isolated Python and never run generated code. The agent has
 no persisted checkout credentials, repo PAT or project token. Development
 uses workspace-write, QA read-only, both with dropped sudo. Tests run without
-Actions secrets. Only small regular UTF-8 changes in selected game modules,
-web/app.js, web/style.css and docs/DESIGN.md and new tests/test_ai_*.py
-are accepted. Existing tests, workflow files, agent instructions, config,
-storage, dependencies, packaging, permissions and infrastructure are excluded.
+Actions secrets. Small regular UTF-8 proposals in approved game modules (including local storage), web files, docs and regression tests are accepted. The trusted path policy excludes workflow files, agent instructions, credential/configuration files, dependencies, packaging, protected test harnesses and infrastructure. All proposals require a human merge.
 The path policy and credential pattern scan cannot prove arbitrary application
 code safe. Inspect network access, obfuscation, test behavior and privacy
 before merging. Treat even passing model output as untrusted.

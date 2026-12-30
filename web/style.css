@@ -784,6 +784,7 @@ section#terminal-panel {
 @media (max-width: 767px) {
   .menu-footer-actions button,
   .menu-config-row button,
+  .debrief-actions button,
   .overlay-footer button {
     min-height: 44px;
   }
@@ -2571,6 +2572,18 @@ details.status-card[open] > summary.status-card-label {
   background: var(--surface);
 }
 
+.debrief-table {
+  margin-top: var(--sp-3);
+}
+
+.debrief-table td {
+  vertical-align: top;
+}
+
+.debrief-table td:first-child {
+  white-space: nowrap;
+}
+
 .data-table td.num,
 .data-table th.num {
   text-align: right;
@@ -2706,6 +2719,12 @@ pre {
   color: var(--text);
   min-width: max-content;
   font: 500 clamp(11px, 1.05vw, 12.5px)/1.25 var(--mono);
+}
+
+#output.debrief-output {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .actions {

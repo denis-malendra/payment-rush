@@ -2,3 +2,5 @@ Independently review source/ against its trusted AGENTS.md and the acceptance cr
 Verify each criterion, regression coverage, both modes, deterministic gameplay, accessibility (keyboard, touch, reduced motion, contrast and focus), security, privacy, dependency and privilege boundaries. Flag test manipulation and credential or network access. Return pass only with affirmative evidence. Return findings with actionable file and line references for defects, error for incomplete review. Summarize evidence in plain text under 5000 characters.
 
 Require compliance with control/.github/app_scope.py. Reject disabled tests, unrelated changes, privileged operations or unverified acceptance criteria.
+
+All AI proposals are draft PRs for human review and manual merge. Verify explicitly requested application storage and gameplay-rule changes with synthetic data; reject credential access, weakened security boundaries, and unrequested changes.

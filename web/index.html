@@ -821,9 +821,29 @@
 
           <p id="res-save-status" class="save-status"></p>
           <div class="overlay-footer">
+            <button type="button" id="res-debrief-btn" data-key="d" hidden>Shift debrief <kbd>D</kbd></button>
             <button type="button" data-key="r">Replay seed <kbd>R</kbd></button>
             <button type="button" class="btn-start" data-key="enter">Main menu <kbd>ENTER</kbd></button>
           </div>
+        </div>
+
+        <div id="view-debrief" class="view-pane overlay-pane" hidden>
+          <div class="overlay-head">
+            <div>
+              <h2 id="debrief-title">Shift debrief</h2>
+              <p id="debrief-page" class="overlay-sub" aria-live="polite"></p>
+              <p id="debrief-omitted" class="overlay-sub" hidden></p>
+            </div>
+          </div>
+          <div class="overlay-footer">
+            <button type="button" id="debrief-prev" data-key="up">Previous page</button>
+            <button type="button" id="debrief-next" data-key="down">Next page</button>
+            <button type="button" data-key="escape">Return to results <kbd>ESC</kbd></button>
+          </div>
+          <table class="data-table debrief-table" aria-labelledby="debrief-title">
+            <thead><tr><th scope="col">Elapsed</th><th scope="col">Confirmed event</th></tr></thead>
+            <tbody id="debrief-rows"></tbody>
+          </table>
         </div>
 
         <!-- Watch Demo Sample Operational Report / Completion View -->

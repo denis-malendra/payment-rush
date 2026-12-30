@@ -63,6 +63,8 @@ jobs:
     env:
       ROUND: '1'
       PARENT: ${{ needs.select.outputs.parent }}
+    outputs:
+      reason: ${{ steps.response.outputs.reason }}
     steps: &generate
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -89,15 +91,43 @@ jobs:
       - if: env.ROUND != '1'
         run: printf '%s\n' "$FAILURE" > retry.txt
       - run: git init -q
+      - name: Start Responses API retry relay
+        id: retry
+        run: |
+          set -euo pipefail
+          sudo install -o root -g root -m 0644 control/.github/codex/responses_retry.py /opt/codex-responses-retry.py
+          sudo systemd-run --unit=codex-responses-retry \
+            --property=DynamicUser=yes --property=RuntimeDirectory=codex-responses-retry \
+            /usr/bin/python3 -I /opt/codex-responses-retry.py /run/codex-responses-retry
+          for attempt in {1..50}; do
+            if [[ -s /run/codex-responses-retry/endpoint ]]; then
+              echo "endpoint=$(cat /run/codex-responses-retry/endpoint)" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep 0.1
+          done
+          echo "Responses API retry relay failed to start" >&2
+          exit 1
       - uses: openai/codex-action@72a8252ca7bc8723ad872daa57b92783c378dc11
         with:
           model: ${{ vars.AI_DEV_MODEL || 'gpt-6.2-sol' }}
           effort: medium
+          responses-api-endpoint: ${{ steps.retry.outputs.endpoint }}
           openai-api-key: ${{ secrets.OPENAI_API_KEY }}
           codex-version: '0.180.0'
           safety-strategy: drop-sudo
           sandbox: workspace-write
           prompt-file: control/.github/codex/developer.md
+      - name: Report Responses API status
+        id: response
+        if: always() && steps.retry.outcome == 'success'
+        run: |
+          relay=/run/codex-responses-retry
+          cat "$relay/diagnostics"
+          if [[ -s "$relay/failure" ]]; then
+            echo "reason=$(cat "$relay/failure")" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
       - run: |
           git -C source add -N .
           git -C source diff --no-ext-diff --binary HEAD > change.patch
@@ -190,6 +220,8 @@ jobs:
       PREVIOUS: '1'
       FAILURE: ${{ needs.tests.outputs.reason }}
       PARENT: ${{ needs.select.outputs.parent }}
+    outputs:
+      reason: ${{ steps.response.outputs.reason }}
     steps: *generate
   tests2:
     needs: [select, model2]
@@ -212,6 +244,8 @@ jobs:
       PREVIOUS: '2'
       FAILURE: ${{ needs.tests2.outputs.reason }}
       PARENT: ${{ needs.select.outputs.parent }}
+    outputs:
+      reason: ${{ steps.response.outputs.reason }}
     steps: *generate
   tests3:
     needs: [select, model3]
@@ -230,7 +264,7 @@ jobs:
     timeout-minutes: 10
     env:
       ROUND: ${{ needs.model3.result != 'skipped' && '3' || needs.model2.result != 'skipped' && '2' || '1' }}
-      FAILURE_STAGE: ${{ needs.tests3.outputs.reason || needs.tests2.outputs.reason || needs.tests.outputs.reason || 'model or infrastructure' }}
+      FAILURE_STAGE: ${{ needs.tests3.outputs.reason || needs.model3.outputs.reason || needs.tests2.outputs.reason || needs.model2.outputs.reason || needs.tests.outputs.reason || needs.model.outputs.reason || 'model or infrastructure' }}
       PASSED: ${{ (needs.tests.result == 'success' && needs.tests.outputs.reason == 'passed') || (needs.tests2.result == 'success' && needs.tests2.outputs.reason == 'passed') || (needs.tests3.result == 'success' && needs.tests3.outputs.reason == 'passed') }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683

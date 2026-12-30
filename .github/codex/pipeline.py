@@ -339,6 +339,8 @@ def candidates(items, prs):
 def failure_stage():
     value = env.get("FAILURE_STAGE", "")
     return value if value in {
+        "model output token limit", "model content filter", "model server error",
+        "model rate limit", "model response did not complete",
         "no changes", "patch validation", "regression suite", "passed",
         "API mismatch - check test doubles and method names",
         "assertion failure - verify behavior against existing tests",
@@ -496,6 +498,7 @@ def plan(b, event):
         if (
             not n
             or p["state"] != "open"
+            or p.get("draft") is not True
             or sha != payload["sha"]
             or b.items[n]["state"] != rework
             or not b.items[n]["open"]
@@ -560,19 +563,12 @@ def git(*args):
     return subprocess.check_output(["git", "-C", "source", *args])
 
 
-def validate(path, status, mode, data):
-    if mode != "100644" or len(data) > 200000 or b"\0" in data:
-        raise ValueError("Invalid blob")
-    text = data.decode()
-    if re.search(
-        r"(?i)OPENAI_API_KEY|AI_(REPO|PROJECT)_TOKEN|github_token|os\.environ|getenv\(",
-        text,
-    ):
-        raise ValueError("Credential access")
-
-    if not category(PROJECT_NAME, path, {"A": "added", "M": "modified"}.get(status)):
-        raise ValueError("Protected path")
-
+def validate(path, status, mode, data, before=b""):
+    if mode != "100644":
+        raise ValueError("Invalid blob mode")
+    scope["validate_content"](PROJECT_NAME, path,
+                              {"A": "added", "M": "modified"}.get(status),
+                              before, data)
 
 def check_budget(*args):
     rows = []
@@ -595,11 +591,11 @@ def patch():
         .splitlines()
     ):
         meta, path = line.split("\t")
-        old, mode, _, oid, status = meta.split()
+        old, mode, old_oid, oid, status = meta.split()
         if old not in (":100644", ":000000"):
             raise ValueError("Mode change")
         data = git("cat-file", "blob", oid)
-        validate(path, status, mode, data)
+        validate(path, status, mode, data, git("cat-file", "blob", old_oid) if status == "M" else b"")
         entries.append(
             {"path": path, "mode": mode, "type": "blob", "content": data.decode()}
         )
@@ -629,7 +625,7 @@ def publish(b, n, pr, sha):
         raise ValueError("Stale claim")
     if pr:
         p = api(f"pulls/{pr}")
-        if identify(p) != n or p["state"] != "open" or attempts(pr) >= limit():
+        if identify(p) != n or p["state"] != "open" or p.get("draft") is not True or attempts(pr) >= limit():
             raise ValueError("Invalid rework")
     elif linked(n) or n not in candidates(
         {n: dict(b.items[n], state=ready)}, list(pages("pulls?state=open"))
@@ -648,6 +644,8 @@ def publish(b, n, pr, sha):
         },
     )["sha"]
     if pr:
+        if api(f"pulls/{pr}").get("draft") is not True:
+            raise ValueError("Rework requires a draft PR")
         comment(pr, "AI rework commit " + head)
     b.move(n, review)
     api("git/refs/heads/" + branch(n), {"sha": head, "force": False}, "PATCH")
@@ -658,6 +656,7 @@ def publish(b, n, pr, sha):
                 "title": f"Implement issue #{n}",
                 "head": branch(n),
                 "base": base,
+                "draft": True,
                 "body": f"Closes #{n}\n\nAI implementation {head}",
             },
         )["number"]
@@ -745,52 +744,8 @@ def current(pr, n, sha):
 
 
 def merge_development(n, pr, sha):
-    if base != "main-dev" or not latest(pr, "implementation").startswith(
-        f"AI implementation head {sha} —"
-    ):
-        return False
-    owner, name = repo.split("/")
-    data = api(
-        "graphql",
-        {
-            "query": """query($owner:String!, $name:String!, $pr:Int!) {
-              repository(owner:$owner, name:$name) {
-                defaultBranchRef { name }
-                pullRequest(number:$pr) {
-                  reviewDecision
-                  reviewThreads(first:100) {
-                    nodes { isResolved }
-                    pageInfo { hasNextPage }
-                  }
-                }
-              }
-            }""",
-            "variables": {"owner": owner, "name": name, "pr": pr},
-        },
-    )["data"]["repository"]
-    pull = data["pullRequest"]
-    threads = pull["reviewThreads"]
-    if (
-        data["defaultBranchRef"]["name"] == base
-        or pull["reviewDecision"] not in (None, "APPROVED")
-        or threads["pageInfo"]["hasNextPage"]
-        or any(not t["isResolved"] for t in threads["nodes"])
-    ):
-        return False
-    # Refresh the target immediately before the SHA-conditional merge.
-    p = api(f"pulls/{pr}")
-    if (
-        identify(p) != n
-        or p["state"] != "open"
-        or p["draft"]
-        or p["head"]["sha"] != sha
-        or p["mergeable_state"] != "clean"
-    ):
-        return False
-    return api(
-        f"pulls/{pr}/merge", {"sha": sha, "merge_method": "merge"}, "PUT"
-    )["merged"]
-
+    # All AI application proposals require a human merge, even into main-dev.
+    return False
 
 def direct_review(pr):
     floor = env.get("PROMOTION_FIRST_PR", "")
@@ -806,8 +761,6 @@ def decide(b, n, pr, sha, verdict, evidence):
     state = transition(verdict, checks, automatic(), attempts(pr), limit())
     if not current(pr, n, sha) or b.items[n]["state"] != review:
         return
-    if state == human and not direct_review(pr) and merge_development(n, pr, sha):
-        state = done
     comment(
         pr,
         f"AI QA {sha} {state}\nVerdict {verdict}. CI {checks}.\n<pre>"
@@ -940,7 +893,8 @@ def finish(b, n, pr, sha):
             pr,
             sha,
             "error",
-            f"Review job {env['MODEL']}, checks {env['TESTS']}. Inspect logs before retry.",
+            f"Review job {env['MODEL']}, checks {env['TESTS']}. "
+            f"Last check: {failure_stage()}. Inspect logs before retry.",
         )
     f = Path("input/result.json")
     if f.stat().st_size > 32000:
@@ -976,13 +930,16 @@ def main(cmd):
     if cmd == "guard":
         check_budget(env["PARENT"] + "...HEAD")
         for line in (
-            git("diff", "--raw", "--no-renames", env["PARENT"] + "...HEAD")
+            git("diff", "--raw", "--no-abbrev", "--no-renames", env["PARENT"] + "...HEAD")
             .decode()
             .splitlines()
         ):
             meta, path = line.split("\t")
-            _, mode, _, _, status = meta.split()
-            validate(path, status, mode, git("show", "HEAD:" + path))
+            old, mode, old_oid, oid, status = meta.split()
+            if old not in (":100644", ":000000"):
+                raise ValueError("Mode change")
+            validate(path, status, mode, git("cat-file", "blob", oid),
+                     git("cat-file", "blob", old_oid) if status == "M" else b"")
         return
     env["BOT"] = json.load(
         urlopen(
