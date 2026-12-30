@@ -256,6 +256,48 @@ const replay = "import json, sys; sys.path.insert(0, 'tests'); "
     await checkFocus("#res-title");
     await press("Escape");
     await checkFocus("#view-menu h1");
+
+    // At phone width, move between evidence groups while the inspected record expires.
+    await page.setViewportSize({ width: 320, height: 568 });
+    await press("o");
+    await press("Enter");
+    const shortDeadline = loc("#queue-list .queue-item:nth-child(2)");
+    await shortDeadline.click();
+    const panel = loc("#payment-detail-panel");
+    const inspectedId = await loc("#detail-id").innerText();
+    assert.match(await loc("#detail-amount").innerText(), /25\.00 CR/);
+    assert.equal(await loc("#detail-status").innerText(), "Pending routing");
+    for (const [label, heading] of [
+      ["Parties", "#detail-parties"], ["Findings", "#detail-findings"], ["History", "#detail-history"],
+    ]) {
+      await panel.getByRole("button", { name: label, exact: true }).click();
+      await checkFocus(heading);
+      assert(await loc(heading).evaluate(el => {
+        const heading = el.getBoundingClientRect();
+        const body = document.getElementById("detail-scroll-body").getBoundingClientRect();
+        return heading.top >= body.top - 1 && heading.bottom <= body.bottom + 1;
+      }), `Section heading clipped: ${label}`);
+    }
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    const route = loc("#btn-route-2");
+    assert.equal(await route.getAttribute("aria-disabled"), "false");
+    await route.dispatchEvent("pointerdown");
+    await page.evaluate(() => {
+      for (let i = 0; i < 13; i++) session.tick(.2);
+      renderSnapshot();
+    });
+    assert.equal(await loc("#detail-id").innerText(), inspectedId);
+    assert.match(await loc("#detail-status").innerText(), /Expired/);
+    assert.match(await loc("#detail-event-list li").first().innerText(), /SLA expired/i);
+    assert.equal(await route.getAttribute("aria-disabled"), "true");
+    await checkFocus("#detail-history");
+    await route.dispatchEvent("click");
+    assert(await page.evaluate(() => latestFrame.events.some(event => event.kind === "payment_changed")));
+    await press("ArrowDown");
+    assert.equal(await loc("#detail-id").innerText(), inspectedId);
+    await press("Escape");
+    await page.waitForFunction(() => document.querySelector("#payment-detail-panel").hidden &&
+      document.activeElement.matches("#queue-list .queue-item, #queue-heading"));
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

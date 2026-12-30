@@ -515,12 +515,14 @@ def build_payment_detail(game, payment_id: int | None, shift_token: str,
         orig_cents = rec.prior_match_cents if rec.prior_match_cents is not None else rec.cents
         if rec.prior_match_exact:
             label = f"Matches earlier instruction {orig_disp_id}"
+            relationship = f"Exact repeat of {orig_disp_id}"
             summary = (
                 f"Matches earlier instruction {orig_disp_id} \u00b7 "
                 f"Ref {rec.reference} \u00b7 {format_amount(orig_cents)} \u00b7 {prior_status}"
             )
         else:
             label = "Reference already received"
+            relationship = f"Shared reference with {orig_disp_id}"
             summary = (
                 f"Reference already received \u00b7 Matches earlier instruction {orig_disp_id} "
                 f"(Ref {rec.reference} \u00b7 Earlier {format_amount(orig_cents)} \u00b7 "
@@ -528,6 +530,7 @@ def build_payment_detail(game, payment_id: int | None, shift_token: str,
             )
         prior_match = {
             "label": label,
+            "relationship": relationship,
             "summary": summary,
             "original_id": rec.prior_match_id,
             "original_display_id": orig_disp_id,

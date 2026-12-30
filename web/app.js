@@ -1239,16 +1239,20 @@ function renderPaymentDetailPanel(v) {
     byId("action-dock").scrollTop = 0;
     requestAnimationFrame(alignTouchDetails);
   }
-  if (lastDetailOpenedId !== detail.id) {
+  const changedPayment = lastDetailOpenedId !== detail.id;
+  if (changedPayment) {
     lastOpenedOriginId = detail.id;
     lastDetailOpenedId = detail.id;
     lastDetailEventsSig = "";
-    const scrollBody = byId("detail-scroll-body");
-    if (scrollBody) scrollBody.scrollTop = 0;
   }
 
   ws.classList.add("detail-open");
   panel.hidden = false;
+  if (changedPayment) {
+    const scrollBody = byId("detail-scroll-body");
+    if (scrollBody.contains(document.activeElement)) byId("detail-back-btn").focus({preventScroll: true});
+    scrollBody.scrollTop = 0;
+  }
   targetBanner.hidden = false;
   selSummaryBox.hidden = true;
 
@@ -1309,21 +1313,14 @@ function renderPaymentDetailPanel(v) {
   byId("detail-processing").textContent = `Lane: ${detail.lane || "None"} · Dispatches: ${detail.attempts}${detail.held ? " · HELD" : ""}`;
 
   const priorEl = byId("detail-prior");
-  const priorField = priorEl.closest(".detail-field");
-  if (detail.prior_match) {
-    priorEl.textContent = detail.prior_match.summary;
-    priorField.className = "detail-field detail-field-wide finding-bad";
-  } else {
-    priorEl.textContent = "None";
-    priorField.className = "detail-field detail-field-wide";
-  }
-
-  const scrEl = byId("detail-screening");
-  const scrField = scrEl.closest(".detail-field");
-  scrEl.textContent = detail.screening;
-  scrField.className = detail.screening !== "Screening clear"
-    ? "detail-field detail-field-wide finding-warn"
-    : "detail-field detail-field-wide";
+  const priorContext = byId("detail-prior-context");
+  const prior = detail.prior_match;
+  priorEl.textContent = prior ? prior.relationship : "No previous submission";
+  priorContext.hidden = !prior;
+  priorContext.textContent = prior
+    ? `Ref ${prior.reference} · Earlier ${prior.original_amount} · This request ${prior.request_amount} · ${prior.prior_status}`
+    : "";
+  byId("detail-screening").textContent = detail.screening;
 
   const outBanner = byId("detail-outcome-banner");
   if (detail.wrong_choice) {
@@ -1371,7 +1368,7 @@ function renderPaymentDetailPanel(v) {
     lastDetailEventsSig = evSig;
     const ul = byId("detail-event-list");
     ul.replaceChildren();
-    detail.events.forEach(ev => {
+    [...detail.events].reverse().forEach(ev => {
       const li = document.createElement("li");
       const tm = document.createElement("span");
       tm.className = "detail-event-time";
@@ -2268,7 +2265,7 @@ function renderAuditView(v) {
     if (detail.omitted_events > 0) om.textContent = `${detail.omitted_events} earlier event(s) omitted`;
     const evList = byId("audit-det-events");
     evList.replaceChildren();
-    detail.events.forEach(ev => {
+    [...detail.events].reverse().forEach(ev => {
       const li = document.createElement("li");
       const tm = document.createElement("span");
       tm.className = "detail-event-time";
@@ -3346,6 +3343,14 @@ byId("menu-rec-btn").addEventListener("click", () => sendKey("l"));
 
 // Payment detail & Audit tabs controls
 byId("detail-back-btn").addEventListener("click", () => closePaymentDetail());
+byId("detail-evidence-nav").addEventListener("click", event => {
+  const button = event.target.closest("button[data-detail-section]");
+  if (!button) return;
+  const heading = byId(button.dataset.detailSection);
+  const body = byId("detail-scroll-body");
+  body.scrollTop += heading.getBoundingClientRect().top - body.getBoundingClientRect().top;
+  heading.focus({preventScroll: true});
+});
 byId("audit-tab-log").addEventListener("click", () => setAuditTab("log"));
 byId("audit-tab-payments").addEventListener("click", () => setAuditTab("payments"));
 byId("audit-detail-back").addEventListener("click", () => closePaymentDetail());
