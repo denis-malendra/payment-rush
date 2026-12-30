@@ -1259,10 +1259,15 @@ function renderPaymentDetailPanel(v) {
   let historyAnchor;
   let historyOffset;
   if (!changedPayment && eventsChanged) {
-    const top = scrollBody.getBoundingClientRect().top;
-    if (eventList.getBoundingClientRect().top <= top) {
-      historyAnchor = Array.from(eventList.children).find(row => row.getBoundingClientRect().bottom > top);
-      if (historyAnchor) historyOffset = historyAnchor.getBoundingClientRect().top - top;
+    const {top, bottom} = scrollBody.getBoundingClientRect();
+    for (const row of eventList.children) {
+      const bounds = row.getBoundingClientRect();
+      if (bounds.top >= bottom) break;
+      if (bounds.bottom > top) {
+        historyAnchor = row;
+        historyOffset = bounds.top - top;
+        break;
+      }
     }
   }
   targetBanner.hidden = false;
@@ -2289,7 +2294,7 @@ function renderAuditView(v) {
     if (detail.omitted_events > 0) om.textContent = `${detail.omitted_events} earlier event(s) omitted`;
     const evList = byId("audit-det-events");
     evList.replaceChildren();
-    [...detail.events].reverse().forEach(ev => {
+    detail.events.forEach(ev => {
       const li = document.createElement("li");
       const tm = document.createElement("span");
       tm.className = "detail-event-time";

@@ -374,6 +374,86 @@ const replay = "import json, sys; sys.path.insert(0, 'tests'); "
     await press("Escape");
     await page.waitForFunction(() => document.querySelector("#payment-detail-panel").hidden &&
       document.activeElement.matches("#queue-list .queue-item, #queue-heading"));
+
+    // Start a fresh shift and expire a payment while the player is at the start of History.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await press("q");
+    await checkFocus("#res-title");
+    await press("Escape");
+    await checkFocus("#view-menu h1");
+    await press("Enter");
+    await shortDeadline.tap();
+    const historyPayment = await page.evaluate(() => latestFrame.view.detail.id);
+    await page.evaluate(() => {
+      for (let i = 0; i < 12; i++) session.tick(.2);
+      renderSnapshot();
+    });
+    assert.equal(await loc("#detail-sla").innerText(), "! 1s");
+    await panel.getByRole("button", { name: "History", exact: true }).tap();
+    await checkFocus("#detail-history");
+    const firstEvent = loc("#detail-event-list li").first();
+    const firstEventKey = await firstEvent.getAttribute("data-event-key");
+    const initialHistoryOffset = await firstEvent.evaluate(row => {
+      const body = document.getElementById("detail-scroll-body").getBoundingClientRect();
+      const heading = document.getElementById("detail-history").getBoundingClientRect();
+      const event = row.getBoundingClientRect();
+      const top = Math.max(0, body.top);
+      const bottom = Math.min(innerHeight, body.bottom);
+      return heading.top >= top - 1 && heading.bottom <= bottom &&
+        event.top > top && event.bottom <= bottom ? event.top - body.top : null;
+    });
+    assert(initialHistoryOffset > 0, "Expected to see the History heading above the first event");
+
+    await page.evaluate(() => { session.tick(.2); renderSnapshot(); });
+    assert.equal(await page.evaluate(() => latestFrame.view.detail.id), historyPayment);
+    assert.match(await loc("#detail-status").innerText(), /Expired/);
+    assert.match(await firstEvent.innerText(), /SLA expired/i);
+    await checkFocus("#detail-history");
+    const retained = loc(`#detail-event-list li[data-event-key="${firstEventKey}"]`);
+    const retainedOffset = await retained.evaluate(row => row.getBoundingClientRect().top -
+      document.getElementById("detail-scroll-body").getBoundingClientRect().top);
+    assert(Math.abs(retainedOffset - initialHistoryOffset) <= 1, "Expiry displaced the first visible History event");
+
+    await press("Escape");
+    await press("a");
+    await loc("#audit-tab-payments").tap();
+    await loc(`#audit-payments-list [data-payment-id="${historyPayment}"]`).tap();
+    const auditEvents = await page.evaluate(() => latestFrame.view.audit_detail.events.map(event => event.label));
+    assert.match(auditEvents.at(-1), /SLA expired/i);
+    assert.deepEqual(await loc("#audit-det-events li > span:last-child").allTextContents(), auditEvents);
+
+    // Check painted pixels after reaching the desktop region through the tab order.
+    await press("Escape");
+    await press("a");
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await loc("#queue-list .queue-item").first().focus();
+    await press("Space");
+    await checkFocus("#detail-back-btn");
+    for (const name of ["findings", "parties", "history"]) {
+      await press("Tab");
+      await checkFocus(`#detail-evidence-nav [data-detail-section="detail-${name}"]`);
+    }
+    await press("Tab");
+    await checkFocus("#detail-scroll-body");
+    const screenshot = await evidence.screenshot({ scale: "css" });
+    const visibleEdges = await evidence.evaluate(async (body, png) => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${png}`;
+      await image.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(image, 0, 0);
+      const ring = getComputedStyle(body).outlineColor.match(/\d+/g).map(Number);
+      const isRing = (x, y) => ctx.getImageData(x, y, 1, 1).data.slice(0, 3)
+        .every((value, channel) => value === ring[channel]);
+      return [
+        [1, 2, 3].some(y => isRing(Math.floor(image.width / 2), y)),
+        [1, 2, 3].some(x => isRing(x, Math.floor(image.height / 2))),
+      ];
+    }, screenshot.toString("base64"));
+    assert.deepEqual(visibleEdges, [true, true], "Expected a visible focus ring below the header and inside the panel edge");
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();
