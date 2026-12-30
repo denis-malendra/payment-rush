@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import quote
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -60,7 +61,7 @@ def graphql_detail(error):
 
 def api(path, data=None, method=None, project=None):
     url = "https://api.github.com/" + (
-        "graphql" if project or path == "graphql" else "repos/" + repo + "/" + path
+        "graphql" if project or path == "graphql" else "repos/" + repo + ("/" + path if path else "")
     )
     token = env["PROJECT_TOKEN" if project else "REPO_TOKEN"]
     req = Request(
@@ -304,16 +305,27 @@ def branch(n):
 
 def open_reference(n, prs):
     for p in prs:
-        if p["head"]["ref"] == branch(n) or re.search(
-            rf'(?:(?<![\w/.-])#|{re.escape(repo)}#|https://github.com/{re.escape(repo)}/issues/){n}\b', p["title"] + " " + (p["body"] or "")
+        if not isinstance(p, dict):
+            continue
+        head = p.get("head")
+        title = p.get("title")
+        body = p.get("body")
+        if (
+            isinstance(head, dict)
+            and head.get("ref") == branch(n)
+        ) or re.search(
+            rf'(?:(?<![\w/.-])#|{re.escape(repo)}#|https://github.com/{re.escape(repo)}/issues/){n}\b',
+            (title if isinstance(title, str) else "")
+            + " "
+            + (body if isinstance(body, str) else ""),
         ):
             return p
 
 
-def ready_items(items):
+def ready_items(items, *, include_closed=False):
     now = datetime.now(timezone.utc)
     for n, row in sorted(items.items(), key=lambda pair: rank(pair, now)):
-        if row["open"] and row["state"] == ready:
+        if (include_closed or row["open"]) and row["state"] == ready:
             yield n
 
 
@@ -344,25 +356,100 @@ def selection_note(n, reason, live):
         comment(n, text)
 
 
+def resolves_issue(pr, n, repository):
+    issue = rf"(?:#|{re.escape(repository)}#|https://github\.com/{re.escape(repository)}/issues/){n}"
+    # Require an explicit closing instruction, rather than a mention or a claim-branch name.
+    return re.search(
+        rf"(?im)^[ \t]*(?:[-*][ \t]+)?(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[ \t]+{issue}(?![\w/])",
+        pr.get("body") or "",
+    )
+
+
 def timeline_pr(events):
     for event in events:
-        issue = (event.get("source") or {}).get("issue") or {}
-        pull = issue.get("pull_request") or {}
+        if not isinstance(event, dict):
+            continue
+        source = event.get("source")
+        if not isinstance(source, dict):
+            continue
+        issue = source.get("issue")
+        if not isinstance(issue, dict):
+            continue
+        pull = issue.get("pull_request")
+        if not isinstance(pull, dict):
+            continue
         url = pull.get("html_url") or issue.get("html_url", "")
-        if pull and re.fullmatch(r"https://github.com/[\w.-]+/[\w.-]+/pull/[1-9]\d*", url):
+        if pull and re.fullmatch(
+            r"https://github\.com/[\w.-]+/[\w.-]+/pull/[1-9][0-9]*",
+            url,
+        ):
             return url
 
 
+def delivered_pr(n, prs):
+    repository = repo
+    prefix = f"https://github.com/{repository}/pull/"
+
+    def read(path):
+        return api(path)
+
+    numbers = {
+        p["number"]
+        for p in prs
+        if isinstance(p, dict)
+        and isinstance(p.get("number"), int)
+        and resolves_issue(p, n, repository)
+    }
+    for event in pages(f"issues/{n}/timeline"):
+        if not isinstance(event, dict):
+            continue
+        source = event.get("source")
+        if not isinstance(source, dict):
+            continue
+        issue = source.get("issue")
+        if not isinstance(issue, dict):
+            continue
+        pull = issue.get("pull_request")
+        if not isinstance(pull, dict):
+            continue
+        url = pull.get("html_url") or issue.get("html_url", "")
+        match = re.fullmatch(re.escape(prefix) + r"([1-9][0-9]*)", url)
+        if pull and match:
+            numbers.add(int(match[1]))
+    if not numbers:
+        return
+
+    default = read("")["default_branch"]
+    for number in sorted(numbers, reverse=True):
+        pr = read(f"pulls/{number}")
+        sha = pr.get("merge_commit_sha") or ""
+        if (pr.get("html_url") != prefix + str(number) or not pr.get("merged_at")
+                or not resolves_issue(pr, n, repository) or not re.fullmatch(r"[0-9a-f]{40}", sha)):
+            continue
+        comparison = read(f"compare/{sha}...{quote(default, safe='')}")
+        if comparison.get("status") in {"ahead", "identical"} and comparison.get("behind_by") == 0:
+            return pr["html_url"]
+
+
+def close_delivered_issue(n):
+    api(f"issues/{n}", {"state": "closed", "state_reason": "completed"}, "PATCH")
+
+
+def block_pickup(b, n, reason, live):
+    selection_note(n, reason, live)
+
+
 def select_ready(b, live):
-    queue = list(ready_items(b.items))
+    queue = list(ready_items(b.items, include_closed=True))
     if not queue:
         return
     prs = list(pages("pulls?state=all"))
     selected = None
     for n in queue:
-        pr = open_reference(n, prs)
-        url = (f"https://github.com/{repo}/pull/{pr['number']}" if pr else
-               timeline_pr(pages(f"issues/{n}/timeline")))
+        pr = open_reference(n, (p for p in prs if isinstance(p, dict)))
+        url = pr and f"https://github.com/{repo}/pull/{pr['number']}"
+        if not url:
+            url = timeline_pr(pages(f"issues/{n}/timeline"))
         if url:
             message = f"The issue was treated in {url}."
             print(f"#{n}: {message}")
@@ -372,20 +459,28 @@ def select_ready(b, live):
                 b.move(n, done)
             continue
         if ref(branch(n)):
-            selection_note(
-                n,
-                f"Skipped because the claim branch `{branch(n)}` exists. "
-                "Check for an unfinished run.",
-                live,
-            )
+            block_pickup(b, n, f"The claim branch `{branch(n)}` exists. Check for an unfinished run.", live)
             continue
         issue = api(f"issues/{n}")
-        if issue["state"] != "open" or "pull_request" in issue:
+        if not isinstance(issue, dict):
+            block_pickup(b, n, "The issue response was invalid.", live)
             continue
-        labels = {label["name"].casefold() for label in issue.get("labels", [])}
+        if issue.get("state") != "open" or "pull_request" in issue:
+            block_pickup(b, n, "Only open issues can be selected.", live)
+            continue
+        labels = {
+            label["name"].casefold()
+            for label in issue.get("labels", [])
+            if isinstance(label, dict) and isinstance(label.get("name"), str)
+        }
+        title = issue.get("title")
+        body = issue.get("body")
         if labels.intersection({"manual-only", "ai-needs-approval"}) or re.search(
             r"\.github/(?:codex|workflows)/|\bAGENTS\.md\b",
-            issue["title"] + "\n" + (issue["body"] or ""), re.I,
+            (title if isinstance(title, str) else "")
+            + "\n"
+            + (body if isinstance(body, str) else ""),
+            re.I,
         ):
             reason = (
                 "a manual-only or ai-needs-approval label requires maintainer review"
