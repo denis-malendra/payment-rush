@@ -1248,10 +1248,22 @@ function renderPaymentDetailPanel(v) {
 
   ws.classList.add("detail-open");
   panel.hidden = false;
+  const scrollBody = byId("detail-scroll-body");
   if (changedPayment) {
-    const scrollBody = byId("detail-scroll-body");
     if (scrollBody.contains(document.activeElement)) byId("detail-back-btn").focus({preventScroll: true});
     scrollBody.scrollTop = 0;
+  }
+  const eventList = byId("detail-event-list");
+  const evSig = `${detail.id}:${detail.revision}:${detail.events.length}:${detail.omitted_events}`;
+  const eventsChanged = evSig !== lastDetailEventsSig;
+  let historyAnchor;
+  let historyOffset;
+  if (!changedPayment && eventsChanged) {
+    const top = scrollBody.getBoundingClientRect().top;
+    if (eventList.getBoundingClientRect().top <= top) {
+      historyAnchor = Array.from(eventList.children).find(row => row.getBoundingClientRect().bottom > top);
+      if (historyAnchor) historyOffset = historyAnchor.getBoundingClientRect().top - top;
+    }
   }
   targetBanner.hidden = false;
   selSummaryBox.hidden = true;
@@ -1363,21 +1375,33 @@ function renderPaymentDetailPanel(v) {
   } else {
     omittedEl.hidden = true;
   }
-  const evSig = `${detail.id}:${detail.revision}:${detail.events.length}:${detail.omitted_events}`;
-  if (evSig !== lastDetailEventsSig) {
+  if (eventsChanged) {
     lastDetailEventsSig = evSig;
-    const ul = byId("detail-event-list");
-    ul.replaceChildren();
-    [...detail.events].reverse().forEach(ev => {
+    if (changedPayment) eventList.replaceChildren();
+    const existingRows = new Map(Array.from(eventList.children, row => [row.dataset.eventKey, row]));
+    [...detail.events].reverse().forEach((ev, index) => {
+      const key = `${ev.tick}:${ev.seq}`;
+      const existing = existingRows.get(key);
+      const next = eventList.children[index] || null;
+      if (existing) {
+        if (existing !== next) eventList.insertBefore(existing, next);
+        return;
+      }
       const li = document.createElement("li");
+      li.dataset.eventKey = key;
       const tm = document.createElement("span");
       tm.className = "detail-event-time";
       tm.textContent = ev.time;
       const txt = document.createElement("span");
       txt.textContent = ev.label;
       li.append(tm, txt);
-      ul.append(li);
+      eventList.insertBefore(li, next);
     });
+    while (eventList.childElementCount > detail.events.length) eventList.lastElementChild.remove();
+    if (historyAnchor?.isConnected) {
+      scrollBody.scrollTop += historyAnchor.getBoundingClientRect().top
+        - scrollBody.getBoundingClientRect().top - historyOffset;
+    }
   }
 
   // Announce state transitions once, never timer ticks
@@ -3349,6 +3373,7 @@ byId("detail-evidence-nav").addEventListener("click", event => {
   const heading = byId(button.dataset.detailSection);
   const body = byId("detail-scroll-body");
   body.scrollTop += heading.getBoundingClientRect().top - body.getBoundingClientRect().top;
+  heading.scrollIntoView({block: "nearest", behavior: "instant"});
   heading.focus({preventScroll: true});
 });
 byId("audit-tab-log").addEventListener("click", () => setAuditTab("log"));
@@ -3535,8 +3560,8 @@ document.addEventListener("keydown", event => {
     return;
   }
 
-  // Let focused evidence and records regions scroll with the browser's keys.
-  if (event.target.matches?.('[role="region"][tabindex="0"]') &&
+  // Let evidence headings and focused scroll regions use native scrolling.
+  if ((event.target.closest("#detail-scroll-body") || event.target.matches?.('[role="region"][tabindex="0"]')) &&
       ["ArrowUp", "ArrowDown", " "].includes(event.key)) {
     return;
   }

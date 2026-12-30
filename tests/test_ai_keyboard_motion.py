@@ -6,9 +6,10 @@ import shutil
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 from payment_rush import ui
-from payment_rush.browser import BrowserSession
+from payment_rush.browser import BrowserSession, make_game
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,27 +18,35 @@ ROOT = Path(__file__).resolve().parents[1]
 def fill_queue(session):
     game = session.g
     game.queue.clear()
-    game.next_arrival = 11
+    game.next_arrival = 10000 if game.ruleset == "operations" else 11
     game.next_incident = 10000
     game.inject_payment("WEB", 1200, sla_ticks=120)
-    game.inject_payment("API", 2500, urgent=True, sla_ticks=25)
+    short_deadline = game.inject_payment("API", 2500, urgent=True, sla_ticks=25)
     game.inject_payment("ATM", 5000, sla_ticks=120).state = "UNKNOWN"
+    if game.ruleset == "operations":
+        record = game.get_record(short_deadline.id)
+        for index in range(20):
+            record.add_event(game.tick, "received", detail=f"Fixture observation {index + 1}")
 
 
 def replay_browser_calls(calls):
+    def make_fixture_game(mode, diff, stage, seed, sandbox, day=None, ruleset="standard"):
+        return make_game(mode, diff, stage, 42 if seed is None else seed, sandbox, day, ruleset)
+
     session = BrowserSession()
     methods = {
         "frame", "key", "tick", "open_payment", "close_payment", "start_demo",
         "set_audit_tab", "act_on_payment", "set_storage_status",
     }
     result = None
-    for method, args in calls:
-        if method not in methods:
-            raise ValueError(method)
-        previous = session.state
-        result = getattr(session, method)(*args)
-        if previous == "menu" and session.state == "game":
-            fill_queue(session)
+    with patch("payment_rush.browser.make_game", make_fixture_game):
+        for method, args in calls:
+            if method not in methods:
+                raise ValueError(method)
+            previous = session.state
+            result = getattr(session, method)(*args)
+            if previous == "menu" and session.state == "game":
+                fill_queue(session)
     return {"state": session.state, "result": result}
 
 
@@ -63,7 +72,8 @@ const replay = "import json, sys; sys.path.insert(0, 'tests'); "
   const browser = await chromium.launch({ executablePath });
   try {
     const context = await browser.newContext({
-      viewport: { width: 640, height: 360 }, reducedMotion: "no-preference", serviceWorkers: "block",
+      viewport: { width: 640, height: 360 }, hasTouch: true,
+      reducedMotion: "no-preference", serviceWorkers: "block",
     });
     const origin = "https://payment-rush.test";
     await context.route("**/*", async route => {
@@ -257,33 +267,88 @@ const replay = "import json, sys; sys.path.insert(0, 'tests'); "
     await press("Escape");
     await checkFocus("#view-menu h1");
 
-    // At phone width, move between evidence groups while the inspected record expires.
+    // At phone width, touch the queue and evidence shortcuts on a live Operations shift.
     await page.setViewportSize({ width: 320, height: 568 });
     await press("o");
     await press("Enter");
     const shortDeadline = loc("#queue-list .queue-item:nth-child(2)");
-    await shortDeadline.click();
+    const queueIds = await page.evaluate(() => latestFrame.view.queue.map(payment => payment.id));
+    await shortDeadline.tap();
     const panel = loc("#payment-detail-panel");
     const inspectedId = await loc("#detail-id").innerText();
+    assert.equal(await page.evaluate(() => latestFrame.view.detail.id), queueIds[1]);
     assert.match(await loc("#detail-amount").innerText(), /25\.00 CR/);
     assert.equal(await loc("#detail-status").innerText(), "Pending routing");
+
+    const back = loc("#detail-back-btn");
+    await back.focus();
+    for (const [key, index] of [["ArrowUp", 0], ["ArrowUp", 0], ["ArrowDown", 1],
+      ["ArrowDown", 2], ["ArrowDown", 2], ["ArrowUp", 1]]) {
+      await press(key);
+      assert.equal(await page.evaluate(() => latestFrame.view.detail.id), queueIds[index]);
+      await checkFocus("#detail-back-btn");
+    }
+
     for (const [label, heading] of [
       ["Parties", "#detail-parties"], ["Findings", "#detail-findings"], ["History", "#detail-history"],
     ]) {
-      await panel.getByRole("button", { name: label, exact: true }).click();
+      await panel.getByRole("button", { name: label, exact: true }).tap();
       await checkFocus(heading);
       assert(await loc(heading).evaluate(el => {
         const heading = el.getBoundingClientRect();
         const body = document.getElementById("detail-scroll-body").getBoundingClientRect();
-        return heading.top >= body.top - 1 && heading.bottom <= body.bottom + 1;
+        const hit = document.elementFromPoint(heading.x + heading.width / 2, heading.y + heading.height / 2);
+        return heading.top >= Math.max(0, body.top - 1) &&
+          heading.bottom <= Math.min(innerHeight, body.bottom + 1) && el.contains(hit);
       }), `Section heading clipped: ${label}`);
     }
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await panel.getByRole("button", { name: "History", exact: true }).focus();
+    await press("Enter");
+    await checkFocus("#detail-history");
+    const evidence = loc("#detail-scroll-body");
+    const scrollTop = () => evidence.evaluate(el => el.scrollTop);
+    const atHistory = await scrollTop();
+    await press("ArrowDown");
+    assert.equal(await loc("#detail-id").innerText(), inspectedId);
+    await checkFocus("#detail-history");
+    await page.waitForFunction(top => document.getElementById("detail-scroll-body").scrollTop > top, atHistory);
+    const afterDown = await scrollTop();
+    await press("ArrowUp");
+    assert.equal(await loc("#detail-id").innerText(), inspectedId);
+    await checkFocus("#detail-history");
+    await page.waitForFunction(top => document.getElementById("detail-scroll-body").scrollTop < top, afterDown);
+
+    await page.evaluate(() => {
+      for (let i = 0; i < 12; i++) session.tick(.2);
+      renderSnapshot();
+    });
+    assert.equal(await loc("#detail-sla").innerText(), "! 1s");
     const route = loc("#btn-route-2");
     assert.equal(await route.getAttribute("aria-disabled"), "false");
-    await route.dispatchEvent("pointerdown");
+    await route.scrollIntoViewIfNeeded();
+    const anchorOffset = await evidence.evaluate(body => {
+      window.historyAnchor = document.querySelectorAll("#detail-event-list li")[5];
+      const offset = () => historyAnchor.getBoundingClientRect().top - body.getBoundingClientRect().top;
+      body.scrollTop += offset() + 5;
+      return offset();
+    });
+    assert(Math.abs(anchorOffset + 5) <= 1, "History did not overflow to the anchor");
+
+    const paymentState = () => page.evaluate(() => {
+      const { queue, flights, metrics, detail } = latestFrame.view;
+      const { score, combo, health, missed, wrong } = metrics;
+      return { queue: queue.map(payment => payment.id), flights, score, combo, health, missed, wrong,
+        attempts: detail.attempts };
+    });
+    const cdp = await context.newCDPSession(page);
+    const routeBox = await route.boundingBox();
+    const touchPoint = { x: routeBox.x + routeBox.width / 2, y: routeBox.y + routeBox.height / 2 };
+    const beforeExpiry = await paymentState();
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [touchPoint] });
+    assert.equal(await route.getAttribute("data-pressed-payment-id"), String(queueIds[1]));
     await page.evaluate(() => {
-      for (let i = 0; i < 13; i++) session.tick(.2);
+      session.tick(.2);
       renderSnapshot();
     });
     assert.equal(await loc("#detail-id").innerText(), inspectedId);
@@ -291,8 +356,19 @@ const replay = "import json, sys; sys.path.insert(0, 'tests'); "
     assert.match(await loc("#detail-event-list li").first().innerText(), /SLA expired/i);
     assert.equal(await route.getAttribute("aria-disabled"), "true");
     await checkFocus("#detail-history");
-    await route.dispatchEvent("click");
-    assert(await page.evaluate(() => latestFrame.events.some(event => event.kind === "payment_changed")));
+    assert(await evidence.evaluate((body, offset) => historyAnchor.isConnected &&
+      Math.abs(historyAnchor.getBoundingClientRect().top - body.getBoundingClientRect().top - offset) <= 1,
+    anchorOffset), "Expiry displaced the visible history event");
+    const afterExpiry = await paymentState();
+    assert.deepEqual(afterExpiry.queue, [queueIds[0], queueIds[2]]);
+    assert.deepEqual(afterExpiry.flights, []);
+    assert.equal(afterExpiry.missed, beforeExpiry.missed + 1);
+    assert.equal(afterExpiry.health, beforeExpiry.health - 1);
+    assert.equal(afterExpiry.wrong, beforeExpiry.wrong);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await page.waitForFunction(() => latestFrame.events.some(event => event.kind === "payment_changed"));
+    assert.deepEqual(await paymentState(), afterExpiry, "Stale release changed game state");
+    await back.focus();
     await press("ArrowDown");
     assert.equal(await loc("#detail-id").innerText(), inspectedId);
     await press("Escape");
