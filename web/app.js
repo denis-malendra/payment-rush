@@ -514,7 +514,7 @@ function closeMoreDrawer(restoreFocus = true) {
 
 /* ================= Confirmed Engine Event Processor (Run-Scoped Deduplication) ================= */
 
-function handleEngineEvents(runId, events, view) {
+function handleEngineEvents(runId, events, view, isDemo) {
   if (!Array.isArray(events) || !events.length) return;
   const packetLayer = byId("packet-layer");
   const now = performance.now();
@@ -523,9 +523,13 @@ function handleEngineEvents(runId, events, view) {
   let resolutionMessage = "";
 
   for (const ev of events) {
-    const evKey = `${runId}:${ev.seq}:${ev.kind}`;
-    if (seenEventKeys.has(evKey)) continue;
-    seenEventKeys.add(evKey);
+    // The adapter drains each numeric event once during a regular shift.
+    // Demo can switch event sources, and session notices can reuse string IDs.
+    if (isDemo || typeof ev.seq !== "number") {
+      const evKey = `${runId}:${ev.seq}:${ev.kind}`;
+      if (seenEventKeys.has(evKey)) continue;
+      seenEventKeys.add(evKey);
+    }
 
     switch (ev.kind) {
       case "arrival":
@@ -2827,7 +2831,7 @@ function renderSnapshot() {
   }
 
   applyTheme(frame.theme);
-  handleEngineEvents(frame.run_id, frame.events, frame.view);
+  handleEngineEvents(frame.run_id, frame.events, frame.view, frame.state === "demo");
 
   if (asciiMode) {
     renderAscii(frame, previous);

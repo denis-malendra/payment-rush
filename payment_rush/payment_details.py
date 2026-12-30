@@ -125,7 +125,7 @@ def mask_account(suffix: str) -> str:
     return f"****{str(suffix).zfill(4)[-4:]}"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PaymentIdentity:
     """Immutable fictional identity snapshot generated once per original payment."""
     sender_name: str
@@ -150,7 +150,7 @@ class PaymentIdentity:
         }
 
 
-@dataclass
+@dataclass(slots=True)
 class OriginalRefMeta:
     """Minimal shift-long metadata for the original request of a reference."""
     id: int
@@ -226,10 +226,13 @@ class PaymentRecord:
     recovery_origin: str | None = None
     last_activity_tick: int = 0
     events: list[PaymentEvent] = field(default_factory=list)
+    omitted_events: int = 0
 
     def add_event(self, tick: int, kind: str, lane: str | None = None,
                   attempt: int | None = None, detail: str | None = None) -> PaymentEvent:
-        seq = sum(1 for ev in self.events if ev.tick == tick)
+        """Append a transition in simulation order and retain the newest window."""
+        previous = self.events[-1] if self.events else None
+        seq = previous.seq + 1 if previous is not None and previous.tick == tick else 0
         ev = PaymentEvent(
             tick=int(tick),
             seq=seq,
@@ -240,6 +243,9 @@ class PaymentRecord:
             detail=detail,
         )
         self.events.append(ev)
+        if len(self.events) > MAX_VISIBLE_EVENTS:
+            del self.events[0]
+            self.omitted_events += 1
         self.last_activity_tick = int(tick)
         return ev
 
@@ -545,9 +551,7 @@ def build_payment_detail(game, payment_id: int | None, shift_token: str,
         findings.append(rec.identity.risk_finding)
 
     # Newest 20 events, preserving chronological order, with earlier-events-omitted count.
-    total_events = len(rec.events)
-    omitted_events = max(0, total_events - MAX_VISIBLE_EVENTS)
-    visible_events = [ev.to_dict() for ev in rec.events[-MAX_VISIBLE_EVENTS:]]
+    visible_events = [ev.to_dict() for ev in rec.events]
 
     recovery_info = None
     if dlq_item is not None:
@@ -613,7 +617,7 @@ def build_payment_detail(game, payment_id: int | None, shift_token: str,
         "recovery": recovery_info,
         "actions": actions,
         "events": visible_events,
-        "omitted_events": omitted_events,
+        "omitted_events": rec.omitted_events,
     }
 
 
