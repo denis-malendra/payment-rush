@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import quote
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -60,7 +61,7 @@ def graphql_detail(error):
 
 def api(path, data=None, method=None, project=None):
     url = "https://api.github.com/" + (
-        "graphql" if project or path == "graphql" else "repos/" + repo + "/" + path
+        "graphql" if project or path == "graphql" else "repos/" + repo + ("/" + path if path else "")
     )
     token = env["PROJECT_TOKEN" if project else "REPO_TOKEN"]
     req = Request(
@@ -310,10 +311,10 @@ def open_reference(n, prs):
             return p
 
 
-def ready_items(items):
+def ready_items(items, *, include_closed=False):
     now = datetime.now(timezone.utc)
     for n, row in sorted(items.items(), key=lambda pair: rank(pair, now)):
-        if row["open"] and row["state"] == ready:
+        if (include_closed or row["open"]) and row["state"] == ready:
             yield n
 
 
@@ -344,32 +345,76 @@ def selection_note(n, reason, live):
         comment(n, text)
 
 
-def timeline_pr(events):
-    for event in events:
+def resolves_issue(pr, n, repository):
+    issue = rf"(?:#|{re.escape(repository)}#|https://github\.com/{re.escape(repository)}/issues/){n}"
+    # Require an explicit closing instruction, rather than a mention or a claim-branch name.
+    return re.search(
+        rf"(?im)^[ \t]*(?:[-*][ \t]+)?(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[ \t]+{issue}(?![\w/])",
+        pr.get("body") or "",
+    )
+
+
+def delivered_pr(n, prs):
+    repository = repo
+    prefix = f"https://github.com/{repository}/pull/"
+
+    def read(path):
+        return api(path)
+
+    numbers = {p['number'] for p in prs if resolves_issue(p, n, repository)}
+    for event in pages(f"issues/{n}/timeline"):
         issue = (event.get("source") or {}).get("issue") or {}
         pull = issue.get("pull_request") or {}
         url = pull.get("html_url") or issue.get("html_url", "")
-        if pull and re.fullmatch(r"https://github.com/[\w.-]+/[\w.-]+/pull/[1-9]\d*", url):
-            return url
+        match = re.fullmatch(re.escape(prefix) + r"([1-9][0-9]*)", url)
+        if pull and match:
+            numbers.add(int(match[1]))
+    if not numbers:
+        return
+
+    default = read("")["default_branch"]
+    for number in sorted(numbers, reverse=True):
+        pr = read(f"pulls/{number}")
+        sha = pr.get("merge_commit_sha") or ""
+        if (pr.get("html_url") != prefix + str(number) or not pr.get("merged_at")
+                or not resolves_issue(pr, n, repository) or not re.fullmatch(r"[0-9a-f]{40}", sha)):
+            continue
+        comparison = read(f"compare/{sha}...{quote(default, safe='')}")
+        if comparison.get("status") in {"ahead", "identical"} and comparison.get("behind_by") == 0:
+            return pr["html_url"]
+
+
+def close_delivered_issue(n):
+    api(f"issues/{n}", {"state": "closed", "state_reason": "completed"}, "PATCH")
 
 
 def select_ready(b, live):
-    queue = list(ready_items(b.items))
+    queue = list(ready_items(b.items, include_closed=True))
     if not queue:
         return
     prs = list(pages("pulls?state=all"))
     selected = None
     for n in queue:
-        pr = open_reference(n, prs)
-        url = (f"https://github.com/{repo}/pull/{pr['number']}" if pr else
-               timeline_pr(pages(f"issues/{n}/timeline")))
-        if url:
-            message = f"The issue was treated in {url}."
-            print(f"#{n}: {message}")
-            if live:
-                if latest(n, "treated").split("\n\n", 1)[0] != message:
-                    comment(n, message)
-                b.move(n, done)
+        issue = api(f"issues/{n}")
+        if "pull_request" in issue:
+            continue
+        try:
+            url = delivered_pr(n, prs)
+            if url:
+                message = f"The issue was treated in {url}."
+                selection_note(n, message, live)
+                if live:
+                    if issue["state"] == "open":
+                        close_delivered_issue(n)
+                    b.move(n, done)
+                continue
+        except RuntimeError:
+            print(f"::warning::Could not reconcile delivery for #{n}. Check GitHub access and retry.")
+            continue
+        if issue["state"] != "open":
+            continue
+        if open_reference(n, (p for p in prs if p["state"] == "open")):
+            selection_note(n, "An implementation PR is already open.", live)
             continue
         if ref(branch(n)):
             selection_note(
@@ -378,9 +423,6 @@ def select_ready(b, live):
                 "Check for an unfinished run.",
                 live,
             )
-            continue
-        issue = api(f"issues/{n}")
-        if issue["state"] != "open" or "pull_request" in issue:
             continue
         labels = {label["name"].casefold() for label in issue.get("labels", [])}
         if labels.intersection({"manual-only", "ai-needs-approval"}) or re.search(
