@@ -17,7 +17,7 @@ from .engine import (
     UPGRADES,
     selected_hint,
 )
-from .payment_details import RULESET_LABELS, format_payment_id
+from .payment_details import RULESET_LABELS, format_payment_id, format_tick_time
 from .storage import (
     ACHIEVEMENTS,
     LEGACY_ACHIEVEMENTS,
@@ -2472,7 +2472,48 @@ def demo_screen(
     return [clip_ansi(ln, w) for ln in all_lines[:h_rows]]
 
 
-def results(g, new, save_status, theme, color, demo=False, rows_avail=MIN_ROWS):
+def debrief_view(debrief, page):
+    rows, omitted = debrief
+    page_size = 16
+    pages = max(1, (len(rows) + page_size - 1) // page_size)
+    page = min(max(1, page), pages)
+    start = (page - 1) * page_size
+    return {
+        "page": page,
+        "pages": pages,
+        "omitted": omitted,
+        "rows": [
+            {"time": format_tick_time(tick), "summary": summary}
+            for tick, summary in rows[start:start + page_size]
+        ],
+    }
+
+
+def debrief_lines(view, theme, color):
+    lines = [
+        paint(" SHIFT DEBRIEF", "info", theme, color),
+        f" Page {view['page']} of {view['pages']}",
+    ]
+    if view["omitted"]:
+        lines.append(f" {view['omitted']} earlier events omitted.")
+    lines.append("")
+    lines.extend(f" {row['time']}  {row['summary']}" for row in view["rows"])
+    if not view["rows"]:
+        lines.append(" No events recorded.")
+    return lines + ["", " [UP/DOWN] Change page   [ESC] Return to results"]
+
+
+class ReviewableResults(list):
+    """Results lines with a read-only review that the native terminal can open."""
+
+    def __init__(self, lines, debrief, theme, color):
+        super().__init__(lines)
+        self.debrief = debrief
+        self.theme = theme
+        self.color = color
+
+
+def results(g, new, save_status, theme, color, demo=False, rows_avail=MIN_ROWS, *, offer_debrief=True):
     p = lambda t, c: paint(t, c, theme, color)
     title = "SHIFT COMPLETE" if g.won else "SHIFT ENDED / INTEGRITY LOST" if g.health == 0 else "RUN ENDED"
     rows = [
@@ -2517,4 +2558,8 @@ def results(g, new, save_status, theme, color, demo=False, rows_avail=MIN_ROWS):
     tip = g.actionable_tip()
     if tip and rows_avail > len(lines) + 2:
         lines.append(p(" Tip: " + tip[:70], "warn"))
-    return lines + [save_status, " [R] Replay seed   [ENTER] Main menu   [Q] Exit"]
+    controls = " [R] Replay seed   [ENTER] Main menu   [Q] Exit"
+    if offer_debrief and not demo and g.debrief_available:
+        lines += [save_status, " [D] Debrief  " + controls.lstrip()]
+        return ReviewableResults(lines, g.debrief(), theme, color)
+    return lines + [save_status, controls]

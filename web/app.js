@@ -92,6 +92,7 @@ const VIEWS = {
   shop: byId("view-shop"),
   audit: byId("view-audit"),
   results: byId("view-results"),
+  debrief: byId("view-debrief"),
   demo_report: byId("view-demo-report"),
   demo_error: byId("view-demo-error"),
   help: byId("view-help"),
@@ -823,17 +824,23 @@ function isAsciiDetailOpen() {
   return false;
 }
 
-function renderAscii(frame) {
+function renderAscii(frame, previous) {
+  const reviewing = frame.state === "debrief";
+  outputEl.classList.toggle("debrief-output", reviewing);
   const frag = document.createDocumentFragment();
   frame.lines.forEach((line, i) => {
     if (i) frag.append(document.createTextNode("\n"));
     frag.append(renderAnsiLine(line));
   });
   outputEl.replaceChildren(frag);
+  if (reviewing && (previous?.state !== "debrief" || previous.view.page !== frame.view.page)) {
+    screenEl.scrollTop = 0;
+  }
   const signature = JSON.stringify(frame.actions);
   if (signature !== previousAsciiActions) {
     previousAsciiActions = signature;
     const focusedKey = actionsEl.contains(document.activeElement) ? document.activeElement.dataset.asciiKey : null;
+    actionsEl.classList.toggle("debrief-actions", reviewing);
     actionsEl.replaceChildren();
     frame.actions.forEach(([key, label, selected]) => {
       const btn = document.createElement("button");
@@ -844,6 +851,7 @@ function renderAscii(frame) {
         btn.setAttribute("aria-pressed", String(selected));
       }
       btn.addEventListener("click", () => {
+        if (btn.getAttribute("aria-disabled") === "true") return;
         if (latestFrame && latestFrame.state === "menu" && key === "4") {
           startDemoNow();
           return;
@@ -858,10 +866,15 @@ function renderAscii(frame) {
       });
       actionsEl.append(btn);
     });
-    if (focusedKey !== null) {
-      const replacement = Array.from(actionsEl.children).find(btn => btn.dataset.asciiKey === focusedKey);
+    const key = previous?.state === "debrief" && frame.state === "results" ? "d" : focusedKey;
+    if (key !== null) {
+      const replacement = Array.from(actionsEl.children).find(btn => btn.dataset.asciiKey === key);
       (replacement || screenEl).focus();
     }
+  }
+  if (reviewing) {
+    actionsEl.querySelector('[data-ascii-key="up"]').setAttribute("aria-disabled", String(frame.view.page === 1));
+    actionsEl.querySelector('[data-ascii-key="down"]').setAttribute("aria-disabled", String(frame.view.page === frame.view.pages));
   }
 }
 
@@ -2302,6 +2315,7 @@ function renderAuditView(v) {
 
 function renderResultsView(v) {
   showView("results");
+  byId("res-debrief-btn").hidden = !v.debrief_available;
   byId("res-title").textContent = v.title;
   const rsLabel = v.ruleset === "operations" ? ` · ${v.ruleset_label || "Operations"}` : "";
   byId("res-sub").textContent = `${v.mode_name}${rsLabel} · ${v.difficulty.toUpperCase()} · ${v.report.summary}`;
@@ -2382,6 +2396,33 @@ function renderResultsView(v) {
   }
 
   byId("res-save-status").textContent = v.save_status;
+}
+
+function renderDebriefView(v) {
+  showView("debrief");
+  const body = byId("debrief-rows");
+  const signature = JSON.stringify(v);
+  if (body.dataset.rendered === signature) return;
+  body.dataset.rendered = signature;
+
+  byId("debrief-page").textContent = `Page ${v.page} of ${v.pages}`;
+  const omitted = byId("debrief-omitted");
+  omitted.hidden = v.omitted === 0;
+  omitted.textContent = v.omitted ? `${v.omitted} earlier events omitted.` : "";
+  byId("debrief-prev").setAttribute("aria-disabled", String(v.page === 1));
+  byId("debrief-next").setAttribute("aria-disabled", String(v.page === v.pages));
+
+  body.replaceChildren();
+  for (const { time, summary } of v.rows) {
+    const row = body.insertRow();
+    row.insertCell().textContent = time;
+    row.insertCell().textContent = summary;
+  }
+  if (!v.rows.length) {
+    const cell = body.insertRow().insertCell();
+    cell.colSpan = 2;
+    cell.textContent = "No events recorded.";
+  }
 }
 
 function renderAchievementsView(v) {
@@ -2693,6 +2734,10 @@ function focusCurrentView() {
 
 function restoreViewFocus(previous, frame, focused) {
   if (previous?.state !== frame.state) {
+    if (previous?.state === "debrief" && frame.state === "results") {
+      byId("res-debrief-btn").focus();
+      return;
+    }
     if (previous?.state === "game" || previous?.state === "menu") {
       overlayOpener = focused;
       if (moreDrawerOpen) {
@@ -2785,7 +2830,7 @@ function renderSnapshot() {
   handleEngineEvents(frame.run_id, frame.events, frame.view);
 
   if (asciiMode) {
-    renderAscii(frame);
+    renderAscii(frame, previous);
   } else {
     switch (frame.state) {
       case "menu": renderMenuView(frame.view); break;
@@ -2796,6 +2841,7 @@ function renderSnapshot() {
       case "shop": renderShopView(frame.view); break;
       case "audit": renderAuditView(frame.view); break;
       case "results": renderResultsView(frame.view); break;
+      case "debrief": renderDebriefView(frame.view); break;
       case "achievements": renderAchievementsView(frame.view); break;
       case "records": renderRecordsView(frame.view); break;
       case "help":
