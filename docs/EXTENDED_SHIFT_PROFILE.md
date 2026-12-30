@@ -17,15 +17,15 @@ Linux, CPython 3.12.3 and Node.js 24.22.3. Memory is retained MiB after garbage 
 
 Engine and adapter tick costs were broadly flat across the two checkpoints. Small timing differences are descriptive, with one run per measurement. The JavaScript numbers cover the actual event handler from `web/app.js` on identical, real `BrowserSession.frame()` output, using Node's V8 with DOM and audio effects stubbed. They exclude layout, rendering and Pyodide.
 
-Chromium failed during sandbox startup and the pinned Pyodide assets were unavailable locally. Full-browser memory and frame timing at both checkpoints are pending an offline run with those assets.
+Full-browser measurements at both checkpoints are pending. The workspace has Playwright but lacks the pinned Pyodide 0.27.7 assets. System Chromium 158.0.8127.0 also timed out during a sandboxed blank-browser launch after its crash handler encountered an operating-system permission error.
 
 On the current checkout, a separate Linux CPython 3.12.3 run started allocation tracing immediately after fixture construction. Timing runs were separate from tracing and sampled the last 1,000 ticks per checkpoint.
 
 | Measurement | 30 min | 2 h |
 | --- | ---: | ---: |
-| Traced engine allocations after GC (MiB) | 0.99 | 3.42 |
-| Auto action + engine tick (µs p50 / p95) | 2.56 / 26.04 | 2.47 / 26.03 |
-| Auto action + adapter tick and JSON frame (µs p50 / p95) | 156.59 / 226.18 | 152.72 / 223.46 |
+| Traced engine allocations after GC (MiB) | 0.97 | 3.39 |
+| Auto action + engine tick (µs p50 / p95) | 2.36 / 25.53 | 2.35 / 25.48 |
+| Auto action + adapter tick and JSON frame (µs p50 / p95) | 153.14 / 218.41 | 151.78 / 220.94 |
 
 Retained engine allocations rose over the shift while both measured tick costs were stable within this run.
 
@@ -33,7 +33,7 @@ Retained engine allocations rose over the shift while both measured tick costs w
 
 At 30 minutes there were 1,481 original references, 1,793 closed IDs, 1,174 settled references and 101 detailed records. At two hours there were 6,115 originals, 7,282 closed IDs, 4,854 settled references and 102 detailed records. Both revisions produced the same totals, including 313 and 1,169 rejections, and 41 and 172 retries at the two checkpoints.
 
-- The ordered reference list supports deterministically selecting repeat arrivals. Original metadata supports repeat evidence and exact Operations matching after a detailed record has been evicted. The closed IDs prevent completing the same request twice, and the settled-reference set prevents settlement under a different request ID. This history grows with shift activity and remains shift-scoped. Compact slotted identity and original metadata objects save about 481 KiB of traced allocations at two hours while preserving the underlying data.
+- The ordered reference list supports deterministically selecting repeat arrivals. Original metadata supports repeat evidence and exact Operations matching after a detailed record has been evicted. The closed IDs prevent completing the same request twice, and the settled-reference set prevents settlement under a different request ID. This history grows with shift activity and remains shift-scoped. Compact slotted identity and original metadata objects save about 481 KiB of traced allocations at two hours while preserving the underlying data. The rerun reproduced the history counts and stable tick costs, so it provides no basis for further pruning.
 - The archive holds the latest 100 closed records plus live records and any pinned record. Fifteen consecutive expiry and recovery cycles on one pinned payment produce 31 events. The record now retains the latest 20 events and counts the 11 earlier events, preserving same-tick order even when more than 20 events share a single tick.
 - `BrowserSession.frame()` drains numeric events in sequence during regular shifts. The JavaScript handler no longer holds a second copy of their keys. Clearing those keys in the earlier two-hour replay released about 2.11 MiB of V8 heap. Demo event-source switches and repeated session notices still use deduplication.
 
@@ -45,16 +45,16 @@ For the adapter run, attach the seeded game to a `BrowserSession` in state `"gam
 
 ### Offline Chromium regression and profile
 
-From the source checkout on a browser runner with Playwright, Chromium and the local Pyodide 0.27.7 distribution, run the following. The test serves the built site and runtime assets from disk and blocks other page requests.
+On an offline runner with Playwright, sandbox-capable Chromium and the local Pyodide 0.27.7 distribution, run the following from the source checkout. The profiler requires Chromium's sandbox, serves the built site and runtime assets from disk, and blocks other page requests. Pass a Chromium executable as the final argument to use a system installation.
 
 ```powershell
 python scripts/build_web.py dist/web
-python tests/test_ai_extended_shift_browser.py | node - dist/web path/to/pyodide
+python tests/test_ai_extended_shift_chromium.py | node - dist/web path/to/pyodide
 ```
 
 The test runs seed 42 in the packaged Python engine at a controlled 10 Hz virtual clock. It renders every tick through the actual graphical snapshot path in a 1440 × 900 viewport. Warm-up batches contain 100 virtual ticks. The last 1,000 ticks before each checkpoint run in batches of 10, with a browser animation frame between batches. Each output JSON row reports the post-GC V8 heap, DOM node count, and WebAssembly linear memory capacity, along with p50/p95 for the synchronous auto action, tick, and snapshot and for animation-frame intervals during sampled batches. Linear memory capacity includes unused pages. Frame intervals reflect the accelerated workload and include opportunities for layout and paint. Sound output is muted for timing.
 
-The same run checks that the browser handles all monotonically sequenced events without retaining numeric keys, requests one sound and live announcement per confirmed disposition, and publishes settlements in the polite live region. It replays one actual Demo settlement and an adapter-issued session notice to verify their feedback deduplication.
+The profiler checks that the browser receives every numeric event in sequence, retains zero numeric keys, and requests one sound and announcement per confirmed disposition. Each interval must publish one of its own confirmed settlements in the polite live region. It checks the settlement's exact reference after the application debounce during warm-up, outside the timing samples.
 
 The focused regression exercises the two checkpoints, tracks retry IDs and references, and checks both settlement guards after eviction. It also verifies the pinned timeline across repeated recoveries.
 
