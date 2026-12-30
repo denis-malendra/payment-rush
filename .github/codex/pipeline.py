@@ -305,8 +305,19 @@ def branch(n):
 
 def open_reference(n, prs):
     for p in prs:
-        if p["head"]["ref"] == branch(n) or re.search(
-            rf'(?:(?<![\w/.-])#|{re.escape(repo)}#|https://github.com/{re.escape(repo)}/issues/){n}\b', p["title"] + " " + (p["body"] or "")
+        if not isinstance(p, dict):
+            continue
+        head = p.get("head")
+        title = p.get("title")
+        body = p.get("body")
+        if (
+            isinstance(head, dict)
+            and head.get("ref") == branch(n)
+        ) or re.search(
+            rf'(?:(?<![\w/.-])#|{re.escape(repo)}#|https://github.com/{re.escape(repo)}/issues/){n}\b',
+            (title if isinstance(title, str) else "")
+            + " "
+            + (body if isinstance(body, str) else ""),
         ):
             return p
 
@@ -354,6 +365,27 @@ def resolves_issue(pr, n, repository):
     )
 
 
+def timeline_pr(events):
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        source = event.get("source")
+        if not isinstance(source, dict):
+            continue
+        issue = source.get("issue")
+        if not isinstance(issue, dict):
+            continue
+        pull = issue.get("pull_request")
+        if not isinstance(pull, dict):
+            continue
+        url = pull.get("html_url") or issue.get("html_url", "")
+        if pull and re.fullmatch(
+            r"https://github\.com/[\w.-]+/[\w.-]+/pull/[1-9][0-9]*",
+            url,
+        ):
+            return url
+
+
 def delivered_pr(n, prs):
     repository = repo
     prefix = f"https://github.com/{repository}/pull/"
@@ -361,10 +393,25 @@ def delivered_pr(n, prs):
     def read(path):
         return api(path)
 
-    numbers = {p['number'] for p in prs if resolves_issue(p, n, repository)}
+    numbers = {
+        p["number"]
+        for p in prs
+        if isinstance(p, dict)
+        and isinstance(p.get("number"), int)
+        and resolves_issue(p, n, repository)
+    }
     for event in pages(f"issues/{n}/timeline"):
-        issue = (event.get("source") or {}).get("issue") or {}
-        pull = issue.get("pull_request") or {}
+        if not isinstance(event, dict):
+            continue
+        source = event.get("source")
+        if not isinstance(source, dict):
+            continue
+        issue = source.get("issue")
+        if not isinstance(issue, dict):
+            continue
+        pull = issue.get("pull_request")
+        if not isinstance(pull, dict):
+            continue
         url = pull.get("html_url") or issue.get("html_url", "")
         match = re.fullmatch(re.escape(prefix) + r"([1-9][0-9]*)", url)
         if pull and match:
@@ -388,6 +435,10 @@ def close_delivered_issue(n):
     api(f"issues/{n}", {"state": "closed", "state_reason": "completed"}, "PATCH")
 
 
+def block_pickup(b, n, reason, live):
+    selection_note(n, reason, live)
+
+
 def select_ready(b, live):
     queue = list(ready_items(b.items, include_closed=True))
     if not queue:
@@ -395,39 +446,41 @@ def select_ready(b, live):
     prs = list(pages("pulls?state=all"))
     selected = None
     for n in queue:
-        issue = api(f"issues/{n}")
-        if "pull_request" in issue:
-            continue
-        try:
-            url = delivered_pr(n, prs)
-            if url:
-                message = f"The issue was treated in {url}."
-                selection_note(n, message, live)
-                if live:
-                    if issue["state"] == "open":
-                        close_delivered_issue(n)
-                    b.move(n, done)
-                continue
-        except RuntimeError:
-            print(f"::warning::Could not reconcile delivery for #{n}. Check GitHub access and retry.")
-            continue
-        if issue["state"] != "open":
-            continue
-        if open_reference(n, (p for p in prs if p["state"] == "open")):
-            selection_note(n, "An implementation PR is already open.", live)
+        pr = open_reference(n, (p for p in prs if isinstance(p, dict)))
+        url = pr and f"https://github.com/{repo}/pull/{pr['number']}"
+        if not url:
+            url = timeline_pr(pages(f"issues/{n}/timeline"))
+        if url:
+            message = f"The issue was treated in {url}."
+            print(f"#{n}: {message}")
+            if live:
+                if latest(n, "treated").split("\n\n", 1)[0] != message:
+                    comment(n, message)
+                b.move(n, done)
             continue
         if ref(branch(n)):
-            selection_note(
-                n,
-                f"Skipped because the claim branch `{branch(n)}` exists. "
-                "Check for an unfinished run.",
-                live,
-            )
+            block_pickup(b, n, f"The claim branch `{branch(n)}` exists. Check for an unfinished run.", live)
             continue
-        labels = {label["name"].casefold() for label in issue.get("labels", [])}
+        issue = api(f"issues/{n}")
+        if not isinstance(issue, dict):
+            block_pickup(b, n, "The issue response was invalid.", live)
+            continue
+        if issue.get("state") != "open" or "pull_request" in issue:
+            block_pickup(b, n, "Only open issues can be selected.", live)
+            continue
+        labels = {
+            label["name"].casefold()
+            for label in issue.get("labels", [])
+            if isinstance(label, dict) and isinstance(label.get("name"), str)
+        }
+        title = issue.get("title")
+        body = issue.get("body")
         if labels.intersection({"manual-only", "ai-needs-approval"}) or re.search(
             r"\.github/(?:codex|workflows)/|\bAGENTS\.md\b",
-            issue["title"] + "\n" + (issue["body"] or ""), re.I,
+            (title if isinstance(title, str) else "")
+            + "\n"
+            + (body if isinstance(body, str) else ""),
+            re.I,
         ):
             reason = (
                 "a manual-only or ai-needs-approval label requires maintainer review"
