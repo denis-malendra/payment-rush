@@ -1,5 +1,7 @@
-"""Shared guided first-shift exercise (isolated from live Game state)."""
+"""Shared guided practice and repeatable exercises."""
 from dataclasses import dataclass
+
+from .engine import Game, Route
 
 
 @dataclass(frozen=True)
@@ -579,4 +581,178 @@ class OperationsPracticeSession:
                 "attempts": 2 if (st.scripted_timeout and self.step_complete) else (1 if (st.scripted_timeout and self.phase != "route") else 0),
                 "events": list(self._events),
             },
+        }
+
+
+@dataclass(frozen=True)
+class TrainingExercise:
+    id: str
+    title: str
+    objective: str
+    steps: tuple[tuple[str, str], ...]
+    success: str
+
+
+TRAINING_EXERCISES = (
+    TrainingExercise(
+        "timeout", "Timeout", "Check an unconfirmed payment before retrying the same reference.",
+        (("1", "Send the urgent payment via Instant."),
+         ("c", "The outcome is UNKNOWN. Check whether the payment settled before retrying."),
+         ("r", "The check confirmed NOT SETTLED. Retry the same payment.")),
+        "The retry settled once using the original reference.",
+    ),
+    TrainingExercise(
+        "gateway", "Gateway outage", "Isolate the failed Standard lane, activate backup, then clear a payment.",
+        (("b", "Trip the breaker to isolate Standard and hold queued deadlines."),
+         ("f", "Activate backup to reopen payment flow."),
+         ("2", "Send the regular payment via Standard on the backup gateway.")),
+        "Backup restored Standard flow and the payment settled.",
+    ),
+    TrainingExercise(
+        "reconcile", "Reconciliation", "Resolve a ledger mismatch by checking the original settlement.",
+        (("c", "The ledger shows MISMATCH. Check the original outcome before taking further action."),),
+        "The original payment had settled. The check reconciled it without sending it again.",
+    ),
+    TrainingExercise(
+        "queue", "Queue pressure", "Free room for the next arrival by clearing a regular payment.",
+        (("2", "The queue is full. Send the regular payment via Standard to free a slot."),),
+        "The payment settled and there is room for another arrival.",
+    ),
+    TrainingExercise(
+        "dlq", "Dead-letter recovery", "Recover an expired payment from the dead-letter queue (DLQ).",
+        (("e", "Recover the expired payment to the active queue."),
+         ("1", "The recovered payment is urgent. Send it via Instant within its new deadline.")),
+        "The recovered payment settled using its original reference.",
+    ),
+    TrainingExercise(
+        "liquidity", "Liquidity", "Restore low settlement liquidity using practice credits.",
+        (("v", "Rebalance to restore settlement capacity."),),
+        "Settlement liquidity was restored to full capacity.",
+    ),
+)
+
+_TRAINING_ACTIONS = {
+    "1": "Instant", "2": "Standard", "3": "Review", "4": "Reject",
+    "c": "Check", "r": "Retry", "b": "Breaker", "f": "Backup",
+    "e": "Recover DLQ", "v": "Rebalance",
+}
+
+
+class TrainingSession:
+    """A menu and an action-driven sandbox with no link to the player's profile or shift."""
+
+    def __init__(self):
+        self.exercise_index = None
+        self.game = None
+        self.step_index = 0
+        self.feedback = ""
+        self.feedback_kind = "info"
+
+    def _start(self, index):
+        self.exercise_index = index
+        self.step_index = 0
+        self.feedback = ""
+        self.feedback_kind = "info"
+        game = self.game = Game("sandbox", seed=42, sandbox={
+            "initial_spawn": False,
+            "initial_budget": 100,
+            "suppress_random_arrivals": True,
+            "suppress_random_incidents": True,
+        })
+        exercise_id = TRAINING_EXERCISES[index].id
+        if exercise_id == "timeout":
+            game.start_event("timeout", duration=100)
+            game.inject_payment("API", 12000, urgent=True, force_timeout=True, outcome_settled=False)
+        elif exercise_id == "gateway":
+            game.start_event("gateway", duration=100, down_lane=Route.STANDARD)
+            game.inject_payment("WEB", 12000)
+        elif exercise_id == "reconcile":
+            game.start_event("reconcile", duration=100)
+            game.inject_payment("WEB", 12000, urgent=True, force_mismatch=True, reconcile_settled=True)
+            game.route(Route.INSTANT)
+            self._resolve()
+        elif exercise_id == "queue":
+            game.start_event("surge", duration=100)
+            for _ in range(game.queue_limit):
+                game.inject_payment("WEB", 12000)
+        elif exercise_id == "dlq":
+            game.inject_payment("MOB", 12000, urgent=True, sla_ticks=1)
+            game.step()
+        elif exercise_id == "liquidity":
+            game.start_event("liquidity", duration=100)
+            game.liquidity = 15
+
+    def _resolve(self):
+        # Resolve only work started by an action. Reading the exercise takes no virtual time.
+        game = self.game
+        while not game.over and (game.flights or (game.selected and game.selected.check_until > game.tick)):
+            game.step()
+
+    def handle_key(self, raw_key):
+        key = str(raw_key).lower()
+        if key in ("escape", "\x1b", "q"):
+            return "menu"
+        if self.game is None:
+            if key in "123456" and len(key) == 1:
+                self._start(int(key) - 1)
+            return "stay"
+        if key == "n":
+            self.game = None
+            return "stay"
+        if key == "x":
+            self._start(self.exercise_index)
+            return "stay"
+
+        exercise = TRAINING_EXERCISES[self.exercise_index]
+        if self.step_index == len(exercise.steps) or key not in _TRAINING_ACTIONS:
+            return "stay"
+        expected, hint = exercise.steps[self.step_index]
+        if key != expected:
+            self.feedback = f"{_TRAINING_ACTIONS[key]} is out of sequence. {hint}"
+            self.feedback_kind = "warn"
+            return "stay"
+
+        game = self.game
+        actions = {
+            "1": lambda: game.route(Route.INSTANT),
+            "2": lambda: game.route(Route.STANDARD),
+            "b": game.trip_breaker, "f": game.failover, "c": game.check,
+            "r": game.retry, "e": game.recover_dlq, "v": game.rebalance_liquidity,
+        }
+        if actions[key]():
+            self._resolve()
+            self.step_index += 1
+            self.feedback = exercise.success if self.step_index == len(exercise.steps) else game.message
+            self.feedback_kind = "good"
+        else:
+            self.feedback = game.message
+            self.feedback_kind = "warn"
+        return "stay"
+
+    def snapshot(self):
+        game = self.game
+        if game is None:
+            return {
+                "title": "Training exercises",
+                "objective": "Choose an untimed exercise. Training saves no progress.",
+                "status": [], "prompt": "", "feedback": "", "feedback_kind": "info",
+                "actions": [(str(index), exercise.title) for index, exercise in enumerate(TRAINING_EXERCISES, 1)]
+                + [("escape", "Main menu")],
+            }
+        exercise = TRAINING_EXERCISES[self.exercise_index]
+        finished = self.step_index == len(exercise.steps)
+        status = [
+            f"Queue {len(game.queue)}/{game.queue_limit} | DLQ {len(game.dlq)} | Liquidity {game.liquidity}%",
+            f"Practice credits {game.budget} | Standard {game.lane_state(Route.STANDARD)}",
+        ]
+        if game.selected:
+            payment = game.selected
+            priority = "Urgent" if payment.urgent else "Regular"
+            status.append(f"Payment #{payment.reference} | {priority} | {payment.state}")
+        return {
+            "title": exercise.title, "objective": exercise.objective, "status": status,
+            "prompt": "" if finished else exercise.steps[self.step_index][1],
+            "feedback": self.feedback, "feedback_kind": self.feedback_kind,
+            "actions": ([] if finished else list(_TRAINING_ACTIONS.items()))
+            + [("x", "Repeat exercise"), ("n", "Choose exercise"), ("escape", "Main menu")],
         }

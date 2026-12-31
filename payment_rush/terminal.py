@@ -4,6 +4,8 @@ import shutil
 import sys
 import time
 
+from .tutorial import TrainingSession
+
 ESC = "\033"
 CLEAR = ESC + "[H" + ESC + "[2J"
 
@@ -15,6 +17,8 @@ class Terminal:
         self.original = None
         self._reviewable_results = None
         self._debrief_page = None
+        self._training_entry = None
+        self._training = None
         self._undersized = False
 
     def __enter__(self):
@@ -81,6 +85,14 @@ class Terminal:
             self._reviewable_results = None
             self._debrief_page = None
         size = self.size()
+        if not self._undersized:
+            self._training_entry = lines if isinstance(lines, ui.TrainingEntry) else None
+            if self._training_entry is None:
+                self._training = None
+            elif self._training is not None:
+                lines = ui.training_screen(
+                    self._training.snapshot(), lines.theme, lines.color, cols=size.columns,
+                )
         max_cells = max(1, size.columns - 1)
         frame = [CLEAR if getattr(self, "last_size", None) != size else ESC + "[H"]
         for i, line in enumerate(lines[:size.lines]):
@@ -94,10 +106,23 @@ class Terminal:
 
     def keys(self):
         keys = self._read_keys()
-        if self._undersized or self._reviewable_results is None:
+        if self._undersized:
+            return keys
+        opens_training = self._training_entry is not None and keys and keys[0] == "n"
+        if not (opens_training or self._training is not None or self._reviewable_results is not None):
             return keys
         if "\x03" in keys:
             return ["\x03"]
+
+        if self._training is not None:
+            for key in keys:
+                if self._training.handle_key(key) == "menu":
+                    self._training = None
+                    return ["\x1b"]
+            return []
+        if opens_training:
+            self._training = TrainingSession()
+            return []
 
         from . import ui
         if self._debrief_page is None:

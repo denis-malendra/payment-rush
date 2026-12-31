@@ -153,6 +153,7 @@
               <div class="menu-primary-btns">
                 <button id="menu-start-btn" type="button" class="btn-start"><kbd>ENTER</kbd> ▶ Start shift</button>
                 <button id="menu-tutorial-btn" type="button" class="btn-guide"><kbd>G</kbd> Learn to play</button>
+                <button id="menu-training-btn" type="button" class="btn-guide" data-key="n"><kbd>N</kbd> Training exercises</button>
                 <button id="menu-ops-practice-btn" type="button" class="btn-guide" hidden><kbd>I</kbd> Operations practice</button>
               </div>
               <div class="menu-secondary-btns">
@@ -244,6 +245,18 @@
             </div>
           </div>
         </div>
+
+        <section id="view-training" class="view-pane overlay-pane" aria-labelledby="training-title" hidden>
+          <div class="overlay-head">
+            <h2 id="training-title">Training exercises</h2>
+            <button type="button" data-key="escape">Main menu <kbd>ESC</kbd></button>
+          </div>
+          <p id="training-objective"></p>
+          <ul id="training-status" class="overlay-sub" hidden></ul>
+          <p id="training-prompt" hidden></p>
+          <p id="training-feedback" role="status"></p>
+          <div id="training-actions" class="tut-extra-actions"></div>
+        </section>
 
         <!-- Operations Practice View (Untimed Investigation Exercise) -->
         <div id="view-ops-practice" class="view-pane overlay-pane" hidden>
@@ -948,6 +961,7 @@
           <div class="overlay-footer">
             <button type="button" id="help-tutorial-btn" class="btn-guide" data-key="g">Learn to play <kbd>G</kbd></button>
             <button type="button" id="help-ops-practice-btn" class="btn-guide" data-key="i">Operations practice <kbd>I</kbd></button>
+            <button type="button" id="help-training-btn" class="btn-guide" data-key="n">Training exercises <kbd>N</kbd></button>
             <button type="button" id="help-return-btn" class="btn-start" data-key="enter">Return <kbd>ENTER</kbd></button>
           </div>
         </div>
