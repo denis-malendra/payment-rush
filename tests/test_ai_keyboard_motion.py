@@ -64,6 +64,7 @@ const replay = "import json, sys; sys.path.insert(0, 'tests'); "
   try {
     const context = await browser.newContext({
       viewport: { width: 640, height: 360 }, reducedMotion: "no-preference", serviceWorkers: "block",
+      hasTouch: true,
     });
     const origin = "https://payment-rush.test";
     await context.route("**/*", async route => {
@@ -135,6 +136,49 @@ const replay = "import json, sys; sys.path.insert(0, 'tests'); "
     await checkFocus("#demo-btn-pause");
     await press("Escape");
     await checkFocus("#mode-card-demo");
+
+    await page.setViewportSize({ width: 320, height: 568 });
+    const training = "#view-training";
+    const action = key => loc(`#training-actions button[data-key="${key}"]`);
+    await loc("#menu-training-btn").focus();
+    await press("Enter");
+    await checkFocus("#training-title");
+    assert.equal(await loc("#training-title").innerText(), "Training exercises");
+    await press("2");
+    await checkFocus("#training-title");
+    assert.match(await loc("#training-announcement").textContent(), /Trip the breaker/);
+    await press("f");
+    assert.match(await loc("#training-feedback").innerText(), /Backup is out of sequence/);
+    await action("b").focus();
+    await press("Enter");
+    await checkFocus('#training-actions button[data-key="b"]');
+    assert.match(await loc("#training-prompt").innerText(), /Activate backup/);
+    assert.match(await loc("#training-announcement[role=status][aria-atomic=true]").textContent(),
+      /isolat.*Activate backup/i);
+    const stable = await page.evaluate(() => {
+      const status = document.getElementById("training-status");
+      const firstLine = status.firstChild;
+      const observer = new MutationObserver(() => {});
+      observer.observe(status, { childList: true, characterData: true, subtree: true });
+      session.tick(.1);
+      renderSnapshot();
+      const result = firstLine === status.firstChild && observer.takeRecords().length === 0;
+      observer.disconnect();
+      return result;
+    });
+    assert(stable, "idle refresh preserves training status nodes and text");
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await action("f").tap();
+    assert.match(await loc("#training-announcement").textContent(), /Send the regular payment/);
+    await action("2").tap();
+    assert.match(await loc("#training-announcement").textContent(), /payment settled/);
+    await action("x").tap();
+    assert.match(await loc("#training-prompt").innerText(), /Trip the breaker/);
+    await press("Escape");
+    assert(await loc(training).isHidden());
+    await checkFocus("#menu-training-btn");
+    await page.setViewportSize({ width: 640, height: 360 });
+
     await press("1");
     await loc("#view-menu h1").focus();
     await press("Enter");

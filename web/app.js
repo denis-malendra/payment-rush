@@ -1107,21 +1107,29 @@ function renderOpsPracticeView(v) {
 
 function renderTrainingView(view) {
   showView("training");
-  byId("training-title").textContent = view.title;
-  byId("training-objective").textContent = view.objective;
+  const title = byId("training-title");
+  if (title.textContent !== view.title) title.textContent = view.title;
+  const objective = byId("training-objective");
+  if (objective.textContent !== view.objective) objective.textContent = view.objective;
+
   const status = byId("training-status");
-  status.replaceChildren(...view.status.map(line => {
-    const item = document.createElement("li");
-    item.textContent = line;
-    return item;
-  }));
+  view.status.forEach((line, index) => {
+    let item = status.children[index];
+    if (!item) item = status.appendChild(document.createElement("li"));
+    if (item.textContent !== line) item.textContent = line;
+  });
+  while (status.children.length > view.status.length) status.lastElementChild.remove();
   status.hidden = view.status.length === 0;
   const prompt = byId("training-prompt");
-  prompt.textContent = view.prompt;
+  if (prompt.textContent !== view.prompt) prompt.textContent = view.prompt;
   prompt.hidden = !view.prompt;
   const feedback = byId("training-feedback");
   feedback.className = view.feedback ? `game-message ${view.feedback_kind}` : "";
   if (feedback.textContent !== view.feedback) feedback.textContent = view.feedback;
+  const announcement = byId("training-announcement");
+  const nextPrompt = view.feedback.includes(view.prompt) ? "" : view.prompt;
+  const message = [view.feedback, nextPrompt].filter(Boolean).join(" ");
+  if (announcement.textContent !== message) announcement.textContent = message;
 
   const actions = byId("training-actions");
   const signature = JSON.stringify(view.actions);

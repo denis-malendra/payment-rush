@@ -19,6 +19,7 @@ class Terminal:
         self._debrief_page = None
         self._training_entry = None
         self._training = None
+        self._training_exit_pending = False
         self._undersized = False
 
     def __enter__(self):
@@ -84,8 +85,15 @@ class Terminal:
             # The resize warning temporarily replaces the review screen.
             self._reviewable_results = None
             self._debrief_page = None
+        paused_for_resize = self._undersized
         size = self.size()
-        if not self._undersized:
+        if paused_for_resize or self._undersized:
+            if self._training is not None:
+                lines = [
+                    f"Resize to {ui.MIN_COLS}x{ui.MIN_ROWS}. Game paused.",
+                    f"Current: {size.columns}x{size.lines}. Esc / Q: main menu",
+                ]
+        else:
             self._training_entry = lines if isinstance(lines, ui.TrainingEntry) else None
             if self._training_entry is None:
                 self._training = None
@@ -107,7 +115,16 @@ class Terminal:
     def keys(self):
         keys = self._read_keys()
         if self._undersized:
+            if self._training is not None:
+                if "\x1b" in keys or "q" in keys:
+                    self._training = None
+                    self._training_exit_pending = True
+                return []
             return keys
+        if self._training_exit_pending:
+            # The CLI only processes menu navigation at a supported size.
+            self._training_exit_pending = False
+            return ["\x1b"]
         opens_training = self._training_entry is not None and keys and keys[0] == "n"
         if not (opens_training or self._training is not None or self._reviewable_results is not None):
             return keys
