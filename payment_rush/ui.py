@@ -18,7 +18,7 @@ from .engine import (
     selected_hint,
 )
 from .payment_details import RULESET_LABELS, format_payment_id, format_tick_time
-from .performance import METRIC_NOTES, summarize_performance
+from .performance import METRIC_NOTES
 from .storage import (
     ACHIEVEMENTS,
     LEGACY_ACHIEVEMENTS,
@@ -2237,11 +2237,11 @@ def _table(headers, rows, widths, p, right=(), highlighted=()):
 
 
 class RecordsScreen(list):
-    """Records lines with the retained-history summary for native terminal paging."""
+    """Records lines with the history for native terminal paging."""
 
-    def __init__(self, lines, summary, theme, color):
+    def __init__(self, lines, history, theme, color):
         super().__init__(lines)
-        self.summary = summary
+        self.history = history
         self.theme = theme
         self.color = color
 
@@ -2279,7 +2279,7 @@ def records(profile, theme, color):
     ]
     return RecordsScreen(
         [clip_ansi(ln, MIN_COLS - 1) for ln in lines[:MIN_ROWS]],
-        summarize_performance(profile["history"]), theme, color,
+        profile["history"], theme, color,
     )
 
 
@@ -2290,13 +2290,21 @@ def _performance_rows(summary):
     rows = []
     for group in summary["groups"]:
         label = group["label"]
-        combo = str(group["best_combo"])
+        combo = "-" if group["best_combo"] is None else str(group["best_combo"])
         change = group["score_change"] or "-"
+        counts = group.get("metric_samples")
+        if counts and len(rows) % PERFORMANCE_PAGE_SIZE == PERFORMANCE_PAGE_SIZE - 1:
+            rows.append("")
         rows.append(
-            f" {label:<33} {group['samples']:>2} {group['accuracy']:>6}"
-            f" {group['availability']:>6} {combo if len(combo) <= 6 else '*':>6}"
-            f" {group['best_grade']:>3} {change if len(change) <= 14 else '*':>14}"
+            f" {label:<33} {group['samples']:>2} {group['accuracy'] or '-':>6}"
+            f" {group['availability'] or '-':>6} {combo if len(combo) <= 6 else '*':>6}"
+            f" {group['best_grade'] or '-':>3} {change if len(change) <= 14 else '*':>14}"
         )
+        if counts:
+            rows.append(
+                f"   Known values: Acc {counts['accuracy']}  Avail {counts['availability']}"
+                f"  Combo {counts['best_combo']}  Grade {counts['grade']}  Score {counts['score']}"
+            )
         for metric, value, width in (("Combo", combo, 6), ("Score chg", change, 14)):
             if len(value) > width:
                 prefix = f" * {label} {metric}: "

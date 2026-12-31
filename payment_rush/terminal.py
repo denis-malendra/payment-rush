@@ -3,6 +3,7 @@ import os
 import shutil
 import sys
 import time
+from .performance import load_performance_history, retained_performance_history, summarize_performance
 
 ESC = "\033"
 CLEAR = ESC + "[H" + ESC + "[2J"
@@ -17,11 +18,15 @@ class Terminal:
         self._debrief_page = None
         self._records_screen = None
         self._performance_page = None
+        self._performance_summary = None
+        self._saved_history = []
         self._undersized = False
 
     def __enter__(self):
         if not (sys.stdin.isatty() and sys.stdout.isatty()):
             raise RuntimeError("An interactive terminal is required.")
+        # Keep the metric omissions visible before any profile saves during play.
+        self._saved_history = load_performance_history()
         if os.name == "nt":
             import ctypes
             from ctypes import wintypes
@@ -76,7 +81,7 @@ class Terminal:
         if isinstance(lines, ui.RecordsScreen):
             self._records_screen = lines
             if self._performance_page is not None:
-                lines = ui.performance_lines(lines.summary, self._performance_page, lines.theme, lines.color)
+                lines = ui.performance_lines(self._performance_summary, self._performance_page, lines.theme, lines.color)
         elif not self._undersized:
             self._records_screen = None
             self._performance_page = None
@@ -134,6 +139,8 @@ class Terminal:
 
         if self._performance_page is None:
             if keys and keys[0] == "p":
+                history = retained_performance_history(self._records_screen.history, self._saved_history)
+                self._performance_summary = summarize_performance(history)
                 self._performance_page = 0
                 return []
             return keys
@@ -147,7 +154,7 @@ class Terminal:
                 break
             if key in ("up", "down"):
                 step = -1 if key == "up" else 1
-                last_page = ui.performance_last_page(self._records_screen.summary)
+                last_page = ui.performance_last_page(self._performance_summary)
                 self._performance_page = max(0, min(last_page, self._performance_page + step))
         return []
 

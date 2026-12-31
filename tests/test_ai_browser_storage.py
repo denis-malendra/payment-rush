@@ -1,3 +1,4 @@
+import argparse
 import io
 import json
 import os
@@ -10,8 +11,11 @@ from unittest.mock import patch
 
 from payment_rush import __main__ as game, ui
 from payment_rush.browser import BrowserSession
+from payment_rush.engine import DIFFICULTIES
+from payment_rush.performance import load_performance_history, retained_performance_history
 from payment_rush.storage import load_profile, save_profile
 from payment_rush.terminal import Terminal
+from test_ai_portable_browser_gameplay import RUNTIME_FILES
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,21 +45,23 @@ def mixed_history():
     ]
 
 
-def native_performance(directory):
+def native_performance(directory, pages=1):
     output = io.StringIO()
     terminal = Terminal()
+    terminal._saved_history = load_performance_history(directory)
     with (
         patch.object(game, "load_profile", side_effect=lambda: load_profile(directory)),
         patch.object(game, "Terminal", autospec=True) as terminal_type,
         patch.object(game, "time", autospec=True),
         patch.object(terminal, "size", return_value=os.terminal_size((78, 25))),
-        patch.object(terminal, "_read_keys", side_effect=[["l"], ["p"], ["\r"], ["q"]]),
+        patch.object(terminal, "_read_keys", side_effect=[["l"], ["p"], *([["down"]] * (pages - 1)), ["\r"], ["q"]]),
         patch("sys.stdout", output),
     ):
         terminal_type.return_value.__enter__.return_value = terminal
         assert game.main(["--no-color"]) == 0
-    frame = output.getvalue().split("\x1b[H")[2]
-    return ui.plain(frame.replace("\x1b[K", "").removesuffix("\x1b[J")).splitlines()
+    frames = output.getvalue().split("\x1b[H")[2:2 + pages]
+    return [line for frame in frames
+            for line in ui.plain(frame.replace("\x1b[K", "").removesuffix("\x1b[J")).splitlines()]
 
 
 # Serve every response through Playwright routing. The runtime stand-in supplies
@@ -146,7 +152,7 @@ const prefKey = "payment_rush.save_enabled.v1";
               if (!merge) theme = saved.theme;
               return true;
             },
-            export_profile() { return JSON.stringify({ history, theme }); },
+            export_profile(preserveHistory = false) { return JSON.stringify({ history, theme }); },
             clear_profile() {
               history = [];
               theme = "classic";
@@ -313,7 +319,7 @@ const prefKey = "payment_rush.save_enabled.v1";
     const focused = () => heading.evaluate(el => el === document.activeElement);
     assert.ok(await focused(), "Opening graphical Records must focus its heading");
     assert.equal(await performanceHistory.textContent(), fixtures.mixed.historyNote);
-    assert.match(await page.locator("#rec-performance-notes").textContent(), /Missing or invalid metrics use defaults/);
+    assert.match(await page.locator("#rec-performance-notes").textContent(), /Partial rows list known metric counts/);
     const cards = await performanceCard.evaluateAll(cards => cards.map(card => [
       card.querySelector("h4").textContent,
       ...Array.from(card.querySelectorAll("dd"), value => value.textContent === "—" ? "-" : value.textContent),
@@ -411,7 +417,7 @@ run(`
     state: "menu", profile_revision: 0, history: [],
     set_persistence() {},
     set_storage_status(status) { this.status = status; },
-    export_profile() { return JSON.stringify(this.history); },
+    export_profile(preserveHistory = false) { return JSON.stringify(this.history); },
     import_profile(raw, merge) {
       this.history = merge ? [...this.history, ...JSON.parse(raw)] : JSON.parse(raw);
       return true;
@@ -461,7 +467,138 @@ assert.equal(stored.get(prefKey), "0");
 """
 
 
+PACKAGED_DASHBOARD_TEST = r"""
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { chromium } = require("playwright");
+const data = JSON.parse(fs.readFileSync(0, "utf8"));
+const origin = "https://payment-rush.test";
+const runtime = "https://cdn.jsdelivr.net/pyodide/v0.27.7/full/";
+const siteFiles = new Set(["/", "/app.js", "/style.css", "/cover.webp", "/cover.png", "/payment-rush.pyz"]);
+const profileKey = "payment_rush.profile.v1";
+const prefKey = "payment_rush.save_enabled.v1";
+
+(async () => {
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext({
+      viewport: { width: 320, height: 480 }, hasTouch: true, reducedMotion: "reduce", serviceWorkers: "block",
+    });
+    await context.route("**/*", route => {
+      const url = new URL(route.request().url());
+      if (route.request().method() !== "GET") return route.abort();
+      if (url.origin === origin && siteFiles.has(url.pathname)) {
+        return route.fulfill({ path: path.join(data.web, url.pathname === "/" ? "index.html" : url.pathname.slice(1)) });
+      }
+      const file = data.runtimeFiles.find(name => url.href === runtime + name);
+      if (file) {
+        return route.fulfill({ path: path.join(data.runtime, file),
+          headers: { "access-control-allow-origin": "*" },
+          ...(file.endsWith(".wasm") ? { contentType: "application/wasm" } : {}) });
+      }
+      return route.abort();
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(10000);
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.goto(origin, { waitUntil: "domcontentloaded" });
+    await page.evaluate(({ profileKey, prefKey, raw }) => {
+      localStorage.setItem(profileKey, JSON.stringify(raw));
+      localStorage.setItem(prefKey, "1");
+    }, { profileKey, prefKey, raw: data.raw });
+
+    const tap = selector => page.locator(selector).tap();
+    const press = key => page.keyboard.press(key);
+    const history = page.locator("#rec-performance-history");
+    const cards = page.locator("#rec-performance-groups li");
+    await tap("#online");
+    await page.locator("#view-menu").waitFor({ timeout: 20000 });
+    assert(await page.evaluate(() => pyodideInstance.runPython(
+      "sys.modules['payment_rush.browser'].__file__.startswith('/tmp/payment-rush.pyz/')")));
+    await tap("#menu-rec-btn");
+    assert.equal(await history.textContent(), data.historyNote);
+    assert.deepEqual(await cards.evaluateAll(nodes => nodes.map(card => [
+      card.querySelector("h4").textContent,
+      ...Array.from(card.querySelectorAll("dd"), value => value.textContent === "—" ? "-" : value.textContent),
+    ])), data.nativeGroups);
+    const easy = cards.filter({ hasText: "Arcade / Standard play / Easy" });
+    assert.match(await easy.textContent(), /Avg\. availability \(1\/2 known\)/);
+    assert(await cards.evaluateAll(nodes => nodes.every(el => {
+      const bounds = el.getBoundingClientRect();
+      return bounds.left >= 0 && bounds.right <= innerWidth && el.scrollWidth <= el.clientWidth;
+    })), "Performance cards must fit the narrow viewport");
+
+    await tap("#view-toggle");
+    await page.addStyleTag({ content: "#output { font-size: 20px; }" });
+    const pane = page.locator("#screen");
+    const output = page.locator("#output");
+    const next = page.locator('#actions [data-ascii-key="down"]');
+    const previous = page.locator('#actions [data-ascii-key="up"]');
+    const scrollPane = async () => {
+      assert(await pane.evaluate(el => {
+        el.scrollTop = el.scrollHeight;
+        el.scrollLeft = el.scrollWidth;
+        return el.scrollTop > 0 && el.scrollLeft > 0;
+      }), "Enlarged ASCII text must make the pane scrollable");
+    };
+    const checkPage = async number => {
+      const text = await output.textContent();
+      assert.match(text, /PERSONAL PERFORMANCE/);
+      assert.match(text, new RegExp("Page " + number + "/"));
+      assert(text.includes(data.historyNote));
+      assert.deepEqual(await pane.evaluate(el => [el.scrollTop, el.scrollLeft]), [0, 0]);
+    };
+    await scrollPane();
+    await press("p");
+    await checkPage(1);
+    await next.focus();
+    await scrollPane();
+    await press("ArrowDown");
+    await checkPage(2);
+    assert(await next.evaluate(el => document.activeElement === el));
+    await scrollPane();
+    await previous.tap();
+    await checkPage(1);
+    assert(await previous.evaluate(el => document.activeElement === el));
+
+    await tap("#view-toggle");
+    await tap("#save-toggle");
+    assert.equal(await page.locator("#save-toggle").textContent(), "Save Paused");
+    const stored = () => page.evaluate(key => localStorage.getItem(key), profileKey);
+    const before = await stored();
+    await press("Escape");
+    await tap("#menu-start-btn");
+    await page.evaluate(() => {
+      // Advance a real shift to its last tick to keep the regression short.
+      pyodideInstance.globals.set("dashboard_session", session);
+      pyodideInstance.runPython("dashboard_session.g.tick = dashboard_session.g.duration - 1");
+      session.tick(0.1);
+      renderSnapshot();
+    });
+    await page.locator("#view-results").waitFor();
+    await tap('#view-results [data-key="enter"]');
+    await tap("#menu-rec-btn");
+    assert.equal(await history.textContent(), data.historyAfterShift);
+    assert.equal(await stored(), before);
+    await tap("#clear-history-btn");
+    await tap("#clear-history-btn");
+    assert.equal(await stored(), null);
+    assert.equal(await cards.count(), 0);
+    assert.equal(await history.textContent(), "0 summarized / 0 retained shifts (limit 50).");
+    assert(await page.locator("#rec-performance-empty").isVisible());
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
 class BrowserStorageTests(unittest.TestCase):
+    web = runtime = None
+
     def run_node(self, script, inputs=""):
         node = shutil.which("node")
         if node is None:
@@ -502,13 +639,14 @@ class BrowserStorageTests(unittest.TestCase):
             self.assertTrue(all(len(line) <= 77 for line in lines))
             self.assertEqual(lines[1].strip(), "6 summarized / 7 retained shifts (limit 50).")
             report = "\n".join(lines)
-            self.assertIn("Missing or invalid metrics use defaults", report)
-            self.assertIn("nonzero endpoints", report)
+            self.assertIn("Partial rows list known metric counts", report)
+            self.assertIn("both endpoint scores", report)
             self.assertIn("+1,000,000,000", report)
             self.assertIn("654321", report)
             easy = next(line for line in lines if "Arcade / Standard play / Easy" in line)
             self.assertEqual(easy.strip().rsplit(maxsplit=6),
-                             ["Arcade / Standard play / Easy", "2", "36.0%", "96.0%", "14", "B", "-"])
+                             ["Arcade / Standard play / Easy", "2", "72.0%", "92.0%", "14", "B", "-"])
+            self.assertIn("Known values: Acc 1  Avail 1  Combo 1  Grade 1  Score 1", report)
             (Path(directory) / "profile.json").unlink()
             empty = "\n".join(native_performance(directory))
             self.assertIn("0 summarized / 0 retained shifts (limit 50).", empty)
@@ -522,7 +660,7 @@ class BrowserStorageTests(unittest.TestCase):
         session = BrowserSession()
         session.key("l")
         session.key("p")
-        self.assertTrue(session.import_profile({"history": runs}))
+        self.assertTrue(session.import_profile(json.dumps({"history": runs})))
         frame = json.loads(session.frame())
         group = frame["view"]["performance"]["groups"][0]
         expected = {"Combo": str(10**500), "Score chg": f"{10**360 - 1:+,}"}
@@ -544,7 +682,7 @@ class BrowserStorageTests(unittest.TestCase):
             session.key("down")
         self.assertEqual({label: "".join(parts) for label, parts in chunks.items()}, expected)
         for endpoints in (runs[:2], runs[1:]):
-            self.assertTrue(session.import_profile({"history": endpoints}))
+            self.assertTrue(session.import_profile(json.dumps({"history": endpoints})))
             group = json.loads(session.frame())["view"]["performance"]["groups"][0]
             self.assertIsNone(group["score_change"])
 
@@ -565,7 +703,7 @@ class BrowserStorageTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             self.assertTrue(save_profile(raw, directory))
             lines = native_performance(directory)
-        self.assertTrue(session.import_profile(raw))
+        self.assertTrue(session.import_profile(json.dumps(raw)))
         mixed = json.loads(session.export_profile())
         scores = ",".join(str(item["score"]) for item in mixed["history"])
         performance[scores] = json.loads(session.frame())["view"]["performance"]
@@ -581,3 +719,88 @@ class BrowserStorageTests(unittest.TestCase):
         if result.returncode == 78:
             self.skipTest("The sandbox prevents Chromium from starting its crash handler")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_zero_score_endpoints_and_partial_metrics_survive_saving(self):
+        run = {"mode": "arcade", "difficulty": "normal"}
+        for newest, oldest, delta in ((150, 0, "+150"), (0, 150, "-150"), (0, 0, "+0")):
+            with self.subTest(newest=newest, oldest=oldest):
+                raw = {"history": [
+                    dict(run, score=newest, accuracy=0, availability=80, grade="D", best_combo=0),
+                    dict(run, score=oldest, accuracy=True, availability=101, best_combo=-1),
+                ]}
+                session = BrowserSession()
+                self.assertTrue(session.import_profile(json.dumps(raw)))
+                session.key("l")
+                group = json.loads(session.frame())["view"]["performance"]["groups"][0]
+                self.assertEqual(group["score_change"], delta)
+                self.assertEqual(group["accuracy"], "0.0%")
+                self.assertEqual(group["availability"], "80.0%")
+                self.assertEqual(group["best_grade"], "D")
+                self.assertEqual(group["best_combo"], "0")
+                self.assertEqual(group["metric_samples"], {
+                    "accuracy": 1, "availability": 1, "best_combo": 1, "grade": 1, "score": 2,
+                })
+                exported = session.export_profile(preserve_history=True)
+                self.assertTrue(session.import_profile(exported))
+                self.assertEqual(json.loads(session.frame())["view"]["performance"]["groups"][0], group)
+                with TemporaryDirectory() as directory:
+                    self.assertTrue(save_profile(json.loads(exported), directory))
+                    lines = native_performance(directory)
+                row = next(line for line in lines if "Arcade / Standard play / Normal" in line)
+                self.assertEqual(row.strip().rsplit(maxsplit=6),
+                                 ["Arcade / Standard play / Normal", "2", "0.0%", "80.0%", "0", "D", delta])
+
+    def test_terminal_keeps_metric_omissions_when_a_new_shift_displaces_old_history(self):
+        run = {"mode": "arcade", "difficulty": "normal"}
+        with TemporaryDirectory() as directory:
+            self.assertTrue(save_profile({"history": [dict(run, score=i) for i in range(50)]}, directory))
+            snapshot = load_performance_history(directory)
+            history = load_profile(directory)["history"]
+        new_shift = dict(history[0], score=150, grade="D", availability=80)
+        current = [new_shift, *history[:-1]]
+        recovered = retained_performance_history(current, snapshot)
+        self.assertEqual(recovered, [new_shift, *snapshot[:-1]])
+        self.assertNotIn("availability", recovered[1])
+        self.assertEqual(retained_performance_history([], snapshot), [])
+        self.assertEqual(retained_performance_history([new_shift], snapshot), [new_shift])
+
+    def test_packaged_dashboard_matches_terminal_on_mobile(self):
+        if self.web is None or self.runtime is None:
+            self.skipTest("Supply --web-dir and --pyodide-dir for the offline packaged Chromium check")
+        for name in RUNTIME_FILES:
+            self.assertTrue((self.runtime / name).is_file(), f"Missing local Pyodide 0.27.7 asset {name}")
+        self.assertTrue((self.web / "payment-rush.pyz").is_file(), "Build the web archive before running this test")
+        history = mixed_history()
+        history.append(dict(history[1], score=0))
+        history.extend(dict(history[0], mode="career", stage=stage, difficulty=difficulty)
+                       for difficulty in DIFFICULTIES for stage in range(1, 9))
+        raw = {
+            "history": history,
+            "best": {f"career:{difficulty}:{stage}": 100
+                     for difficulty in DIFFICULTIES for stage in range(1, 9)},
+        }
+        with TemporaryDirectory() as directory:
+            self.assertTrue(save_profile(raw, directory))
+            lines = native_performance(directory, pages=2)
+        native_groups = [line.strip().rsplit(maxsplit=6) for line in lines if " / " in line and "%" in line]
+        self.assertEqual(len(native_groups), 27)
+        self.assertIn(["Arcade / Operations / Normal", "2", "92.0%", "96.0%", "14", "A", "+430"], native_groups)
+        result = self.run_node(PACKAGED_DASHBOARD_TEST, json.dumps({
+            "web": str(self.web.resolve()), "runtime": str(self.runtime.resolve()),
+            "runtimeFiles": RUNTIME_FILES, "raw": raw, "historyNote": lines[1].strip(),
+            "nativeGroups": native_groups,
+            "historyAfterShift": "32 summarized / 33 retained shifts (limit 50).",
+        }))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--web-dir", type=Path)
+    parser.add_argument("--pyodide-dir", type=Path)
+    options, unittest_args = parser.parse_known_args()
+    if (options.web_dir is None) != (options.pyodide_dir is None):
+        parser.error("--web-dir and --pyodide-dir must be supplied together")
+    BrowserStorageTests.web = options.web_dir
+    BrowserStorageTests.runtime = options.pyodide_dir
+    unittest.main(argv=[__file__, *unittest_args])
