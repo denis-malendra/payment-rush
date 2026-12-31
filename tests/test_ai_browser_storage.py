@@ -1,10 +1,17 @@
+import io
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
+from payment_rush import __main__ as game, ui
 from payment_rush.browser import BrowserSession
+from payment_rush.storage import load_profile, save_profile
+from payment_rush.terminal import Terminal
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -16,6 +23,39 @@ def finish_shift(session, score):
     session.g.score = score
     session.g.tick = session.g.duration - 1
     session.tick(0.1)
+
+
+def mixed_history():
+    run = {"mode": "arcade", "difficulty": "normal", "ruleset": "standard",
+           "accuracy": 82, "availability": 96, "best_combo": 14, "grade": "B"}
+    return [
+        dict(run, score=1_000_000_001, best_combo=654321),
+        dict(run, score=430, ruleset="operations", accuracy=92, grade="A"),
+        dict(run, score=315, difficulty="easy", accuracy=72, availability=92),
+        dict(run, score=227, mode="career", stage=2, best_combo=17, grade="S"),
+        dict(run, score=1, accuracy=88, availability=98),
+        {"mode": "arcade", "difficulty": "easy", "score": "bad", "grade": "bogus"},
+        dict(run, score=999, mode="daily"),
+        {"mode": "arcade", "difficulty": "invalid", "score": 180},
+        None,
+    ]
+
+
+def native_performance(directory):
+    output = io.StringIO()
+    terminal = Terminal()
+    with (
+        patch.object(game, "load_profile", side_effect=lambda: load_profile(directory)),
+        patch.object(game, "Terminal", autospec=True) as terminal_type,
+        patch.object(game, "time", autospec=True),
+        patch.object(terminal, "size", return_value=os.terminal_size((78, 25))),
+        patch.object(terminal, "_read_keys", side_effect=[["l"], ["p"], ["\r"], ["q"]]),
+        patch("sys.stdout", output),
+    ):
+        terminal_type.return_value.__enter__.return_value = terminal
+        assert game.main(["--no-color"]) == 0
+    frame = output.getvalue().split("\x1b[H")[2]
+    return ui.plain(frame.replace("\x1b[K", "").removesuffix("\x1b[J")).splitlines()
 
 
 # Serve every response through Playwright routing. The runtime stand-in supplies
@@ -96,6 +136,10 @@ const prefKey = "payment_rush.save_enabled.v1";
             profile_revision: 0,
             set_persistence() {},
             set_storage_status(status) { storageStatus = status; },
+            key(key) {
+              if (this.state === "menu" && key === "l") this.state = "records";
+              else if (["records", "results"].includes(this.state) && key === "enter") this.state = "menu";
+            },
             import_profile(raw, merge) {
               const saved = JSON.parse(raw);
               history = merge ? [...history, ...saved.history] : saved.history;
@@ -146,10 +190,14 @@ const prefKey = "payment_rush.save_enabled.v1";
       session.record(score);
       renderSnapshot();
     }, score);
-    const records = () => page.evaluate(() => {
-      session.state = "records";
-      renderSnapshot();
-    });
+    const records = async () => {
+      const menu = page.locator("#menu-rec-btn");
+      if (await page.locator("#view-results").isVisible()) {
+        await page.locator('#view-results [data-key="enter"]').click();
+      }
+      await menu.click();
+      await page.locator("#view-records").waitFor();
+    };
     const storedProfile = () => page.evaluate(key => JSON.parse(readStorage(key)), profileKey);
     const storedPref = () => page.evaluate(key => readStorage(key), prefKey);
     const writes = () => page.evaluate(() => faults.writes);
@@ -253,6 +301,47 @@ const prefKey = "payment_rush.save_enabled.v1";
     await open();
     await records();
     assert.match(await page.locator("#rec-history-heading").textContent(), /\(0\)/);
+
+    await page.evaluate(({ profileKey, mixed }) => {
+      localStorage.setItem(profileKey, JSON.stringify(mixed.profile));
+    }, { profileKey, mixed: fixtures.mixed });
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.reload();
+    await open();
+    await records();
+    const heading = page.locator("#rec-heading");
+    const focused = () => heading.evaluate(el => el === document.activeElement);
+    assert.ok(await focused(), "Opening graphical Records must focus its heading");
+    assert.equal(await performanceHistory.textContent(), fixtures.mixed.historyNote);
+    assert.match(await page.locator("#rec-performance-notes").textContent(), /Missing or invalid metrics use defaults/);
+    const cards = await performanceCard.evaluateAll(cards => cards.map(card => [
+      card.querySelector("h4").textContent,
+      ...Array.from(card.querySelectorAll("dd"), value => value.textContent === "—" ? "-" : value.textContent),
+    ]));
+    assert.deepEqual(cards, fixtures.mixed.nativeGroups);
+    assert.ok(await performanceCard.evaluateAll(cards => cards.every(el => {
+      const bounds = el.getBoundingClientRect();
+      return bounds.left >= 0 && bounds.right <= innerWidth && el.scrollWidth <= el.clientWidth;
+    })), "All groups must fit the narrow viewport");
+
+    const firstCard = await performanceCard.first().elementHandle();
+    await heading.scrollIntoViewIfNeeded();
+    const scrollTop = () => page.evaluate(() => document.scrollingElement.scrollTop);
+    const initialTop = await scrollTop();
+    await page.keyboard.press("ArrowDown");
+    await page.waitForFunction(top => document.scrollingElement.scrollTop > top, initialTop);
+    assert.ok(await focused(), "Arrow scrolling must preserve heading focus");
+    await page.clock.fastForward(500);
+    assert.ok(await firstCard.evaluate(el => el === document.querySelector("#rec-performance-groups li")),
+      "Unchanged snapshots must preserve the first card node");
+
+    const touch = await context.newCDPSession(page);
+    await touch.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+    const beforeSwipe = await scrollTop();
+    await touch.send("Input.synthesizeScrollGesture", {
+      x: 150, y: 410, yDistance: -250, gestureSourceType: "touch", preventFling: true,
+    });
+    await page.waitForFunction(top => document.scrollingElement.scrollTop > top, beforeSwipe);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();
@@ -405,6 +494,60 @@ class BrowserStorageTests(unittest.TestCase):
         current.set_storage_status("Saved locally in this browser")
         self.assertEqual(json.loads(current.frame())["view"]["save_status"], current.storage_status)
 
+    def test_compact_performance_from_local_history_and_after_clear(self):
+        with TemporaryDirectory() as directory:
+            self.assertTrue(save_profile({"history": mixed_history()}, directory))
+            lines = native_performance(directory)
+            self.assertLessEqual(len(lines), 25)
+            self.assertTrue(all(len(line) <= 77 for line in lines))
+            self.assertEqual(lines[1].strip(), "6 summarized / 7 retained shifts (limit 50).")
+            report = "\n".join(lines)
+            self.assertIn("Missing or invalid metrics use defaults", report)
+            self.assertIn("nonzero endpoints", report)
+            self.assertIn("+1,000,000,000", report)
+            self.assertIn("654321", report)
+            easy = next(line for line in lines if "Arcade / Standard play / Easy" in line)
+            self.assertEqual(easy.strip().rsplit(maxsplit=6),
+                             ["Arcade / Standard play / Easy", "2", "36.0%", "96.0%", "14", "B", "-"])
+            (Path(directory) / "profile.json").unlink()
+            empty = "\n".join(native_performance(directory))
+            self.assertIn("0 summarized / 0 retained shifts (limit 50).", empty)
+            self.assertIn("No Arcade or Career shifts in retained history.", empty)
+            self.assertNotIn("Arcade / Standard play / Easy", empty)
+
+    def test_performance_uses_endpoint_scores_and_preserves_large_values(self):
+        run = mixed_history()[0]
+        runs = [dict(run, score=10**360, best_combo=10**500),
+                dict(run, score="invalid"), dict(run, score=1)]
+        session = BrowserSession()
+        session.key("l")
+        session.key("p")
+        self.assertTrue(session.import_profile({"history": runs}))
+        frame = json.loads(session.frame())
+        group = frame["view"]["performance"]["groups"][0]
+        expected = {"Combo": str(10**500), "Score chg": f"{10**360 - 1:+,}"}
+        self.assertEqual(group["best_combo"], expected["Combo"])
+        self.assertEqual(group["score_change"], expected["Score chg"])
+        chunks = {label: [] for label in expected}
+        last_page = ui.performance_last_page(frame["view"]["performance"])
+        self.assertGreater(last_page, 0)
+        for page in range(last_page + 1):
+            lines = [ui.plain(line) for line in json.loads(session.frame())["lines"]]
+            self.assertLessEqual(len(lines), 25)
+            self.assertIn(f"Page {page + 1}/{last_page + 1}", "\n".join(lines))
+            for line in lines:
+                self.assertLessEqual(len(line), 77)
+                for label in expected:
+                    prefix = f" * Arcade / Standard play / Normal {label}: "
+                    if line.startswith(prefix):
+                        chunks[label].append(line.removeprefix(prefix))
+            session.key("down")
+        self.assertEqual({label: "".join(parts) for label, parts in chunks.items()}, expected)
+        for endpoints in (runs[:2], runs[1:]):
+            self.assertTrue(session.import_profile({"history": endpoints}))
+            group = json.loads(session.frame())["view"]["performance"]["groups"][0]
+            self.assertIsNone(group["score_change"])
+
     def test_playwright_storage_failures_and_recovery(self):
         session = BrowserSession()
         menu = json.loads(session.frame())
@@ -418,7 +561,20 @@ class BrowserStorageTests(unittest.TestCase):
         for scores in ((111,), (333, 222, 111), (444, 222, 111), ()):
             session.import_profile({"history": [dict(run, score=score) for score in scores]})
             performance[",".join(map(str, scores))] = json.loads(session.frame())["view"]["performance"]
-        fixtures = {"menu": menu, "results": results, "records": records, "run": run, "performance": performance}
+        raw = {"history": mixed_history()}
+        with TemporaryDirectory() as directory:
+            self.assertTrue(save_profile(raw, directory))
+            lines = native_performance(directory)
+        self.assertTrue(session.import_profile(raw))
+        mixed = json.loads(session.export_profile())
+        scores = ",".join(str(item["score"]) for item in mixed["history"])
+        performance[scores] = json.loads(session.frame())["view"]["performance"]
+        native_groups = [line.strip().rsplit(maxsplit=6) for line in lines if " / " in line and "%" in line]
+        self.assertEqual(len(native_groups), 4)
+        fixtures = {
+            "menu": menu, "results": results, "records": records, "run": run, "performance": performance,
+            "mixed": {"profile": mixed, "historyNote": lines[1].strip(), "nativeGroups": native_groups},
+        }
         result = self.run_node(BROWSER_TEST, json.dumps(fixtures))
         if result.returncode == 77:
             self.skipTest("Playwright or Chromium is unavailable")

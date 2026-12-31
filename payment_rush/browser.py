@@ -25,7 +25,7 @@ from .payment_details import (
     permitted_actions_for,
     status_label_for,
 )
-from .performance import summarize_performance
+from .performance import METRIC_NOTES, summarize_performance
 from .storage import (
     ACHIEVEMENTS,
     LEGACY_ACHIEVEMENTS,
@@ -1264,6 +1264,10 @@ class BrowserSession:
                 }
                 for item in self.profile.get("history", [])
             ]
+            performance = summarize_performance(self.profile["history"])
+            for group in performance["groups"]:
+                # JSON numbers lose integer precision in JavaScript for large combos.
+                group["best_combo"] = str(group["best_combo"])
             return {
                 "rows": [
                     {"key": k, "label": k.replace(":", " / ").upper(), "score": self.profile["best"][k]}
@@ -1274,7 +1278,8 @@ class BrowserSession:
                     for k in legacy_keys[:15]
                 ],
                 "history": history,
-                "performance": summarize_performance(self.profile["history"]),
+                "performance": performance,
+                "performance_notes": METRIC_NOTES,
                 "persistence_enabled": self.persistence_enabled,
                 "career_completed": len(self.profile["career_completed"]),
                 "career_unlocked": min(8, self.profile["career_unlocked"]),

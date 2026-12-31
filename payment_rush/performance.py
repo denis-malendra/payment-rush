@@ -7,6 +7,14 @@ from .payment_details import RULESETS, RULESET_LABELS
 from .storage import HISTORY_LIMIT, VALID_GRADES
 
 
+METRIC_NOTES = (
+    "N = shifts. Accuracy and availability are averages per shift.",
+    "Missing or invalid metrics use defaults (0% accuracy, 100% availability,",
+    "combo 0, grade C, score 0). Valid shifts can also have these values.",
+    "Score change compares newest to oldest (2+ shifts, nonzero endpoints).",
+)
+
+
 def summarize_performance(history):
     groups = defaultdict(list)
     for run in history:
@@ -26,6 +34,7 @@ def summarize_performance(history):
         count = len(runs)
         included += count
         mode_label = f"Career {mission}" if mission else "Arcade"
+        newest_score, oldest_score = runs[0]["score"], runs[-1]["score"]
         summaries.append({
             "label": f"{mode_label} / {RULESET_LABELS[ruleset]} / {difficulty.title()}",
             "samples": count,
@@ -33,7 +42,11 @@ def summarize_performance(history):
             "availability": f"{sum(run['availability'] for run in runs) / count:.1f}%",
             "best_combo": max(run["best_combo"] for run in runs),
             "best_grade": min((run["grade"] for run in runs), key=VALID_GRADES.index),
-            "score_change": f"{runs[0]['score'] - runs[-1]['score']:+,}" if count > 1 else None,
+            # A validated zero can be a real score or a missing/invalid value.
+            "score_change": (
+                f"{newest_score - oldest_score:+,}"
+                if count > 1 and newest_score and oldest_score else None
+            ),
         })
 
     return {

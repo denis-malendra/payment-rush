@@ -2567,10 +2567,16 @@ function formatUtcTimestamp(ts) {
   return ts.replace("T", " ").replace("Z", "").slice(0, 16);
 }
 
-function renderPerformance({ history_note, groups }) {
+let renderedPerformance = "";
+
+function renderPerformance({ history_note, groups }, notes) {
+  const signature = JSON.stringify([history_note, groups, notes]);
+  if (signature === renderedPerformance) return;
   byId("rec-performance-history").textContent = history_note;
   byId("rec-performance-empty").hidden = groups.length > 0;
-  byId("rec-performance-trend").hidden = groups.length === 0;
+  const notesEl = byId("rec-performance-notes");
+  notesEl.textContent = notes.join(" ");
+  notesEl.hidden = groups.length === 0;
   const cards = groups.map(group => {
     const card = document.createElement("li");
     const heading = document.createElement("h4");
@@ -2594,12 +2600,13 @@ function renderPerformance({ history_note, groups }) {
     return card;
   });
   byId("rec-performance-groups").replaceChildren(...cards);
+  renderedPerformance = signature;
 }
 
 function renderRecordsView(v) {
   showView("records");
   byId("rec-career").textContent = `Career cleared: ${v.career_completed}/8 · Missions unlocked: ${v.career_unlocked} · ${storageNotice()}`;
-  renderPerformance(v.performance);
+  renderPerformance(v.performance, v.performance_notes);
 
   const tbody = byId("rec-table-body");
   tbody.replaceChildren();
@@ -3535,6 +3542,10 @@ document.addEventListener("keydown", event => {
     Backspace: "backspace",
   };
   const key = mapped[event.key] || event.key.toLowerCase();
+
+  // Graphical Records scrolls natively. Performance paging belongs to ASCII.
+  if (!asciiMode && latestFrame?.state === "records" &&
+      ["up", "down", "left", "right", " ", "p"].includes(key)) return;
 
   // Ignore keyboard auto-repeat on actions; keep navigation and ASCII history scroll repeat
   const asciiDetailActive = isAsciiDetailOpen();
