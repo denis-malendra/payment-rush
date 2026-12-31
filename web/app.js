@@ -2567,9 +2567,39 @@ function formatUtcTimestamp(ts) {
   return ts.replace("T", " ").replace("Z", "").slice(0, 16);
 }
 
+function renderPerformance({ history_note, groups }) {
+  byId("rec-performance-history").textContent = history_note;
+  byId("rec-performance-empty").hidden = groups.length > 0;
+  byId("rec-performance-trend").hidden = groups.length === 0;
+  const cards = groups.map(group => {
+    const card = document.createElement("li");
+    const heading = document.createElement("h4");
+    heading.textContent = group.label;
+    const metrics = document.createElement("dl");
+    for (const [label, value] of [
+      ["Shifts", group.samples],
+      ["Avg. accuracy", group.accuracy],
+      ["Avg. availability", group.availability],
+      ["Best combo", group.best_combo],
+      ["Best grade", group.best_grade],
+      ["Score change", group.score_change ?? "—"],
+    ]) {
+      const term = document.createElement("dt");
+      const detail = document.createElement("dd");
+      term.textContent = label;
+      detail.textContent = value;
+      metrics.append(term, detail);
+    }
+    card.append(heading, metrics);
+    return card;
+  });
+  byId("rec-performance-groups").replaceChildren(...cards);
+}
+
 function renderRecordsView(v) {
   showView("records");
   byId("rec-career").textContent = `Career cleared: ${v.career_completed}/8 · Missions unlocked: ${v.career_unlocked} · ${storageNotice()}`;
+  renderPerformance(v.performance);
 
   const tbody = byId("rec-table-body");
   tbody.replaceChildren();

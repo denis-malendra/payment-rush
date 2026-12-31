@@ -18,6 +18,7 @@ from .engine import (
     selected_hint,
 )
 from .payment_details import RULESET_LABELS, format_payment_id, format_tick_time
+from .performance import summarize_performance
 from .storage import (
     ACHIEVEMENTS,
     LEGACY_ACHIEVEMENTS,
@@ -2235,6 +2236,16 @@ def _table(headers, rows, widths, p, right=(), highlighted=()):
     return lines + [border]
 
 
+class RecordsScreen(list):
+    """Records lines with the retained-history summary for native terminal paging."""
+
+    def __init__(self, lines, summary, theme, color):
+        super().__init__(lines)
+        self.summary = summary
+        self.theme = theme
+        self.color = color
+
+
 def records(profile, theme, color):
     p = lambda t, c: paint(t, c, theme, color)
     active_keys = sorted(
@@ -2264,9 +2275,51 @@ def records(profile, theme, color):
     lines += [
         "",
         f" Career cleared: {len(profile['career_completed'])}/8   Missions unlocked: {min(8, profile['career_unlocked'])}",
-        " [ENTER] Return to menu",
+        " [P] Personal performance   [ENTER] Return to menu",
     ]
-    return [clip_ansi(ln, MIN_COLS - 1) for ln in lines[:MIN_ROWS]]
+    return RecordsScreen(
+        [clip_ansi(ln, MIN_COLS - 1) for ln in lines[:MIN_ROWS]],
+        summarize_performance(profile["history"]), theme, color,
+    )
+
+
+PERFORMANCE_PAGE_SIZE = 15
+
+
+def performance_last_page(summary):
+    return max(0, (len(summary["groups"]) - 1) // PERFORMANCE_PAGE_SIZE)
+
+
+def performance_lines(summary, page, theme, color):
+    last_page = performance_last_page(summary)
+    start = min(page, last_page) * PERFORMANCE_PAGE_SIZE
+    lines = [
+        paint(" PERSONAL PERFORMANCE / LOCAL ONLY", "accent", theme, color),
+        f" {summary['history_note']}",
+        " Score change compares newest to oldest in each group (2+ shifts).",
+        " N = shifts. Accuracy and availability are averages per shift.",
+        "",
+    ]
+    groups = summary["groups"][start:start + PERFORMANCE_PAGE_SIZE]
+    if groups:
+        lines.append(" Mode / Ruleset / Difficulty          N    Acc  Avail Combo Grade  Score chg")
+        for group in groups:
+            combo = str(group["best_combo"])
+            change = group["score_change"] or "-"
+            if len(combo) > 5:
+                combo = combo[:2] + "..."
+            if len(change) > 11:
+                change = change[:8] + "..."
+            lines.append(
+                f" {group['label']:<34} {group['samples']:>3} {group['accuracy']:>6}"
+                f" {group['availability']:>6} {combo:>5} {group['best_grade']:>5} {change:>11}"
+            )
+    else:
+        lines.append(" No Arcade or Career shifts in retained history.")
+    if last_page:
+        lines.append(f" Page {start // PERFORMANCE_PAGE_SIZE + 1}/{last_page + 1}   [UP/DOWN] Change page")
+    lines.append(" [P] Personal records   [ENTER] Return to menu")
+    return lines
 
 
 def demo_screen(

@@ -25,6 +25,7 @@ from .payment_details import (
     permitted_actions_for,
     status_label_for,
 )
+from .performance import summarize_performance
 from .storage import (
     ACHIEVEMENTS,
     LEGACY_ACHIEVEMENTS,
@@ -81,6 +82,7 @@ class BrowserSession:
         self.ascii_rows = ui.MIN_ROWS
         self.last_abandoned = False
         self.debrief_page = 1
+        self.performance_page = None
         self.last_personal_best = None
         self.last_is_new_best = False
         self._demo_return_focus = False
@@ -598,6 +600,8 @@ class BrowserSession:
                 self.start_operations_practice()
             elif key in ("h", "a", "l"):
                 self.state = {"h":"help", "a":"achievements", "l":"records"}[key]
+                if key == "l":
+                    self.performance_page = None
             elif enter or key == " ":
                 if self.menu_entry == "demo":
                     self.start_demo()
@@ -648,6 +652,13 @@ class BrowserSession:
         elif self.state in ("achievements", "records"):
             if enter or back:
                 self.state = "menu"
+            elif self.state == "records":
+                if key == "p":
+                    self.performance_page = 0 if self.performance_page is None else None
+                elif self.performance_page is not None and key in ("up", "down"):
+                    summary = summarize_performance(self.profile["history"])
+                    step = -1 if key == "up" else 1
+                    self.performance_page = max(0, min(ui.performance_last_page(summary), self.performance_page + step))
         elif self.state == "game":
             if key == "q":
                 self.g.ended = True
@@ -1263,6 +1274,7 @@ class BrowserSession:
                     for k in legacy_keys[:15]
                 ],
                 "history": history,
+                "performance": summarize_performance(self.profile["history"]),
                 "persistence_enabled": self.persistence_enabled,
                 "career_completed": len(self.profile["career_completed"]),
                 "career_unlocked": min(8, self.profile["career_unlocked"]),
@@ -1466,8 +1478,16 @@ class BrowserSession:
                 lines = ui.achievements(self.profile, theme, True)
                 actions = [("enter","Main menu",False)]
             else:
-                lines = ui.records(self.profile, theme, True)
-                actions = [("enter","Main menu",False)]
+                if self.performance_page is None:
+                    lines = ui.records(self.profile, theme, True)
+                    actions = [("p", "Personal performance", False)]
+                else:
+                    summary = view["performance"]
+                    lines = ui.performance_lines(summary, self.performance_page, theme, True)
+                    actions = [("p", "Personal records", False)]
+                    if ui.performance_last_page(summary):
+                        actions += [("up", "Previous page", False), ("down", "Next page", False)]
+                actions.append(("enter", "Main menu", False))
         scope = "THIS BROWSER" if self.persistence_enabled else "SESSION ONLY"
         profile_label = "LOCAL BROWSER" if self.persistence_enabled else "BROWSER SESSION"
         if self.storage_status:

@@ -119,7 +119,10 @@ const prefKey = "payment_rush.save_enabled.v1";
               frame.theme = theme;
               frame.profile_revision = this.profile_revision;
               if (this.state === "results") frame.view.save_status = storageStatus;
-              if (this.state === "records") frame.view.history = history;
+              if (this.state === "records") {
+                frame.view.history = history;
+                frame.view.performance = fixtures.performance[history.map(run => run.score).join(",")];
+              }
               return JSON.stringify(frame);
             },
             tick() {},
@@ -150,6 +153,8 @@ const prefKey = "payment_rush.save_enabled.v1";
     const storedProfile = () => page.evaluate(key => JSON.parse(readStorage(key)), profileKey);
     const storedPref = () => page.evaluate(key => readStorage(key), prefKey);
     const writes = () => page.evaluate(() => faults.writes);
+    const performanceCard = page.locator("#rec-performance-groups li");
+    const performanceHistory = page.locator("#rec-performance-history");
 
     await page.goto(base);
     await open();
@@ -161,6 +166,7 @@ const prefKey = "payment_rush.save_enabled.v1";
     await records();
     assert.match(await page.locator("#rec-career").textContent(), /unsaved/i);
     assert.match(await page.locator("#rec-history-body").textContent(), /111/);
+    assert.match(await performanceHistory.textContent(), /1 summarized \/ 1 retained shifts/);
     assert.equal(await storedProfile(), null);
     await page.clock.fastForward(1100);
     await page.clock.fastForward(3100);
@@ -181,6 +187,17 @@ const prefKey = "payment_rush.save_enabled.v1";
     await record(333);
     await page.clock.fastForward(1100);
     assert.equal(await writes(), 4, "A failed pause preference must still stop all profile writes");
+    await page.setViewportSize({ width: 320, height: 568 });
+    await records();
+    assert.match(await performanceHistory.textContent(), /3 summarized \/ 3 retained shifts \(limit 50\)/);
+    assert.match(await performanceCard.locator("h4").textContent(), /Arcade \/ Standard play \/ Normal/);
+    assert.equal(await performanceCard.locator("dd").first().textContent(), "3");
+    assert.equal(await performanceCard.locator("dd").last().textContent(), "+222");
+    assert.ok(await performanceCard.evaluate(el => {
+      const bounds = el.getBoundingClientRect();
+      return bounds.left >= 0 && bounds.right <= innerWidth && el.scrollWidth <= el.clientWidth;
+    }), "All performance metrics must fit on a narrow viewport");
+    await page.setViewportSize({ width: 1280, height: 720 });
     await page.evaluate(() => { faults.pref = false; });
     await retry.click();
     assert.equal(await storedPref(), "0");
@@ -220,12 +237,16 @@ const prefKey = "payment_rush.save_enabled.v1";
     await clear.click();
     assert.match(await page.locator("#rec-career").textContent(), /could not clear/i);
     assert.match(await page.locator("#rec-history-heading").textContent(), /\(3\)/);
+    assert.match(await performanceHistory.textContent(), /3 summarized \/ 3 retained shifts/);
     assert.equal((await storedProfile()).history.length, 3);
     assert.equal(await page.getByText("Saved Data Cleared", { exact: true }).count(), 0);
     await page.evaluate(() => { faults.clear = false; });
     await clear.click();
     await clear.click();
     assert.match(await page.locator("#rec-history-heading").textContent(), /\(0\)/);
+    assert.equal(await performanceCard.count(), 0);
+    assert.match(await performanceHistory.textContent(), /0 summarized \/ 0 retained shifts/);
+    assert.ok(await page.locator("#rec-performance-empty").isVisible());
     assert.equal(await storedProfile(), null);
     assert.equal(await storedPref(), "1");
     await page.reload();
@@ -393,7 +414,11 @@ class BrowserStorageTests(unittest.TestCase):
         session.key("l")
         records = json.loads(session.frame())
         run = records["view"]["history"][0]
-        fixtures = {"menu": menu, "results": results, "records": records, "run": run}
+        performance = {}
+        for scores in ((111,), (333, 222, 111), (444, 222, 111), ()):
+            session.import_profile({"history": [dict(run, score=score) for score in scores]})
+            performance[",".join(map(str, scores))] = json.loads(session.frame())["view"]["performance"]
+        fixtures = {"menu": menu, "results": results, "records": records, "run": run, "performance": performance}
         result = self.run_node(BROWSER_TEST, json.dumps(fixtures))
         if result.returncode == 77:
             self.skipTest("Playwright or Chromium is unavailable")
