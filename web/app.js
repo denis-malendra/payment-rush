@@ -1126,10 +1126,6 @@ function renderTrainingView(view) {
   const feedback = byId("training-feedback");
   feedback.className = view.feedback ? `game-message ${view.feedback_kind}` : "";
   if (feedback.textContent !== view.feedback) feedback.textContent = view.feedback;
-  const announcement = byId("training-announcement");
-  const nextPrompt = view.feedback.includes(view.prompt) ? "" : view.prompt;
-  const message = [view.feedback, nextPrompt].filter(Boolean).join(" ");
-  if (announcement.textContent !== message) announcement.textContent = message;
 
   const actions = byId("training-actions");
   const signature = JSON.stringify(view.actions);
@@ -2875,6 +2871,14 @@ function renderSnapshot() {
 
   applyTheme(frame.theme);
   handleEngineEvents(frame.run_id, frame.events, frame.view);
+
+  const announcement = byId("training-announcement");
+  let trainingMessage = "";
+  if (frame.state === "training") {
+    const { feedback, prompt } = frame.view;
+    trainingMessage = feedback.includes(prompt) ? feedback : [feedback, prompt].filter(Boolean).join(" ");
+  }
+  if (announcement.textContent !== trainingMessage) announcement.textContent = trainingMessage;
 
   if (asciiMode) {
     renderAscii(frame, previous);

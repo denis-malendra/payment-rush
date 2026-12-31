@@ -18,6 +18,7 @@ class Terminal:
         self._reviewable_results = None
         self._debrief_page = None
         self._training_entry = None
+        self._training_requested = False
         self._training = None
         self._training_exit_pending = False
         self._undersized = False
@@ -97,10 +98,14 @@ class Terminal:
             self._training_entry = lines if isinstance(lines, ui.TrainingEntry) else None
             if self._training_entry is None:
                 self._training = None
-            elif self._training is not None:
-                lines = ui.training_screen(
-                    self._training.snapshot(), lines.theme, lines.color, cols=size.columns,
-                )
+            else:
+                if self._training_requested:
+                    self._training = TrainingSession()
+                if self._training is not None:
+                    lines = ui.training_screen(
+                        self._training.snapshot(), lines.theme, lines.color, cols=size.columns,
+                    )
+        self._training_requested = False
         max_cells = max(1, size.columns - 1)
         frame = [CLEAR if getattr(self, "last_size", None) != size else ESC + "[H"]
         for i, line in enumerate(lines[:size.lines]):
@@ -125,7 +130,9 @@ class Terminal:
             # The CLI only processes menu navigation at a supported size.
             self._training_exit_pending = False
             return ["\x1b"]
-        opens_training = self._training_entry is not None and keys and keys[0] == "n"
+        training_key = keys.index("n") if self._training_entry is not None and "n" in keys else None
+        # Records and achievements accept return keys from the same menu batch.
+        opens_training = training_key is not None and not {"a", "l"}.intersection(keys[:training_key])
         if not (opens_training or self._training is not None or self._reviewable_results is not None):
             return keys
         if "\x03" in keys:
@@ -138,8 +145,9 @@ class Terminal:
                     return ["\x1b"]
             return []
         if opens_training:
-            self._training = TrainingSession()
-            return []
+            # Let the CLI process earlier keys, then open only if it draws a menu or Guide.
+            self._training_requested = True
+            return keys[:training_key]
 
         from . import ui
         if self._debrief_page is None:
