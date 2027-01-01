@@ -542,6 +542,7 @@
                     <button type="button" id="detail-back-btn" class="detail-back-btn" aria-label="Back to queue (Escape)">← Back <kbd>ESC</kbd></button>
                     <div class="detail-head-id">
                       <strong id="detail-id" class="mono-strong">PAY-000000</strong>
+                      <strong id="detail-amount" class="mono-strong detail-amount">0.00 CR</strong>
                       <span id="detail-status" class="state-pill">Pending routing</span>
                     </div>
                     <span id="detail-sla" class="detail-sla-chip mono-strong">18s</span>
@@ -551,6 +552,11 @@
                     <span id="detail-ctx-other-sla" class="detail-ctx-pill">Next SLA: —</span>
                     <span id="detail-ctx-incident" class="detail-ctx-pill warn" hidden></span>
                   </div>
+                  <nav id="detail-evidence-nav" class="detail-evidence-nav" aria-label="Jump to payment evidence">
+                    <button type="button" data-detail-section="detail-findings" aria-controls="detail-findings">Findings</button>
+                    <button type="button" data-detail-section="detail-parties" aria-controls="detail-parties">Parties</button>
+                    <button type="button" data-detail-section="detail-history" aria-controls="detail-history">History</button>
+                  </nav>
                 </div>
 
                 <div id="detail-scroll-body" class="detail-scroll-body" tabindex="0" role="region" aria-label="Payment evidence and history">
@@ -558,52 +564,56 @@
                     <span id="detail-ref" class="mono-strong">Ref 000000</span>
                     <span id="detail-source" class="src-tag">Mobile</span>
                     <span id="detail-purpose" class="pill">Invoice</span>
-                    <strong id="detail-amount" class="mono-strong detail-amount">0.00 CR</strong>
                   </div>
 
-                  <div class="detail-evidence-grid" aria-label="Decision evidence">
-                    <div class="detail-field">
-                      <span class="detail-label">Priority</span>
-                      <strong id="detail-priority">Regular</strong>
+                  <section class="detail-section" aria-labelledby="detail-findings">
+                    <h3 id="detail-findings" tabindex="-1">Findings</h3>
+                    <div class="detail-evidence-grid">
+                      <div class="detail-field">
+                        <span class="detail-label">Screening</span>
+                        <strong id="detail-screening">Screening clear</strong>
+                      </div>
+                      <div class="detail-field">
+                        <span class="detail-label">Priority</span>
+                        <strong id="detail-priority">Regular</strong>
+                      </div>
+                      <div class="detail-field detail-field-wide">
+                        <span class="detail-label">Previous submission</span>
+                        <strong id="detail-prior">No previous submission</strong>
+                        <span id="detail-prior-context" class="detail-meta-time" hidden></span>
+                      </div>
                     </div>
-                    <div class="detail-field">
-                      <span class="detail-label">Processing</span>
-                      <strong id="detail-processing">Lane: None · Attempts: 0</strong>
-                    </div>
-                    <div class="detail-field detail-field-wide">
-                      <span class="detail-label">Previous submission</span>
-                      <strong id="detail-prior">None</strong>
-                    </div>
-                    <div class="detail-field detail-field-wide">
-                      <span class="detail-label">Screening</span>
-                      <strong id="detail-screening">Screening clear</strong>
-                    </div>
-                  </div>
+                  </section>
 
-                  <div id="detail-outcome-banner" class="detail-outcome-banner" hidden></div>
-                  <div id="detail-recovery-banner" class="detail-recovery-banner" hidden></div>
-
-                  <div class="detail-parties-grid" aria-label="Payment parties">
-                    <div class="detail-party">
-                      <span class="detail-label">Sender</span>
-                      <strong id="detail-sender-name"></strong>
-                      <small id="detail-sender-meta"></small>
+                  <section class="detail-section" aria-labelledby="detail-parties">
+                    <h3 id="detail-parties" tabindex="-1">Parties</h3>
+                    <div class="detail-parties-grid">
+                      <div class="detail-party">
+                        <span class="detail-label">Sender</span>
+                        <strong id="detail-sender-name"></strong>
+                        <small id="detail-sender-meta"></small>
+                      </div>
+                      <div class="detail-party">
+                        <span class="detail-label">Beneficiary</span>
+                        <strong id="detail-benef-name"></strong>
+                        <small id="detail-benef-meta"></small>
+                      </div>
                     </div>
-                    <div class="detail-party">
-                      <span class="detail-label">Beneficiary</span>
-                      <strong id="detail-benef-name"></strong>
-                      <small id="detail-benef-meta"></small>
-                    </div>
-                  </div>
+                  </section>
 
-                  <div class="detail-events-box" aria-label="Payment history">
+                  <section class="detail-section" aria-labelledby="detail-history">
                     <div class="detail-events-head">
-                      <span class="detail-label">History</span>
+                      <h3 id="detail-history" tabindex="-1">History</h3>
                       <span id="detail-created-time" class="detail-meta-time"></span>
                     </div>
-                    <div id="detail-omitted-note" class="detail-omitted-note" hidden></div>
-                    <ul id="detail-event-list" class="detail-event-list"></ul>
-                  </div>
+                    <div id="detail-outcome-banner" class="detail-outcome-banner" hidden></div>
+                    <div id="detail-recovery-banner" class="detail-recovery-banner" hidden></div>
+                    <div class="detail-events-box">
+                      <div id="detail-processing" class="detail-meta-time">Lane: None · Attempts: 0</div>
+                      <div id="detail-omitted-note" class="detail-omitted-note" hidden></div>
+                      <ul id="detail-event-list" class="detail-event-list"></ul>
+                    </div>
+                  </section>
                 </div>
               </section>
 

@@ -176,6 +176,10 @@ class SingleScreenPaymentDetailsTests(unittest.TestCase):
                 self.assertIn("BENEFICIARY", joined)
                 self.assertIn("2,450.00 CR", joined)
                 self.assertIn("Trace event 14", joined)
+                self.assertLess(joined.index("FINDINGS"), joined.index("No previous submission"))
+                self.assertLess(joined.index("No previous submission"), joined.index("PARTIES"))
+                self.assertLess(joined.index("PARTIES"), joined.index("Trace event 14"))
+                self.assertRegex(joined, r"(?m)Amount +2,450\.00 CR[^\n]*\n[^\n]*Reference")
                 if exp_layout == "split":
                     self.assertIn("> PAY-000145", joined)
                     self.assertIn("PAY-000146", joined)

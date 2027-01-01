@@ -1115,6 +1115,7 @@ def _render_table_body(
     v = "│" if geom["unicode_borders"] else "|"
     div = f" {v} "
     rule = p(h * table_w, "muted")
+    findings_head = p("FINDINGS ", "info") + p(h * (table_w - len("FINDINGS ")), "muted")
 
     overflow_log: list[tuple[str, str]] = []
 
@@ -1147,10 +1148,10 @@ def _render_table_body(
     )
     pair_rows = [
         pair_head,
-        _fit_kv_cell("Reference", "Ref", ref_val, pl_w, overflow_log, "Reference", "text", p, protect=True)
+        _fit_kv_cell("Amount", "Amt", amt_val, pl_w, overflow_log, "Amount", "accent", p, protect=True)
         + p(div, "muted")
         + _fit_kv_cell("Lane", "Lane", lane_val, pr_w, overflow_log, "Lane", lane_kind, p),
-        _fit_kv_cell("Amount", "Amt", amt_val, pl_w, overflow_log, "Amount", "accent", p, protect=True)
+        _fit_kv_cell("Reference", "Ref", ref_val, pl_w, overflow_log, "Reference", "text", p, protect=True)
         + p(div, "muted")
         + _fit_kv_cell("Attempts", "Att", att_val, pr_w, overflow_log, "Attempts", "text", p, protect=True),
         _fit_kv_cell("Channel", "Src", chan_val, pl_w, overflow_log, "Channel", "text", p, alt_value=chan_short)
@@ -1187,14 +1188,11 @@ def _render_table_body(
     # --- Evidence, Outcome & Feedback ---
     prior = detail.get("prior_match")
     if prior is not None:
-        orig_id = sanitize_detail_text(prior["original_display_id"], ascii_only=ascii_only)
+        relationship = sanitize_detail_text(prior["relationship"], ascii_only=ascii_only)
         p_stat = sanitize_detail_text(prior["prior_status"], ascii_only=ascii_only)
         orig_amt = sanitize_detail_text(prior["original_amount"], ascii_only=ascii_only)
         req_amt = sanitize_detail_text(prior["request_amount"], ascii_only=ascii_only)
-        if prior.get("exact_match"):
-            prior_val = f"Exact repeat of {orig_id} ({p_stat})"
-        else:
-            prior_val = f"Shared ref with {orig_id} ({p_stat})"
+        prior_val = f"{relationship} ({p_stat})"
         match_val = f"Ref {ref_val} | Earlier {orig_amt} | This {req_amt}"
         prior_kind = "bad"
         match_kind = "bad"
@@ -1230,8 +1228,7 @@ def _render_table_body(
 
     evidence_rows: list[str] = []
     if layout == "compact":
-        # Compact rows 15-18 (4 rows): feedback/divider, prior, match/context, screening.
-        # Notifications NEVER overwrite evidence rows 16-18.
+        # Compact findings and feedback share four rows.
         if wc:
             row15_val = wc_summary if (prior is None and wc_expl) else (f"{wc_summary} {wc_expl}".strip())
             row15 = _fit_line_with_label("Mistake", "Err", row15_val, table_w, overflow_log, "Outcome", "bad", p, label_pad=10)
@@ -1240,7 +1237,7 @@ def _render_table_body(
         elif not read_only and fb_val:
             row15 = _fit_line_with_label("Notice", "Msg", fb_val, table_w, overflow_log, "Feedback", fb_kind, p, label_pad=10)
         else:
-            row15 = rule
+            row15 = " " * table_w
 
         row16 = _fit_line_with_label("Prior", "Prior", prior_val, table_w, overflow_log, "Prior match", prior_kind, p, protect=(prior is not None))
         if prior is not None:
@@ -1254,10 +1251,10 @@ def _render_table_body(
         else:
             row17 = _fit_line_with_label("Match", "Match", "--", table_w, overflow_log, "Match comparison", "muted", p)
         row18 = _fit_line_with_label("Screening", "Scr", scr_val, table_w, overflow_log, "Screening", scr_kind, p, protect=(scr_kind == "warn"))
-        evidence_rows = [row15, row16, row17, row18]
+        evidence_rows = [row16, row17, row18, row15]
 
     elif layout == "full":
-        # Full rows 16-20 (5 rows): prior, match, screening, outcome/recovery, feedback.
+        # Full shows one outcome/recovery row and one feedback row.
         row16 = _fit_line_with_label("Prior", "Prior", prior_val, table_w, overflow_log, "Prior match", prior_kind, p, protect=(prior is not None))
         row17 = _fit_line_with_label("Match", "Match", match_val, table_w, overflow_log, "Match comparison", match_kind, p, protect=(prior is not None))
         row18 = _fit_line_with_label("Screening", "Scr", scr_val, table_w, overflow_log, "Screening", scr_kind, p, protect=(scr_kind == "warn"))
@@ -1276,7 +1273,7 @@ def _render_table_body(
         evidence_rows = [row16, row17, row18, row19, row20]
 
     elif layout == "extended":
-        # Extended rows 16-22 (7 fixed rows: spend up to 2 extra rows on long evidence/outcome/feedback).
+        # Extended allows two rows each for outcome/recovery and feedback.
         row16 = _fit_line_with_label("Prior", "Prior", prior_val, table_w, overflow_log, "Prior match", prior_kind, p, protect=(prior is not None))
         row17 = _fit_line_with_label("Match", "Match", match_val, table_w, overflow_log, "Match comparison", match_kind, p, protect=(prior is not None))
         row18 = _fit_line_with_label("Screening", "Scr", scr_val, table_w, overflow_log, "Screening", scr_kind, p, protect=(scr_kind == "warn"))
@@ -1433,26 +1430,17 @@ def _render_table_body(
         hist_footer = p(hist_footer_plain[:table_w].ljust(table_w), "muted")
 
     # Assemble body rows per layout contract
-    if layout == "compact":
-        # Rows 3-9 (sep + 6 pair), 10-14 (sep + 4 party), 15-18 (4 evidence), 19 (hist_head), 20..height-3 (events)
-        body_lines = [rule] + pair_rows + [rule] + party_rows + evidence_rows + [hist_head] + hist_rows
-    elif layout in ("full", "extended"):
-        # Rows 4-10 (6 pair + sep), 11-15 (4 party + sep), 16-20/22 (5/7 evidence), hist_head, events, hist_footer
-        body_lines = pair_rows + [rule] + party_rows + [rule] + evidence_rows + [hist_head] + hist_rows + [hist_footer]
-    else:
-        # Split right pane: ID/status/SLA, sep, 6 pair, sep, 4 party, sep, 6 evidence, hist_head, events, hist_footer
-        top_id_line = _compose_header_line1(g, detail, table_w, include_queue=False, ascii_only=ascii_only, p=p)
-        body_lines = (
-            [top_id_line, rule]
-            + pair_rows
-            + [rule]
-            + party_rows
-            + [rule]
-            + evidence_rows
-            + [hist_head]
-            + hist_rows
-            + [hist_footer]
-        )
+    body_lines = []
+    if layout == "split":
+        body_lines.append(_compose_header_line1(g, detail, table_w, include_queue=False, ascii_only=ascii_only, p=p))
+    if layout in ("compact", "split"):
+        body_lines.append(rule)
+    body_lines += pair_rows + [findings_head] + evidence_rows
+    if layout != "compact":
+        body_lines.append(rule)
+    body_lines += party_rows + [hist_head] + hist_rows
+    if layout != "compact":
+        body_lines.append(hist_footer)
 
     state_out = {
         "layout": layout,
