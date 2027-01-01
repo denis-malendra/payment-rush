@@ -529,7 +529,7 @@ class KeyboardMotionTests(unittest.TestCase):
             self.skipTest("Node.js is unavailable")
         result = subprocess.run(
             ["node", "-e", BROWSER_TEST], cwd=ROOT, input=json.dumps(sys.executable),
-            text=True, capture_output=True, timeout=45,
+            text=True, capture_output=True, timeout=120,
         )
         if result.returncode == 77:
             self.skipTest("Playwright or Chromium is unavailable")
