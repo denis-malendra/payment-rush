@@ -259,6 +259,40 @@ class Dispatch(unittest.TestCase):
         ai.selection_note(6, notes[6].split(" — ")[1], True)
         comment.assert_not_called()
 
+    @patch.object(ai, "comment")
+    @patch.object(ai, "ref")
+    @patch.object(ai, "api")
+    @patch.object(ai, "pages")
+    def test_select_ready_waits_while_ai_pr_is_open_against_base(self, pages, api, ref, comment):
+        open_pr = {
+            "number": 79,
+            "state": "open",
+            "head": {"ref": "codex/ai-issue-22"},
+            "base": {"ref": ai.base},
+        }
+        closed_pr = {
+            "number": 78,
+            "state": "closed",
+            "head": {"ref": "codex/ai-issue-21"},
+            "base": {"ref": ai.base},
+        }
+        other_base_pr = {
+            "number": 77,
+            "state": "open",
+            "head": {"ref": "codex/ai-issue-20"},
+            "base": {"ref": "other-branch"},
+        }
+        self.assertIs(ai.open_ai_pr([closed_pr, other_base_pr, open_pr]), open_pr)
+        self.assertIsNone(ai.open_ai_pr([closed_pr, other_base_pr]))
+
+        pages.return_value = iter([open_pr])
+        b = Mock(items={5: self.items[5]})
+        self.assertIsNone(ai.select_ready(b, True))
+        api.assert_not_called()
+        ref.assert_not_called()
+        comment.assert_not_called()
+        b.move.assert_not_called()
+
     @patch.dict(os.environ, OWNER="example", NUMBER="4")
     def test_cursor(self):
         def page(cursor):

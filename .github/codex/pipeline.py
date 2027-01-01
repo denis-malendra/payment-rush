@@ -393,11 +393,33 @@ def timeline_pr(events):
             return url
 
 
+def open_ai_pr(prs):
+    for p in prs:
+        if not isinstance(p, dict) or p.get("state") != "open":
+            continue
+        head = p.get("head")
+        pr_base = p.get("base")
+        if (
+            isinstance(head, dict)
+            and isinstance(pr_base, dict)
+            and pr_base.get("ref") == base
+            and re.fullmatch(r"codex/ai-issue-[1-9][0-9]*", head.get("ref") or "")
+        ):
+            return p
+
+
 def select_ready(b, live):
     queue = list(ready_items(b.items))
     if not queue:
         return
     prs = list(pages("pulls?state=all"))
+    active_pr = open_ai_pr(prs)
+    if active_pr:
+        print(
+            f"Waiting: AI PR #{active_pr['number']} ({active_pr['head']['ref']}) "
+            f"is still open against {base}."
+        )
+        return
     selected = None
     for n in queue:
         pr = open_reference(n, prs)
