@@ -172,6 +172,15 @@ def _format_flags(tx):
     return parts
 
 
+class TrainingEntry(list):
+    """Terminal menu or Guide frame that can open the training overlay."""
+
+    def __init__(self, lines, theme, color):
+        super().__init__(lines)
+        self.theme = theme
+        self.color = color
+
+
 def menu(
     mode,
     diff,
@@ -254,7 +263,7 @@ def menu(
             key_row("[A]", ach_txt),
             key_row("[T]", f"Theme: {theme}"),
             key_row("[V]", f"Display: {disp}"),
-            f"  {p('[H]    ', 'info')} Guide   {p('[L]', 'info')} Records",
+            f"  {p('[H]    ', 'info')} Guide   {p('[L]', 'info')} Records   {p('[N]', 'info')} Training exercises",
         ]
     else:
         lines.append(
@@ -262,7 +271,7 @@ def menu(
             f"{p('[T]', 'info')} Theme: {theme}   "
             f"{p('[V]', 'info')} Display: {disp}"
         )
-        lines.append(f"  {p('[H]    ', 'info')} Guide   {p('[L]', 'info')} Records")
+        lines.append(f"  {p('[H]    ', 'info')} Guide   {p('[L]', 'info')} Records   {p('[N]', 'info')} Training exercises")
 
     lines.append(p(f"  {start_lbl}   [G] Learn to play   [Q] Quit", "accent"))
     if spacious:
@@ -275,7 +284,8 @@ def menu(
         sep,
         f"  {p('DEVELOPED BY:', 'info')} Denis Malendra",
     ]
-    return [clip_ansi(ln, max(MIN_COLS, cols) - 1) for ln in lines[:max(MIN_ROWS, rows)]]
+    lines = [clip_ansi(ln, max(MIN_COLS, cols) - 1) for ln in lines[:max(MIN_ROWS, rows)]]
+    return TrainingEntry(lines, theme, color)
 
 
 def help_screen(theme, color, in_shift=False):
@@ -283,10 +293,10 @@ def help_screen(theme, color, in_shift=False):
     practice_line = (
         "  Guided practice is available from the main menu after this shift."
         if in_shift
-        else "  [G] Learn to play (5-step practice)   [I] Operations practice."
+        else "  [G] Learn to play   [I] Operations practice   [N] Training exercises"
     )
     footer = "  [ENTER] Return to shift" if in_shift else "  [ENTER] Return to menu    [G] Learn to play"
-    return [
+    lines = [
         p("  HOW TO PLAY / QUICK GUIDE", "accent"),
         "-" * 76,
         "  Modes: 1 Arcade (90s) | 2 Career (8 missions) | 3 Sandbox | 4 Watch Demo",
@@ -310,6 +320,7 @@ def help_screen(theme, color, in_shift=False):
         "",
         p(footer, "accent"),
     ]
+    return lines if in_shift else TrainingEntry(lines, theme, color)
 
 
 def tutorial_screen(snap, theme, color, cols=MIN_COLS, rows=MIN_ROWS):
@@ -400,6 +411,23 @@ def tutorial_screen(snap, theme, color, cols=MIN_COLS, rows=MIN_ROWS):
         lines.append(" " + "   ".join(rendered))
         lines.append(" [ESC / Q] Skip practice and return to menu")
     return [clip_ansi(ln, cols - 1) for ln in lines[:rows]]
+
+
+def training_screen(snap, theme, color, cols=MIN_COLS):
+    def paragraph(text, kind="text"):
+        return [paint("  " + line, kind, theme, color) for line in wrap(text, min(cols - 3, 76))]
+
+    lines = paragraph(snap["title"].upper(), "accent") + [""]
+    lines += paragraph(snap["objective"])
+    for status in snap["status"]:
+        lines += paragraph(status, "info")
+    lines += [""] + paragraph(snap["prompt"]) + paragraph(snap["feedback"], snap["feedback_kind"])
+    lines.append("")
+    labels = [f"[{key.upper() if key != 'escape' else 'ESC'}] {label}" for key, label in snap["actions"]]
+    per_line = 4 if snap["status"] else 1
+    for start in range(0, len(labels), per_line):
+        lines += paragraph("   ".join(labels[start:start + per_line]), "accent")
+    return lines
 
 
 def operations_practice_screen(snap, theme, color, cols=MIN_COLS, rows=MIN_ROWS):

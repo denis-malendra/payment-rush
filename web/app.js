@@ -88,6 +88,7 @@ const VIEWS = {
   menu: byId("view-menu"),
   tutorial: byId("view-tutorial"),
   ops_practice: byId("view-ops-practice"),
+  training: byId("view-training"),
   game: byId("view-game"),
   shop: byId("view-shop"),
   audit: byId("view-audit"),
@@ -1109,6 +1110,43 @@ function renderOpsPracticeView(v) {
 
   byId("opsp-actions").hidden = v.step_complete;
   byId("opsp-next-row").hidden = !v.step_complete;
+}
+
+function renderTrainingView(view) {
+  showView("training");
+  const title = byId("training-title");
+  if (title.textContent !== view.title) title.textContent = view.title;
+  const objective = byId("training-objective");
+  if (objective.textContent !== view.objective) objective.textContent = view.objective;
+
+  const status = byId("training-status");
+  view.status.forEach((line, index) => {
+    let item = status.children[index];
+    if (!item) item = status.appendChild(document.createElement("li"));
+    if (item.textContent !== line) item.textContent = line;
+  });
+  while (status.children.length > view.status.length) status.lastElementChild.remove();
+  status.hidden = view.status.length === 0;
+  const prompt = byId("training-prompt");
+  if (prompt.textContent !== view.prompt) prompt.textContent = view.prompt;
+  prompt.hidden = !view.prompt;
+  const feedback = byId("training-feedback");
+  feedback.className = view.feedback ? `game-message ${view.feedback_kind}` : "";
+  if (feedback.textContent !== view.feedback) feedback.textContent = view.feedback;
+
+  const actions = byId("training-actions");
+  const signature = JSON.stringify(view.actions);
+  if (signature === actions.dataset.actions) return;
+  actions.dataset.actions = signature;
+  actions.replaceChildren(...view.actions.filter(([key]) => key !== "escape").map(([key, label]) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.key = key;
+    const shortcut = document.createElement("kbd");
+    shortcut.textContent = key.toUpperCase();
+    button.append(shortcut, " " + label);
+    return button;
+  }));
 }
 
 function renderTutorialView(v) {
@@ -2682,6 +2720,7 @@ function renderHelpView(state) {
   byId("help-tutorial-btn").hidden = midShift;
   const opsBtn = byId("help-ops-practice-btn");
   if (opsBtn) opsBtn.hidden = midShift;
+  byId("help-training-btn").hidden = midShift;
   byId("help-practice-note").hidden = !midShift;
   byId("help-return-btn").innerHTML = midShift
     ? "Return to shift <kbd>ENTER</kbd>"
@@ -2815,6 +2854,10 @@ function restoreViewFocus(previous, frame, focused) {
     byId("audit-detail-back").focus();
     return;
   }
+  if (frame.state === "training" && previous.view.title !== frame.view.title) {
+    focusCurrentView();
+    return;
+  }
   if (document.activeElement !== document.body && canFocus(document.activeElement)) return;
 
   let target;
@@ -2878,6 +2921,14 @@ function renderSnapshot() {
   applyTheme(frame.theme);
   handleEngineEvents(frame.run_id, frame.events, frame.view);
 
+  const announcement = byId("training-announcement");
+  let trainingMessage = "";
+  if (frame.state === "training") {
+    const { feedback, prompt } = frame.view;
+    trainingMessage = feedback.includes(prompt) ? feedback : [feedback, prompt].filter(Boolean).join(" ");
+  }
+  if (announcement.textContent !== trainingMessage) announcement.textContent = trainingMessage;
+
   if (asciiMode) {
     renderAscii(frame, previous);
   } else {
@@ -2886,6 +2937,7 @@ function renderSnapshot() {
       case "demo": renderDemoView(frame); break;
       case "tutorial": renderTutorialView(frame.view); break;
       case "ops_practice": renderOpsPracticeView(frame.view); break;
+      case "training": renderTrainingView(frame.view); break;
       case "game": renderGameView(frame.view, false); break;
       case "shop": renderShopView(frame.view); break;
       case "audit": renderAuditView(frame.view); break;

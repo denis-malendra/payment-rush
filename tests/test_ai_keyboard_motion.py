@@ -28,7 +28,7 @@ def replay_browser_calls(calls):
     session = BrowserSession()
     methods = {
         "frame", "key", "tick", "open_payment", "close_payment", "start_demo",
-        "set_audit_tab", "act_on_payment", "set_storage_status",
+        "set_audit_tab", "act_on_payment", "set_storage_status", "set_ascii_viewport",
     }
     result = None
     for method, args in calls:
@@ -64,6 +64,7 @@ const replay = "import json, sys; sys.path.insert(0, 'tests'); "
   try {
     const context = await browser.newContext({
       viewport: { width: 640, height: 360 }, reducedMotion: "no-preference", serviceWorkers: "block",
+      hasTouch: true,
     });
     const origin = "https://payment-rush.test";
     await context.route("**/*", async route => {
@@ -88,7 +89,7 @@ const replay = "import json, sys; sys.path.insert(0, 'tests'); "
       const calls = [];
       session = { state: "menu" };
       for (const method of ["frame", "key", "tick", "open_payment", "close_payment", "start_demo",
-        "set_audit_tab", "act_on_payment", "set_storage_status"]) {
+        "set_audit_tab", "act_on_payment", "set_storage_status", "set_ascii_viewport"]) {
         session[method] = (...args) => {
           calls.push([method, args]);
           const request = new XMLHttpRequest();
@@ -135,6 +136,67 @@ const replay = "import json, sys; sys.path.insert(0, 'tests'); "
     await checkFocus("#demo-btn-pause");
     await press("Escape");
     await checkFocus("#mode-card-demo");
+
+    await page.setViewportSize({ width: 320, height: 568 });
+    const training = "#view-training";
+    const action = key => loc(`#training-actions button[data-key="${key}"]`);
+    const announcement = loc("#training-announcement[role=status][aria-atomic=true]");
+    await loc("#menu-training-btn").focus();
+    await press("Enter");
+    await checkFocus("#training-title");
+    assert.equal(await loc("#training-title").innerText(), "Training exercises");
+    await press("2");
+    await checkFocus("#training-title");
+    assert.match(await loc("#training-announcement").textContent(), /Trip the breaker/);
+    await press("f");
+    assert.match(await loc("#training-feedback").innerText(), /Backup is out of sequence/);
+    assert.match(await announcement.textContent(), /Backup is out of sequence.*Trip the breaker/);
+    await action("b").focus();
+    await press("Enter");
+    await checkFocus('#training-actions button[data-key="b"]');
+    assert.match(await loc("#training-prompt").innerText(), /Activate backup/);
+    assert.match(await loc("#training-announcement[role=status][aria-atomic=true]").textContent(),
+      /isolat.*Activate backup/i);
+    const stable = await page.evaluate(() => {
+      const status = document.getElementById("training-status");
+      const firstLine = status.firstChild;
+      const observer = new MutationObserver(() => {});
+      observer.observe(status, { childList: true, characterData: true, subtree: true });
+      session.tick(.1);
+      renderSnapshot();
+      const result = firstLine === status.firstChild && observer.takeRecords().length === 0;
+      observer.disconnect();
+      return result;
+    });
+    assert(stable, "idle refresh preserves training status nodes and text");
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await action("f").tap();
+    assert.match(await loc("#training-announcement").textContent(), /Send the regular payment/);
+    await action("2").tap();
+    assert.match(await loc("#training-announcement").textContent(), /payment settled/);
+    await action("x").tap();
+    assert.match(await loc("#training-prompt").innerText(), /Trip the breaker/);
+    await press("Escape");
+    assert(await loc(training).isHidden());
+    await checkFocus("#menu-training-btn");
+    assert.equal(await announcement.textContent(), "");
+
+    await loc("#view-toggle").click();
+    assert(await loc("#ascii-wrapper").isVisible());
+    await press("n");
+    await press("2");
+    assert.match(await loc("#output").innerText(), /GATEWAY OUTAGE/);
+    await press("f");
+    assert.match(await loc("#output").innerText(), /Backup is out of sequence/);
+    assert.match(await announcement.textContent(), /Backup is out of sequence.*Trip the breaker/);
+    await press("b");
+    assert.match(await announcement.textContent(), /traffic isolated.*Activate backup/);
+    assert(await announcement.evaluate(el => !el.closest('[hidden], [aria-hidden="true"]')));
+    await press("Escape");
+    assert.equal(await announcement.textContent(), "");
+    await loc("#view-toggle").click();
+    await page.setViewportSize({ width: 640, height: 360 });
+
     await press("1");
     await loc("#view-menu h1").focus();
     await press("Enter");

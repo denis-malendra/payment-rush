@@ -38,7 +38,7 @@ from .storage import (
     record_run,
     validate_profile,
 )
-from .tutorial import OperationsPracticeSession, TutorialSession
+from .tutorial import OperationsPracticeSession, TrainingSession, TutorialSession
 from . import ui
 
 SCHEMA_VERSION = 2
@@ -63,6 +63,7 @@ class BrowserSession:
         self.demo_session = None
         self.tutorial = None
         self.ops_practice = None
+        self.training = None
         self.ops_practice_seen_session = False
         self.paused = False
         self.new = []
@@ -601,6 +602,9 @@ class BrowserSession:
                 self.start_tutorial()
             elif key == "i":
                 self.start_operations_practice()
+            elif key == "n":
+                self.training = TrainingSession()
+                self.state = "training"
             elif key in ("h", "a", "l"):
                 self.state = {"h":"help", "a":"achievements", "l":"records"}[key]
                 if key == "l":
@@ -645,11 +649,18 @@ class BrowserSession:
                         self.start(replay=False)
                     else:
                         self.state = "menu"
+        elif self.state == "training":
+            if self.training.handle_key(key) == "menu":
+                self.training = None
+                self.state = "menu"
         elif self.state == "help":
             if key == "g":
                 self.start_tutorial()
             elif key == "i":
                 self.start_operations_practice()
+            elif key == "n":
+                self.training = TrainingSession()
+                self.state = "training"
             elif enter or back:
                 self.state = "menu"
         elif self.state in ("achievements", "records"):
@@ -1170,6 +1181,8 @@ class BrowserSession:
             return self.tutorial.snapshot()
         if state == "ops_practice" and self.ops_practice is not None:
             return self.ops_practice.snapshot()
+        if state == "training":
+            return self.training.snapshot()
         if state in ("game", "shop", "audit", "gamehelp"):
             return self._game_snapshot()
         if state == "debrief":
@@ -1314,6 +1327,7 @@ class BrowserSession:
             else:
                 actions += [("enter", "Start shift", False), ("d", "Difficulty", False)]
             actions += [("g", "Learn to play", False),
+                        ("n", "Training exercises", False),
                         ("j", "Next mission", False), ("k", "Previous mission", False),
                         ("t", "Theme", False), ("h", "Guide", False), ("a", "Achievements", False),
                         ("l", "Records", False)]
@@ -1370,6 +1384,9 @@ class BrowserSession:
                     ("4", "Reject", False), ("c", "Check", False), ("r", "Retry", False),
                     ("escape", "Skip", False),
                 ]
+        elif state == "training":
+            lines = ui.training_screen(view, theme, True, cols=self.ascii_cols)
+            actions = [(key, label, False) for key, label in view["actions"]]
         elif state == "game":
             top_detail = view.get("detail") if isinstance(view, dict) else None
             if self.opened_id is not None:
@@ -1483,7 +1500,8 @@ class BrowserSession:
                 lines = ui.help_screen(theme, True, in_shift=(state == "gamehelp"))
                 actions = [("enter","Return to shift" if state == "gamehelp" else "Main menu",False)]
                 if state == "help":
-                    actions += [("g", "Learn to play", False), ("i", "Ops practice", False)]
+                    actions += [("g", "Learn to play", False), ("i", "Ops practice", False),
+                                ("n", "Training exercises", False)]
             elif state == "achievements":
                 lines = ui.achievements(self.profile, theme, True)
                 actions = [("enter","Main menu",False)]
