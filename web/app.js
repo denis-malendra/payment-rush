@@ -826,6 +826,9 @@ function isAsciiDetailOpen() {
 
 function renderAscii(frame, previous) {
   const reviewing = frame.state === "debrief";
+  const performancePage = frame.state === "records" ? frame.view.performance_page : null;
+  const performanceChanged = performancePage != null &&
+    (previous?.state !== "records" || previous.view.performance_page !== performancePage);
   outputEl.classList.toggle("debrief-output", reviewing);
   const frag = document.createDocumentFragment();
   frame.lines.forEach((line, i) => {
@@ -875,6 +878,10 @@ function renderAscii(frame, previous) {
   if (reviewing) {
     actionsEl.querySelector('[data-ascii-key="up"]').setAttribute("aria-disabled", String(frame.view.page === 1));
     actionsEl.querySelector('[data-ascii-key="down"]').setAttribute("aria-disabled", String(frame.view.page === frame.view.pages));
+  }
+  if (performanceChanged) {
+    screenEl.scrollTop = 0;
+    screenEl.scrollLeft = 0;
   }
 }
 
@@ -2544,7 +2551,7 @@ function syncBrowserPersistence(now) {
   }
   const revision = session.profile_revision;
   if (saveEnabled && revision !== lastSavedRevision) {
-    if (!browserStorage.saveProfile(session.export_profile())) {
+    if (!browserStorage.saveProfile(session.export_profile(true))) {
       recordStorageFailure("Changes are unsaved. Retry storage to save progress.", now);
       return;
     }
@@ -2567,9 +2574,47 @@ function formatUtcTimestamp(ts) {
   return ts.replace("T", " ").replace("Z", "").slice(0, 16);
 }
 
+let renderedPerformance = "";
+
+function renderPerformance({ history_note, groups }, notes) {
+  const signature = JSON.stringify([history_note, groups, notes]);
+  if (signature === renderedPerformance) return;
+  byId("rec-performance-history").textContent = history_note;
+  byId("rec-performance-empty").hidden = groups.length > 0;
+  const notesEl = byId("rec-performance-notes");
+  notesEl.textContent = notes.join(" ");
+  notesEl.hidden = groups.length === 0;
+  const cards = groups.map(group => {
+    const card = document.createElement("li");
+    const heading = document.createElement("h4");
+    heading.textContent = group.label;
+    const metrics = document.createElement("dl");
+    for (const [label, value, metric] of [
+      ["Shifts", group.samples],
+      ["Avg. accuracy", group.accuracy, "accuracy"],
+      ["Avg. availability", group.availability, "availability"],
+      ["Best combo", group.best_combo, "best_combo"],
+      ["Best grade", group.best_grade, "grade"],
+      ["Score change", group.score_change, "score"],
+    ]) {
+      const term = document.createElement("dt");
+      const detail = document.createElement("dd");
+      const known = metric ? group.metric_samples?.[metric] : undefined;
+      term.textContent = known === undefined ? label : `${label} (${known}/${group.samples} known)`;
+      detail.textContent = value ?? "—";
+      metrics.append(term, detail);
+    }
+    card.append(heading, metrics);
+    return card;
+  });
+  byId("rec-performance-groups").replaceChildren(...cards);
+  renderedPerformance = signature;
+}
+
 function renderRecordsView(v) {
   showView("records");
   byId("rec-career").textContent = `Career cleared: ${v.career_completed}/8 · Missions unlocked: ${v.career_unlocked} · ${storageNotice()}`;
+  renderPerformance(v.performance, v.performance_notes);
 
   const tbody = byId("rec-table-body");
   tbody.replaceChildren();
@@ -2615,12 +2660,16 @@ function renderRecordsView(v) {
         ? `${item.mode_name} · S${item.stage}`
         : `${item.mode_name}${rsTag} · ${item.difficulty.toUpperCase()}`;
       const outcomeLabel = item.won ? "CLEARED" : "ENDED";
+      const score = item.score?.toLocaleString() ?? "—";
+      const accuracy = item.accuracy == null ? "—" : `${item.accuracy.toFixed(1)}%`;
+      const grade = item.grade
+        ? `<span class="mini-grade grade-${escapeHtml(item.grade)}">${escapeHtml(item.grade)}</span>` : "—";
       tr.innerHTML =
         `<td>${escapeHtml(formatUtcTimestamp(item.timestamp))}</td>` +
         `<td>${escapeHtml(modeDetail)}${legTag}</td>` +
-        `<td class="num">${item.score.toLocaleString()}</td>` +
-        `<td class="num">${Number(item.accuracy).toFixed(1)}%</td>` +
-        `<td><span class="mini-grade grade-${escapeHtml(item.grade)}">${escapeHtml(item.grade)}</span></td>` +
+        `<td class="num">${score}</td>` +
+        `<td class="num">${accuracy}</td>` +
+        `<td>${grade}</td>` +
         `<td><span class="outcome-pill ${item.won ? "won" : ""}">${outcomeLabel}</span></td>`;
       hbody.append(tr);
     });
@@ -3505,6 +3554,10 @@ document.addEventListener("keydown", event => {
     Backspace: "backspace",
   };
   const key = mapped[event.key] || event.key.toLowerCase();
+
+  // Graphical Records scrolls natively. Performance paging belongs to ASCII.
+  if (!asciiMode && latestFrame?.state === "records" &&
+      ["up", "down", "left", "right", " ", "p"].includes(key)) return;
 
   // Ignore keyboard auto-repeat on actions; keep navigation and ASCII history scroll repeat
   const asciiDetailActive = isAsciiDetailOpen();

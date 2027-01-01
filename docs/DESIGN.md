@@ -94,3 +94,13 @@ Changing the system's reduced-motion preference takes effect during a shift. Red
 Risk is a plainly marked fictional flag, repeated references are explicitly identified, liquidity is a virtual percentage pool, and credits are not money. No real fraud model, balances, ledger, AML decision, bank connectivity, Kafka client, or operational security control exists. In the browser edition, each player's validated profile and recent shift history (up to 50 finished runs) persist locally in `localStorage` with a pause-saving toggle and a two-click clear control. Google Analytics 4 (`G-KRE1CCJ53E`) records page visits and `game_started` (`game_mode`, `difficulty`) events. There are no game servers, accounts, or score uploads, and the standalone terminal edition remains offline with zero analytics.
 
 The browser reports failed storage operations while keeping progress in memory. It retries saving at most twice automatically, then offers **Retry storage**, which saves the current profile revision. Pausing stops profile writes in the current tab immediately, and a failed preference write is reported in the toolbar. Clearing data resets the in-memory profile only after browser storage confirms deletion.
+
+**Personal Performance** appears in graphical browser Records and on the terminal and browser ASCII records screens (`L`, then `P`, and Up/Down for additional pages). Arcade shifts are grouped by difficulty and ruleset. Career shifts are also separated by mission. Each group shows its shift count, mean shift accuracy and availability, best combo and grade, and the score difference from its oldest to its newest retained shift. Partial histories show how many values are known for each metric. Score change requires two shifts with known endpoint scores, including zero. Previously saved defaults are indistinguishable from actual values. Retired modes remain in history and count toward the shared 50-shift limit. Graphical Records scrolls natively, and ASCII paging returns the pane to the heading. Browser summaries include shifts played while saving is paused and reset when saved data is cleared successfully.
+
+For the offline mobile dashboard regression, build the site and run the test with a local Playwright Chromium installation and the pinned Pyodide 0.27.7 files.
+
+```sh
+python scripts/build_web.py
+python -m unittest discover -s tests -p test_ai_browser_storage.py -v
+PYTHONPATH=. python tests/test_ai_browser_storage.py --web-dir dist/web --pyodide-dir path/to/pyodide BrowserStorageTests.test_packaged_dashboard_matches_terminal_on_mobile
+```

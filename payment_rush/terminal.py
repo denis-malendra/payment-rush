@@ -3,6 +3,7 @@ import os
 import shutil
 import sys
 import time
+from .performance import load_performance_history, retained_performance_history, summarize_performance
 
 ESC = "\033"
 CLEAR = ESC + "[H" + ESC + "[2J"
@@ -15,11 +16,17 @@ class Terminal:
         self.original = None
         self._reviewable_results = None
         self._debrief_page = None
+        self._records_screen = None
+        self._performance_page = None
+        self._performance_summary = None
+        self._saved_history = []
         self._undersized = False
 
     def __enter__(self):
         if not (sys.stdin.isatty() and sys.stdout.isatty()):
             raise RuntimeError("An interactive terminal is required.")
+        # Keep the metric omissions visible before any profile saves during play.
+        self._saved_history = load_performance_history()
         if os.name == "nt":
             import ctypes
             from ctypes import wintypes
@@ -71,6 +78,13 @@ class Terminal:
     def draw(self, lines):
         # Rewrite the visible screen without clearing between frames; clear on resize.
         from . import ui
+        if isinstance(lines, ui.RecordsScreen):
+            self._records_screen = lines
+            if self._performance_page is not None:
+                lines = ui.performance_lines(self._performance_summary, self._performance_page, lines.theme, lines.color)
+        elif not self._undersized:
+            self._records_screen = None
+            self._performance_page = None
         if isinstance(lines, ui.ReviewableResults):
             self._reviewable_results = lines
             if self._debrief_page is not None:
@@ -94,7 +108,11 @@ class Terminal:
 
     def keys(self):
         keys = self._read_keys()
-        if self._undersized or self._reviewable_results is None:
+        if self._undersized:
+            return keys
+        if self._records_screen is not None:
+            return self._records_keys(keys)
+        if self._reviewable_results is None:
             return keys
         if "\x03" in keys:
             return ["\x03"]
@@ -114,6 +132,30 @@ class Terminal:
                 delta = -1 if key == "up" else 1
                 view = ui.debrief_view(self._reviewable_results.debrief, self._debrief_page + delta)
                 self._debrief_page = view["page"]
+        return []
+
+    def _records_keys(self, keys):
+        from . import ui
+
+        if self._performance_page is None:
+            if keys and keys[0] == "p":
+                history = retained_performance_history(self._records_screen.history, self._saved_history)
+                self._performance_summary = summarize_performance(history)
+                self._performance_page = 0
+                return []
+            return keys
+
+        for key in keys:
+            if key in ("\r", "\n", "q", "\x1b", "\x03"):
+                self._performance_page = None
+                return [key]
+            if key == "p":
+                self._performance_page = None
+                break
+            if key in ("up", "down"):
+                step = -1 if key == "up" else 1
+                last_page = ui.performance_last_page(self._performance_summary)
+                self._performance_page = max(0, min(last_page, self._performance_page + step))
         return []
 
     def _read_keys(self):

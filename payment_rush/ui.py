@@ -18,6 +18,7 @@ from .engine import (
     selected_hint,
 )
 from .payment_details import RULESET_LABELS, format_payment_id, format_tick_time
+from .performance import METRIC_NOTES
 from .storage import (
     ACHIEVEMENTS,
     LEGACY_ACHIEVEMENTS,
@@ -2235,6 +2236,16 @@ def _table(headers, rows, widths, p, right=(), highlighted=()):
     return lines + [border]
 
 
+class RecordsScreen(list):
+    """Records lines with the history for native terminal paging."""
+
+    def __init__(self, lines, history, theme, color):
+        super().__init__(lines)
+        self.history = history
+        self.theme = theme
+        self.color = color
+
+
 def records(profile, theme, color):
     p = lambda t, c: paint(t, c, theme, color)
     active_keys = sorted(
@@ -2264,9 +2275,70 @@ def records(profile, theme, color):
     lines += [
         "",
         f" Career cleared: {len(profile['career_completed'])}/8   Missions unlocked: {min(8, profile['career_unlocked'])}",
-        " [ENTER] Return to menu",
+        " [P] Personal performance   [ENTER] Return to menu",
     ]
-    return [clip_ansi(ln, MIN_COLS - 1) for ln in lines[:MIN_ROWS]]
+    return RecordsScreen(
+        [clip_ansi(ln, MIN_COLS - 1) for ln in lines[:MIN_ROWS]],
+        profile["history"], theme, color,
+    )
+
+
+PERFORMANCE_PAGE_SIZE = 15
+
+
+def _performance_rows(summary):
+    rows = []
+    for group in summary["groups"]:
+        label = group["label"]
+        combo = "-" if group["best_combo"] is None else str(group["best_combo"])
+        change = group["score_change"] or "-"
+        counts = group.get("metric_samples")
+        if counts and len(rows) % PERFORMANCE_PAGE_SIZE == PERFORMANCE_PAGE_SIZE - 1:
+            rows.append("")
+        rows.append(
+            f" {label:<33} {group['samples']:>2} {group['accuracy'] or '-':>6}"
+            f" {group['availability'] or '-':>6} {combo if len(combo) <= 6 else '*':>6}"
+            f" {group['best_grade'] or '-':>3} {change if len(change) <= 14 else '*':>14}"
+        )
+        if counts:
+            rows.append(
+                f"   Known values: Acc {counts['accuracy']}  Avail {counts['availability']}"
+                f"  Combo {counts['best_combo']}  Grade {counts['grade']}  Score {counts['score']}"
+            )
+        for metric, value, width in (("Combo", combo, 6), ("Score chg", change, 14)):
+            if len(value) > width:
+                prefix = f" * {label} {metric}: "
+                chunk_size = MIN_COLS - 1 - len(prefix)
+                rows.extend(prefix + value[i:i + chunk_size] for i in range(0, len(value), chunk_size))
+    return rows
+
+
+def _performance_last_page(rows):
+    return max(0, (len(rows) - 1) // PERFORMANCE_PAGE_SIZE)
+
+
+def performance_last_page(summary):
+    return _performance_last_page(_performance_rows(summary))
+
+
+def performance_lines(summary, page, theme, color):
+    rows = _performance_rows(summary)
+    last_page = _performance_last_page(rows)
+    start = min(page, last_page) * PERFORMANCE_PAGE_SIZE
+    lines = [
+        paint(" PERSONAL PERFORMANCE / LOCAL ONLY", "accent", theme, color),
+        f" {summary['history_note']}",
+    ]
+    if rows:
+        lines.extend(f" {note}" for note in METRIC_NOTES)
+        lines.append(" Mode / Ruleset / Difficulty       N     Acc  Avail  Combo Gr.      Score chg")
+        lines.extend(rows[start:start + PERFORMANCE_PAGE_SIZE])
+    else:
+        lines.append(" No Arcade or Career shifts in retained history.")
+    if last_page:
+        lines.append(f" Page {start // PERFORMANCE_PAGE_SIZE + 1}/{last_page + 1}   [UP/DOWN] Change page")
+    lines.append(" [P] Personal records   [ENTER] Return to menu")
+    return lines
 
 
 def demo_screen(
