@@ -25,6 +25,7 @@ from .payment_details import (
     permitted_actions_for,
     status_label_for,
 )
+from .performance import METRIC_NOTES, summarize_performance, validate_performance_profile
 from .storage import (
     ACHIEVEMENTS,
     LEGACY_ACHIEVEMENTS,
@@ -37,7 +38,7 @@ from .storage import (
     record_run,
     validate_profile,
 )
-from .tutorial import OperationsPracticeSession, TutorialSession
+from .tutorial import OperationsPracticeSession, TrainingSession, TutorialSession
 from . import ui
 
 SCHEMA_VERSION = 2
@@ -62,6 +63,7 @@ class BrowserSession:
         self.demo_session = None
         self.tutorial = None
         self.ops_practice = None
+        self.training = None
         self.ops_practice_seen_session = False
         self.paused = False
         self.new = []
@@ -81,6 +83,7 @@ class BrowserSession:
         self.ascii_rows = ui.MIN_ROWS
         self.last_abandoned = False
         self.debrief_page = 1
+        self.performance_page = None
         self.last_personal_best = None
         self.last_is_new_best = False
         self._demo_return_focus = False
@@ -123,9 +126,10 @@ class BrowserSession:
         self.ascii_rows = r
         return True
 
-    def export_profile(self):
-        """Return validated JSON string of the current profile and run history."""
-        return json.dumps(validate_profile(self.profile))
+    def export_profile(self, preserve_history=False):
+        """Return validated profile JSON, optionally keeping unknown metrics absent."""
+        validator = validate_performance_profile if preserve_history else validate_profile
+        return json.dumps(validator(self.profile))
 
     def import_profile(self, raw_json, merge_session=False):
         """Load and sanitize profile/history JSON persisted in the user's browser."""
@@ -135,7 +139,9 @@ class BrowserSession:
             return False
         if not isinstance(data, dict):
             return False
-        saved = validate_profile(data)
+        # Persisted JSON can retain missing metrics. Python mapping callers
+        # continue to receive the normalized profile fields.
+        saved = validate_performance_profile(data) if isinstance(raw_json, str) else validate_profile(data)
         if merge_session:
             current = self.profile
             for key, score in current["best"].items():
@@ -154,7 +160,7 @@ class BrowserSession:
                     saved[key] = True
             if self._theme_changed:
                 saved["theme"] = current["theme"]
-            saved = validate_profile(saved)
+            saved = validate_performance_profile(saved)
         self.profile = saved
         self.theme = self.profile["theme"]
         self.stage = max(1, min(min(8, self.profile["career_unlocked"]), self.stage))
@@ -596,8 +602,13 @@ class BrowserSession:
                 self.start_tutorial()
             elif key == "i":
                 self.start_operations_practice()
+            elif key == "n":
+                self.training = TrainingSession()
+                self.state = "training"
             elif key in ("h", "a", "l"):
                 self.state = {"h":"help", "a":"achievements", "l":"records"}[key]
+                if key == "l":
+                    self.performance_page = None
             elif enter or key == " ":
                 if self.menu_entry == "demo":
                     self.start_demo()
@@ -638,16 +649,30 @@ class BrowserSession:
                         self.start(replay=False)
                     else:
                         self.state = "menu"
+        elif self.state == "training":
+            if self.training.handle_key(key) == "menu":
+                self.training = None
+                self.state = "menu"
         elif self.state == "help":
             if key == "g":
                 self.start_tutorial()
             elif key == "i":
                 self.start_operations_practice()
+            elif key == "n":
+                self.training = TrainingSession()
+                self.state = "training"
             elif enter or back:
                 self.state = "menu"
         elif self.state in ("achievements", "records"):
             if enter or back:
                 self.state = "menu"
+            elif self.state == "records":
+                if key == "p":
+                    self.performance_page = 0 if self.performance_page is None else None
+                elif self.performance_page is not None and key in ("up", "down"):
+                    summary = summarize_performance(self.profile["history"])
+                    step = -1 if key == "up" else 1
+                    self.performance_page = max(0, min(ui.performance_last_page(summary), self.performance_page + step))
         elif self.state == "game":
             if key == "q":
                 self.g.ended = True
@@ -1156,6 +1181,8 @@ class BrowserSession:
             return self.tutorial.snapshot()
         if state == "ops_practice" and self.ops_practice is not None:
             return self.ops_practice.snapshot()
+        if state == "training":
+            return self.training.snapshot()
         if state in ("game", "shop", "audit", "gamehelp"):
             return self._game_snapshot()
         if state == "debrief":
@@ -1253,6 +1280,11 @@ class BrowserSession:
                 }
                 for item in self.profile.get("history", [])
             ]
+            performance = summarize_performance(self.profile["history"])
+            for group in performance["groups"]:
+                # JSON numbers lose integer precision in JavaScript for large combos.
+                if group["best_combo"] is not None:
+                    group["best_combo"] = str(group["best_combo"])
             return {
                 "rows": [
                     {"key": k, "label": k.replace(":", " / ").upper(), "score": self.profile["best"][k]}
@@ -1263,6 +1295,9 @@ class BrowserSession:
                     for k in legacy_keys[:15]
                 ],
                 "history": history,
+                "performance": performance,
+                "performance_notes": METRIC_NOTES,
+                "performance_page": self.performance_page,
                 "persistence_enabled": self.persistence_enabled,
                 "career_completed": len(self.profile["career_completed"]),
                 "career_unlocked": min(8, self.profile["career_unlocked"]),
@@ -1292,6 +1327,7 @@ class BrowserSession:
             else:
                 actions += [("enter", "Start shift", False), ("d", "Difficulty", False)]
             actions += [("g", "Learn to play", False),
+                        ("n", "Training exercises", False),
                         ("j", "Next mission", False), ("k", "Previous mission", False),
                         ("t", "Theme", False), ("h", "Guide", False), ("a", "Achievements", False),
                         ("l", "Records", False)]
@@ -1348,6 +1384,9 @@ class BrowserSession:
                     ("4", "Reject", False), ("c", "Check", False), ("r", "Retry", False),
                     ("escape", "Skip", False),
                 ]
+        elif state == "training":
+            lines = ui.training_screen(view, theme, True, cols=self.ascii_cols)
+            actions = [(key, label, False) for key, label in view["actions"]]
         elif state == "game":
             top_detail = view.get("detail") if isinstance(view, dict) else None
             if self.opened_id is not None:
@@ -1461,13 +1500,22 @@ class BrowserSession:
                 lines = ui.help_screen(theme, True, in_shift=(state == "gamehelp"))
                 actions = [("enter","Return to shift" if state == "gamehelp" else "Main menu",False)]
                 if state == "help":
-                    actions += [("g", "Learn to play", False), ("i", "Ops practice", False)]
+                    actions += [("g", "Learn to play", False), ("i", "Ops practice", False),
+                                ("n", "Training exercises", False)]
             elif state == "achievements":
                 lines = ui.achievements(self.profile, theme, True)
                 actions = [("enter","Main menu",False)]
             else:
-                lines = ui.records(self.profile, theme, True)
-                actions = [("enter","Main menu",False)]
+                if self.performance_page is None:
+                    lines = ui.records(self.profile, theme, True)
+                    actions = [("p", "Personal performance", False)]
+                else:
+                    summary = view["performance"]
+                    lines = ui.performance_lines(summary, self.performance_page, theme, True)
+                    actions = [("p", "Personal records", False)]
+                    if ui.performance_last_page(summary):
+                        actions += [("up", "Previous page", False), ("down", "Next page", False)]
+                actions.append(("enter", "Main menu", False))
         scope = "THIS BROWSER" if self.persistence_enabled else "SESSION ONLY"
         profile_label = "LOCAL BROWSER" if self.persistence_enabled else "BROWSER SESSION"
         if self.storage_status:

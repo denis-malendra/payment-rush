@@ -57,6 +57,7 @@
 
       <!-- Screen-reader polite announcer (incidents, selection changes, confirmed outcomes; never deadline ticks) -->
       <div id="sr-announcements" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+      <div id="training-announcement" class="sr-only" role="status" aria-atomic="true"></div>
 
       <!-- Payment Rush 2.1 Interactive Command Center -->
       <div id="console" class="console theme-classic" tabindex="0" aria-label="Payment Rush Command Center. Use keyboard or on-screen controls.">
@@ -153,6 +154,7 @@
               <div class="menu-primary-btns">
                 <button id="menu-start-btn" type="button" class="btn-start"><kbd>ENTER</kbd> ▶ Start shift</button>
                 <button id="menu-tutorial-btn" type="button" class="btn-guide"><kbd>G</kbd> Learn to play</button>
+                <button id="menu-training-btn" type="button" class="btn-guide" data-key="n"><kbd>N</kbd> Training exercises</button>
                 <button id="menu-ops-practice-btn" type="button" class="btn-guide" hidden><kbd>I</kbd> Operations practice</button>
               </div>
               <div class="menu-secondary-btns">
@@ -244,6 +246,18 @@
             </div>
           </div>
         </div>
+
+        <section id="view-training" class="view-pane overlay-pane" aria-labelledby="training-title" hidden>
+          <div class="overlay-head">
+            <h2 id="training-title">Training exercises</h2>
+            <button type="button" data-key="escape">Main menu <kbd>ESC</kbd></button>
+          </div>
+          <p id="training-objective"></p>
+          <ul id="training-status" class="overlay-sub" hidden></ul>
+          <p id="training-prompt" hidden></p>
+          <p id="training-feedback"></p>
+          <div id="training-actions" class="tut-extra-actions"></div>
+        </section>
 
         <!-- Operations Practice View (Untimed Investigation Exercise) -->
         <div id="view-ops-practice" class="view-pane overlay-pane" hidden>
@@ -958,6 +972,7 @@
           <div class="overlay-footer">
             <button type="button" id="help-tutorial-btn" class="btn-guide" data-key="g">Learn to play <kbd>G</kbd></button>
             <button type="button" id="help-ops-practice-btn" class="btn-guide" data-key="i">Operations practice <kbd>I</kbd></button>
+            <button type="button" id="help-training-btn" class="btn-guide" data-key="n">Training exercises <kbd>N</kbd></button>
             <button type="button" id="help-return-btn" class="btn-start" data-key="enter">Return <kbd>ENTER</kbd></button>
           </div>
         </div>
@@ -989,6 +1004,13 @@
             </div>
             <button type="button" id="clear-history-btn" class="btn-danger">Clear saved data</button>
           </div>
+          <section class="records-section" aria-labelledby="rec-performance-heading">
+            <h3 id="rec-performance-heading">Personal Performance</h3>
+            <p id="rec-performance-history" class="overlay-sub"></p>
+            <p id="rec-performance-empty">No Arcade or Career shifts in retained history.</p>
+            <p id="rec-performance-notes" class="overlay-sub" hidden></p>
+            <ul id="rec-performance-groups" class="performance-groups" role="list"></ul>
+          </section>
           <div class="records-section">
             <h3>Personal Best Records</h3>
             <table class="data-table" aria-label="Personal best records">

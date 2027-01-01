@@ -88,6 +88,7 @@ const VIEWS = {
   menu: byId("view-menu"),
   tutorial: byId("view-tutorial"),
   ops_practice: byId("view-ops-practice"),
+  training: byId("view-training"),
   game: byId("view-game"),
   shop: byId("view-shop"),
   audit: byId("view-audit"),
@@ -514,7 +515,7 @@ function closeMoreDrawer(restoreFocus = true) {
 
 /* ================= Confirmed Engine Event Processor (Run-Scoped Deduplication) ================= */
 
-function handleEngineEvents(runId, events, view) {
+function handleEngineEvents(runId, events, view, isDemo) {
   if (!Array.isArray(events) || !events.length) return;
   const packetLayer = byId("packet-layer");
   const now = performance.now();
@@ -523,9 +524,13 @@ function handleEngineEvents(runId, events, view) {
   let resolutionMessage = "";
 
   for (const ev of events) {
-    const evKey = `${runId}:${ev.seq}:${ev.kind}`;
-    if (seenEventKeys.has(evKey)) continue;
-    seenEventKeys.add(evKey);
+    // The adapter drains each numeric event once during a regular shift.
+    // Demo can switch event sources, and session notices can reuse string IDs.
+    if (isDemo || typeof ev.seq !== "number") {
+      const evKey = `${runId}:${ev.seq}:${ev.kind}`;
+      if (seenEventKeys.has(evKey)) continue;
+      seenEventKeys.add(evKey);
+    }
 
     switch (ev.kind) {
       case "arrival":
@@ -826,6 +831,9 @@ function isAsciiDetailOpen() {
 
 function renderAscii(frame, previous) {
   const reviewing = frame.state === "debrief";
+  const performancePage = frame.state === "records" ? frame.view.performance_page : null;
+  const performanceChanged = performancePage != null &&
+    (previous?.state !== "records" || previous.view.performance_page !== performancePage);
   outputEl.classList.toggle("debrief-output", reviewing);
   const frag = document.createDocumentFragment();
   frame.lines.forEach((line, i) => {
@@ -875,6 +883,10 @@ function renderAscii(frame, previous) {
   if (reviewing) {
     actionsEl.querySelector('[data-ascii-key="up"]').setAttribute("aria-disabled", String(frame.view.page === 1));
     actionsEl.querySelector('[data-ascii-key="down"]').setAttribute("aria-disabled", String(frame.view.page === frame.view.pages));
+  }
+  if (performanceChanged) {
+    screenEl.scrollTop = 0;
+    screenEl.scrollLeft = 0;
   }
 }
 
@@ -1102,6 +1114,43 @@ function renderOpsPracticeView(v) {
 
   byId("opsp-actions").hidden = v.step_complete;
   byId("opsp-next-row").hidden = !v.step_complete;
+}
+
+function renderTrainingView(view) {
+  showView("training");
+  const title = byId("training-title");
+  if (title.textContent !== view.title) title.textContent = view.title;
+  const objective = byId("training-objective");
+  if (objective.textContent !== view.objective) objective.textContent = view.objective;
+
+  const status = byId("training-status");
+  view.status.forEach((line, index) => {
+    let item = status.children[index];
+    if (!item) item = status.appendChild(document.createElement("li"));
+    if (item.textContent !== line) item.textContent = line;
+  });
+  while (status.children.length > view.status.length) status.lastElementChild.remove();
+  status.hidden = view.status.length === 0;
+  const prompt = byId("training-prompt");
+  if (prompt.textContent !== view.prompt) prompt.textContent = view.prompt;
+  prompt.hidden = !view.prompt;
+  const feedback = byId("training-feedback");
+  feedback.className = view.feedback ? `game-message ${view.feedback_kind}` : "";
+  if (feedback.textContent !== view.feedback) feedback.textContent = view.feedback;
+
+  const actions = byId("training-actions");
+  const signature = JSON.stringify(view.actions);
+  if (signature === actions.dataset.actions) return;
+  actions.dataset.actions = signature;
+  actions.replaceChildren(...view.actions.filter(([key]) => key !== "escape").map(([key, label]) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.key = key;
+    const shortcut = document.createElement("kbd");
+    shortcut.textContent = key.toUpperCase();
+    button.append(shortcut, " " + label);
+    return button;
+  }));
 }
 
 function renderTutorialView(v) {
@@ -2570,7 +2619,7 @@ function syncBrowserPersistence(now) {
   }
   const revision = session.profile_revision;
   if (saveEnabled && revision !== lastSavedRevision) {
-    if (!browserStorage.saveProfile(session.export_profile())) {
+    if (!browserStorage.saveProfile(session.export_profile(true))) {
       recordStorageFailure("Changes are unsaved. Retry storage to save progress.", now);
       return;
     }
@@ -2593,9 +2642,47 @@ function formatUtcTimestamp(ts) {
   return ts.replace("T", " ").replace("Z", "").slice(0, 16);
 }
 
+let renderedPerformance = "";
+
+function renderPerformance({ history_note, groups }, notes) {
+  const signature = JSON.stringify([history_note, groups, notes]);
+  if (signature === renderedPerformance) return;
+  byId("rec-performance-history").textContent = history_note;
+  byId("rec-performance-empty").hidden = groups.length > 0;
+  const notesEl = byId("rec-performance-notes");
+  notesEl.textContent = notes.join(" ");
+  notesEl.hidden = groups.length === 0;
+  const cards = groups.map(group => {
+    const card = document.createElement("li");
+    const heading = document.createElement("h4");
+    heading.textContent = group.label;
+    const metrics = document.createElement("dl");
+    for (const [label, value, metric] of [
+      ["Shifts", group.samples],
+      ["Avg. accuracy", group.accuracy, "accuracy"],
+      ["Avg. availability", group.availability, "availability"],
+      ["Best combo", group.best_combo, "best_combo"],
+      ["Best grade", group.best_grade, "grade"],
+      ["Score change", group.score_change, "score"],
+    ]) {
+      const term = document.createElement("dt");
+      const detail = document.createElement("dd");
+      const known = metric ? group.metric_samples?.[metric] : undefined;
+      term.textContent = known === undefined ? label : `${label} (${known}/${group.samples} known)`;
+      detail.textContent = value ?? "—";
+      metrics.append(term, detail);
+    }
+    card.append(heading, metrics);
+    return card;
+  });
+  byId("rec-performance-groups").replaceChildren(...cards);
+  renderedPerformance = signature;
+}
+
 function renderRecordsView(v) {
   showView("records");
   byId("rec-career").textContent = `Career cleared: ${v.career_completed}/8 · Missions unlocked: ${v.career_unlocked} · ${storageNotice()}`;
+  renderPerformance(v.performance, v.performance_notes);
 
   const tbody = byId("rec-table-body");
   tbody.replaceChildren();
@@ -2641,12 +2728,16 @@ function renderRecordsView(v) {
         ? `${item.mode_name} · S${item.stage}`
         : `${item.mode_name}${rsTag} · ${item.difficulty.toUpperCase()}`;
       const outcomeLabel = item.won ? "CLEARED" : "ENDED";
+      const score = item.score?.toLocaleString() ?? "—";
+      const accuracy = item.accuracy == null ? "—" : `${item.accuracy.toFixed(1)}%`;
+      const grade = item.grade
+        ? `<span class="mini-grade grade-${escapeHtml(item.grade)}">${escapeHtml(item.grade)}</span>` : "—";
       tr.innerHTML =
         `<td>${escapeHtml(formatUtcTimestamp(item.timestamp))}</td>` +
         `<td>${escapeHtml(modeDetail)}${legTag}</td>` +
-        `<td class="num">${item.score.toLocaleString()}</td>` +
-        `<td class="num">${Number(item.accuracy).toFixed(1)}%</td>` +
-        `<td><span class="mini-grade grade-${escapeHtml(item.grade)}">${escapeHtml(item.grade)}</span></td>` +
+        `<td class="num">${score}</td>` +
+        `<td class="num">${accuracy}</td>` +
+        `<td>${grade}</td>` +
         `<td><span class="outcome-pill ${item.won ? "won" : ""}">${outcomeLabel}</span></td>`;
       hbody.append(tr);
     });
@@ -2659,6 +2750,7 @@ function renderHelpView(state) {
   byId("help-tutorial-btn").hidden = midShift;
   const opsBtn = byId("help-ops-practice-btn");
   if (opsBtn) opsBtn.hidden = midShift;
+  byId("help-training-btn").hidden = midShift;
   byId("help-practice-note").hidden = !midShift;
   byId("help-return-btn").innerHTML = midShift
     ? "Return to shift <kbd>ENTER</kbd>"
@@ -2792,6 +2884,10 @@ function restoreViewFocus(previous, frame, focused) {
     byId("audit-detail-back").focus();
     return;
   }
+  if (frame.state === "training" && previous.view.title !== frame.view.title) {
+    focusCurrentView();
+    return;
+  }
   if (document.activeElement !== document.body && canFocus(document.activeElement)) return;
 
   let target;
@@ -2853,7 +2949,15 @@ function renderSnapshot() {
   }
 
   applyTheme(frame.theme);
-  handleEngineEvents(frame.run_id, frame.events, frame.view);
+  handleEngineEvents(frame.run_id, frame.events, frame.view, frame.state === "demo");
+
+  const announcement = byId("training-announcement");
+  let trainingMessage = "";
+  if (frame.state === "training") {
+    const { feedback, prompt } = frame.view;
+    trainingMessage = feedback.includes(prompt) ? feedback : [feedback, prompt].filter(Boolean).join(" ");
+  }
+  if (announcement.textContent !== trainingMessage) announcement.textContent = trainingMessage;
 
   if (asciiMode) {
     renderAscii(frame, previous);
@@ -2863,6 +2967,7 @@ function renderSnapshot() {
       case "demo": renderDemoView(frame); break;
       case "tutorial": renderTutorialView(frame.view); break;
       case "ops_practice": renderOpsPracticeView(frame.view); break;
+      case "training": renderTrainingView(frame.view); break;
       case "game": renderGameView(frame.view, false); break;
       case "shop": renderShopView(frame.view); break;
       case "audit": renderAuditView(frame.view); break;
@@ -3540,6 +3645,10 @@ document.addEventListener("keydown", event => {
     Backspace: "backspace",
   };
   const key = mapped[event.key] || event.key.toLowerCase();
+
+  // Graphical Records scrolls natively. Performance paging belongs to ASCII.
+  if (!asciiMode && latestFrame?.state === "records" &&
+      ["up", "down", "left", "right", " ", "p"].includes(key)) return;
 
   // Ignore keyboard auto-repeat on actions; keep navigation and ASCII history scroll repeat
   const asciiDetailActive = isAsciiDetailOpen();
